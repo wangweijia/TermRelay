@@ -11,7 +11,7 @@ final class ChatInputTests: XCTestCase {
         let host = NSHostingView(rootView: AttachmentTextEditor(
             text: Binding(get: { draft }, set: { draft = $0 }), disabled: false,
             onFiles: { _ in }, onImage: { _ in }, onKey: { _ in false }
-        ))
+        ).frame(minHeight: 56, maxHeight: 110))
         let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 360, height: 110),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -22,19 +22,36 @@ final class ChatInputTests: XCTestCase {
         XCTAssertFalse(scroll.hasHorizontalScroller)
         XCTAssertEqual(scroll.horizontalScrollElasticity, .none)
         XCTAssertFalse(view.isHorizontallyResizable)
-        for width in [360.0, 240.0, 600.0] {
+        var wrappedHeights: [CGFloat] = []
+        for (width, style): (CGFloat, NSScroller.Style) in [(360, .overlay), (240, .legacy), (600, .overlay)] {
+            scroll.scrollerStyle = style
             window.setContentSize(NSSize(width: width, height: 110))
             await settle(host)
             let manager = try XCTUnwrap(view.layoutManager)
             let container = try XCTUnwrap(view.textContainer)
             manager.ensureLayout(for: container)
-            XCTAssertLessThanOrEqual(view.frame.width, scroll.contentSize.width + 1)
-            XCTAssertGreaterThan(manager.usedRect(for: container).height, scroll.contentSize.height)
+            XCTAssertEqual(view.frame.width, scroll.contentSize.width, accuracy: 0.5)
+            XCTAssertEqual(container.size.width, scroll.contentSize.width - 2 * view.textContainerInset.width,
+                           accuracy: 0.5)
+            let usedRect = manager.usedRect(for: container)
+            XCTAssertLessThanOrEqual(usedRect.maxX, container.size.width + 0.5)
+            XCTAssertGreaterThan(usedRect.height, scroll.contentSize.height)
+            wrappedHeights.append(usedRect.height)
             view.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
             view.scrollRangeToVisible(view.selectedRange())
             XCTAssertEqual(scroll.contentView.bounds.minX, 0, accuracy: 0.5)
             XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0, "Vertical scrolling must remain available.")
+            let visibleBounds = scroll.contentView.bounds
+            for offset in [-40.0, 40.0] {
+                let proposedBounds = visibleBounds.offsetBy(dx: offset, dy: 0)
+                scroll.contentView.scroll(to: proposedBounds.origin)
+                XCTAssertEqual(scroll.contentView.bounds.minX, 0, accuracy: 0.5)
+                XCTAssertEqual(scroll.contentView.bounds.minY, proposedBounds.minY, accuracy: 0.5)
+            }
         }
+        XCTAssertGreaterThan(wrappedHeights[1], wrappedHeights[0])
+        XCTAssertLessThan(wrappedHeights[2], wrappedHeights[0])
+        XCTAssertEqual(view.string, draft, "Soft wrapping must not modify the draft.")
     }
 
     @MainActor

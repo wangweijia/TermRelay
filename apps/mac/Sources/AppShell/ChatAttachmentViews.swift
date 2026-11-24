@@ -41,8 +41,9 @@ struct AttachmentTextEditor: NSViewRepresentable {
     var onKey: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        let view = AttachmentPasteTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 56))
+        let scroll = AttachmentInputScrollView()
+        scroll.contentView = AttachmentInputClipView()
+        let view = AttachmentPasteTextView(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 56))
         view.isRichText = false
         view.allowsUndo = true
         view.font = .systemFont(ofSize: NSFont.systemFontSize)
@@ -51,7 +52,6 @@ struct AttachmentTextEditor: NSViewRepresentable {
         view.isHorizontallyResizable = false
         view.minSize = NSSize(width: 0, height: 56)
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
         view.delegate = context.coordinator
         view.registerForDraggedTypes([.fileURL])
@@ -80,6 +80,26 @@ struct AttachmentTextEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             if let view = notification.object as? NSTextView { parent.text = view.string }
         }
+    }
+}
+
+@MainActor private final class AttachmentInputScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let documentView, documentView.frame.width != contentSize.width else { return }
+        documentView.setFrameSize(NSSize(width: contentSize.width, height: documentView.frame.height))
+    }
+}
+
+@MainActor private final class AttachmentInputClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var bounds = super.constrainBoundsRect(proposedBounds)
+        bounds.origin.x = 0
+        return bounds
+    }
+
+    override func scroll(to newOrigin: NSPoint) {
+        super.scroll(to: NSPoint(x: 0, y: newOrigin.y))
     }
 }
 
