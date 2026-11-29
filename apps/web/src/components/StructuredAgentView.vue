@@ -470,17 +470,21 @@ const approvalCategories = [
   { bit: 2, label: '文件变更' },
   { bit: 4, label: '额外权限' },
 ];
+const approvalPresets = [
+  { policy: 0, label: '关闭' },
+  { policy: 4, label: '仅额外权限' },
+  { policy: 8, label: '全部审批' },
+];
 const selectedApprovalCategories = computed(() => props.autoApprovePolicy === 8 ? 7 : props.autoApprovePolicy);
-const approvalPolicyLabel = computed(() => {
-  if (props.autoApprovePolicy === 0) return '关闭';
-  if (props.autoApprovePolicy === 4) return '仅额外权限';
-  if (props.autoApprovePolicy === 8) return '全部审批';
-  return '自定义';
-});
+const approvalPolicyLabel = computed(() =>
+  approvalPresets.find(preset => preset.policy === props.autoApprovePolicy)?.label ?? '自定义');
 const answerErrors = reactive<Record<string, string>>({});
-function toggleApprovalCategory(bit: number, event: Event): void {
-  const checked = (event.target as HTMLInputElement).checked;
-  emit('setAutoApprove', checked ? selectedApprovalCategories.value | bit : selectedApprovalCategories.value & ~bit);
+function closeApprovalSettings(event: KeyboardEvent): void {
+  const details = event.currentTarget as HTMLDetailsElement;
+  if (!details.open) return;
+  event.stopPropagation();
+  details.open = false;
+  details.querySelector('summary')?.focus();
 }
 function submitAnswers(item: TimelineItem): void {
   const requestId = text(item.data, 'requestId');
@@ -615,26 +619,36 @@ function submitAnswers(item: TimelineItem): void {
       </div>
       <textarea v-model="prompt" rows="3" placeholder="发送消息给 Agent…" :disabled="!interactive || sending" @paste="pasteFiles" @keydown="handlePromptKeydown" />
       <div class="composer-actions">
+        <details class="auto-approve-settings" @keydown.esc="closeApprovalSettings">
+          <summary><span>自动审批</span><strong>{{ approvalPolicyLabel }}</strong></summary>
+          <div class="auto-approve-panel" :aria-busy="autoApproveUpdating">
+            <h3>自动审批策略</h3>
+            <fieldset aria-label="预设策略" :disabled="autoApproveUpdating">
+              <div class="auto-approve-presets">
+                <button v-for="preset in approvalPresets" :key="preset.policy" type="button"
+                  :aria-pressed="autoApprovePolicy === preset.policy" @click="emit('setAutoApprove', preset.policy)">
+                  {{ preset.label }}
+                </button>
+              </div>
+            </fieldset>
+            <fieldset class="auto-approve-categories" :disabled="autoApproveUpdating">
+              <legend>按权限分类</legend>
+              <label v-for="category in approvalCategories" :key="category.bit">
+                <span>{{ category.label }}</span>
+                <input type="checkbox" :checked="(selectedApprovalCategories & category.bit) !== 0"
+                  @click.prevent="emit('setAutoApprove', selectedApprovalCategories ^ category.bit)">
+              </label>
+            </fieldset>
+            <small>仅对此会话生效，自动批准使用单次授权。</small>
+          </div>
+        </details>
         <label v-if="shortcutEnabled" class="shortcut-picker">
           <span>发送快捷键</span>
           <select v-model="sendShortcut">
             <option v-for="option in shortcutOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
         </label>
-        <div>
-          <details class="auto-approve-settings">
-            <summary>自动审批 · {{ approvalPolicyLabel }}</summary>
-            <fieldset :disabled="autoApproveUpdating">
-              <legend>自动审批策略</legend>
-              <button type="button" @click="emit('setAutoApprove', 0)">关闭</button>
-              <button type="button" @click="emit('setAutoApprove', 4)">仅额外权限</button>
-              <button type="button" @click="emit('setAutoApprove', 8)">全部审批</button>
-              <label v-for="category in approvalCategories" :key="category.bit">
-                <input type="checkbox" :checked="(selectedApprovalCategories & category.bit) !== 0" @change="toggleApprovalCategory(category.bit, $event)">
-                {{ category.label }}
-              </label>
-            </fieldset>
-          </details>
+        <div class="composer-buttons">
           <button v-if="hasUnconfirmedTurn" type="button" @click="checkTurnStatus?.()">核实发送结果</button>
           <button type="button" class="interrupt-turn" title="取消本次发送后正在执行的任务；不会关闭会话，也不能从中断处继续" :disabled="!interactive || !turnActive" @click="emit('interrupt')">中断当前任务</button>
           <button type="submit" class="approve" :disabled="!interactive || turnActive || sending || uploading || draftAttachments.some(item => item.state !== 'ready') || (!prompt.trim() && !draftAttachments.length)">发送并执行</button>

@@ -405,7 +405,7 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 .approval-card[data-outcome="denied"] .approval-status-icon { color: #e5a8ae; background: #51262b; }
 .approval-card[data-outcome="cancelled"] .approval-status, .approval-card[data-outcome="processed"] .approval-status { color: #a9bfd0; }
 .approval-card[data-outcome="cancelled"] .approval-status-icon, .approval-card[data-outcome="processed"] .approval-status-icon { color: #a9bfd0; background: #2a3d4d; }
-.approval-actions, .composer-actions > div { display: flex; justify-content: flex-end; gap: 8px; }
+.approval-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .approval-actions button, .agent-composer button { padding: 7px 11px; border: 1px solid #3b4856; border-radius: 6px; color: #c8d2dc; background: #18212b; cursor: pointer; }
 .approval-actions button.approve, .agent-composer button.approve { border-color: #327453; color: #a8f0c8; background: #173025; }
 .agent-composer button.interrupt-turn { border-color: #86623c; color: #f2c492; background: #302318; }
@@ -423,14 +423,47 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 .manual-model input { width: min(190px, 40vw); min-width: 0; padding: 6px 8px; border: 1px solid #344251; border-radius: 6px; color: #e2eaf1; background: #121a22; font-size: 14px; }
 .agent-composer textarea { width: 100%; resize: none; padding: 11px; border: 1px solid #344251; border-radius: 7px; color: #e2eaf1; background: #121a22; font: 13px/1.5 inherit; }
 .agent-composer textarea:focus { outline: 1px solid #72e0a5; border-color: #72e0a5; }
-.composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.composer-actions { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.composer-buttons { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-inline-start: auto; }
+.composer-buttons > button, .composer-actions .shortcut-picker select { min-height: 34px; }
+.composer-buttons > button { white-space: nowrap; }
 .shortcut-picker { display: flex; align-items: center; gap: 8px; color: #7f8e9d; font-size: 11px; }
 .shortcut-picker select { padding: 5px 8px; border: 1px solid #344251; border-radius: 6px; color: #b8c5d1; background: #121a22; font: inherit; }
-.auto-approve-settings { position: relative; color: #b8c4cf; font-size: 12px; }
-.auto-approve-settings summary { cursor: pointer; white-space: nowrap; }
-.auto-approve-settings fieldset { position: absolute; z-index: 2; inset-block-end: 100%; inset-inline-end: 0; display: grid; gap: 8px; width: max-content; margin: 0; padding: 10px; border: 1px solid #3b4856; border-radius: 6px; background: #151d26; }
-.auto-approve-settings fieldset label { display: flex; align-items: center; gap: 5px; }
-.auto-approve-settings input { accent-color: #72e0a5; }
+.auto-approve-settings { color: #c8d2dc; font-size: 12px; }
+.auto-approve-settings summary {
+  display: flex; min-height: 34px; align-items: center; gap: 8px; padding: 0 9px;
+  border: 1px solid #3b4856; border-radius: 6px; background: #18212b; cursor: pointer; white-space: nowrap;
+}
+.auto-approve-settings summary::-webkit-details-marker { display: none; }
+.auto-approve-settings summary strong { color: #a8f0c8; font-weight: 600; }
+.auto-approve-settings summary::after {
+  content: ""; width: 5px; height: 5px;
+  border-inline-end: 1px solid currentColor; border-block-end: 1px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+}
+.auto-approve-settings[open] summary::after { transform: translateY(1px) rotate(225deg); }
+.auto-approve-settings summary:hover, .auto-approve-settings[open] summary { border-color: #647588; }
+.auto-approve-settings :focus-visible { outline: 2px solid #72e0a5; outline-offset: 2px; }
+.auto-approve-panel {
+  position: absolute; z-index: 3; inset-block-end: calc(100% + 8px); inset-inline-start: 0;
+  display: grid; gap: 12px; width: min(320px, 100%); max-height: 52dvh; overflow: auto;
+  padding: 13px; border: 1px solid #3b4856; border-radius: 10px;
+  background: #151d26; box-shadow: 0 8px 24px rgb(0 0 0 / 44%);
+}
+.auto-approve-panel h3 { margin: 0; color: #e2eaf1; font-size: 13px; }
+.auto-approve-panel fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.auto-approve-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.auto-approve-presets button { min-height: 34px; padding-inline: 4px; font: inherit; }
+.auto-approve-presets button[aria-pressed="true"] { border-color: #4c8d69; color: #a8f0c8; background: #173025; }
+.auto-approve-categories legend { margin-bottom: 4px; padding: 0; color: #9ba9b7; }
+.auto-approve-categories label {
+  display: flex; min-height: 36px; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 8px; border-radius: 6px; cursor: pointer;
+}
+.auto-approve-categories label:hover, .auto-approve-categories label:focus-within { background: #212c37; }
+.auto-approve-categories:disabled label { opacity: .55; cursor: not-allowed; }
+.auto-approve-categories input { width: 16px; height: 16px; margin: 0; accent-color: #72e0a5; }
+.auto-approve-panel small { padding-top: 10px; border-top: 1px solid #303d49; color: #9ba9b7; font-size: 11px; }
 .command-status { position: absolute; right: 16px; bottom: 7px; z-index: 2; color: #718096; font: 10px/1.2 ui-monospace, monospace; pointer-events: none; }
 .approval-inbox { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; border-left: 1px solid #27313d; background: #0d1319; }
 .approval-inbox-heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 9px 12px; border-bottom: 1px solid #27313d; background: #121920; }
@@ -573,7 +606,6 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
   .terminal-heading { min-height: 48px; padding: 7px 9px; }
   .terminal-heading > div:first-child > small, .terminal-meta { display: none !important; }
   .terminal-view, .agent-view { height: auto; }
-  .composer-actions { align-items: stretch; flex-direction: column; }
   .shortcut-picker { justify-content: space-between; }
   .approval-inbox-heading { padding: 7px 8px; }
   .notification-toggle span { display: none; }
@@ -639,7 +671,10 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
   .mobile-workspace .agent-event[data-kind="reasoning.delta"] { width: 94%; }
 .mobile-workspace .agent-composer { gap: 7px; padding: 8px 10px calc(9px + env(safe-area-inset-bottom)); }
 .mobile-workspace .agent-composer textarea { min-height: 58px; max-height: 76px; padding: 8px; font-size: 16px; }
-.mobile-workspace .composer-actions { flex-direction: row; align-items: center; justify-content: flex-end; }
+.mobile-workspace .composer-actions { gap: 6px; }
+.mobile-workspace .composer-buttons { gap: 6px; }
+.mobile-workspace .composer-buttons > button { padding-inline: 8px; }
+.mobile-workspace .auto-approve-categories label { min-height: 42px; }
 .mobile-shell .user-input-card input, .mobile-shell .user-input-card select, .mobile-shell .user-input-card textarea { font-size: 16px; }
 .mobile-approvals .approval-inbox { flex: 1; min-height: 0; border: 0; }
 .mobile-approvals .approval-inbox-list { flex: 1; height: auto; max-height: none; padding: 9px; }

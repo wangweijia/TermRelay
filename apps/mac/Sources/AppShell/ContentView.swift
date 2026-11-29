@@ -513,52 +513,50 @@ private struct StructuredAgentSessionView: View {
                         Task { await session.addAttachments(urls) }
                         return true
                     }
-                HStack {
-                    Text("发送快捷键：\(appModel.acpSendShortcut.displayName)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if !session.isExternal {
-                        Menu {
-                            Button("关闭") { appModel.setAutoApprove(sessionID: session.id, policy: 0) }
-                            Button("仅额外权限") {
-                                appModel.setAutoApprove(sessionID: session.id, policy: AutoApprovalPolicy.permissions)
-                            }
-                            Button("全部审批") {
-                                appModel.setAutoApprove(sessionID: session.id, policy: AutoApprovalPolicy.all)
-                            }
-                            Divider()
-                            ForEach([AutoApprovalPolicy.command, AutoApprovalPolicy.fileChange, AutoApprovalPolicy.permissions], id: \.self) { category in
-                                let policy = session.autoApprovePolicy == AutoApprovalPolicy.all ? 7 : session.autoApprovePolicy
-                                Toggle(approvalCategoryLabel(category), isOn: Binding(
-                                    get: { policy & category != 0 },
-                                    set: { enabled in
-                                        appModel.setAutoApprove(
-                                            sessionID: session.id, policy: enabled ? policy | category : policy & ~category
-                                        )
-                                    }
-                                ))
-                            }
-                        } label: {
-                            Text("自动审批 · " + approvalPolicyLabel(session.autoApprovePolicy))
-                        }
-                        .font(.caption)
-                        .help("按会话保存，自动批准只使用单次授权")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        composerSettings
+                        Spacer(minLength: 0)
+                        composerButtons
                     }
-                    Button("中断当前任务") { Task { _ = await session.interrupt() } }
-                        .buttonStyle(.bordered)
-                        .tint(.orange)
-                        .disabled(![.running, .awaitingApproval, .awaitingUserInput].contains(session.state))
-                        .help("取消本次发送后正在执行的任务；不会关闭会话，也不能从中断处继续")
-                    Button("发送并执行") { submitPrompt() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!canSend)
+                    VStack(alignment: .leading, spacing: 8) {
+                        composerSettings
+                        composerButtons.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 }
             }
             .padding()
             .background(Color(nsColor: .windowBackgroundColor))
             .overlay(alignment: .top) { Divider() }
         }
+    }
+
+    private var composerSettings: some View {
+        HStack(spacing: 10) {
+            if !session.isExternal {
+                AutoApprovalSettingsButton(policy: session.autoApprovePolicy) { policy in
+                    appModel.setAutoApprove(sessionID: session.id, policy: policy)
+                }
+            }
+            Text("发送快捷键：\(appModel.acpSendShortcut.displayName)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var composerButtons: some View {
+        HStack(spacing: 8) {
+            Button("中断当前任务") { Task { _ = await session.interrupt() } }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+                .disabled(![.running, .awaitingApproval, .awaitingUserInput].contains(session.state))
+                .help("取消本次发送后正在执行的任务；不会关闭会话，也不能从中断处继续")
+            Button("发送并执行") { submitPrompt() }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSend)
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var canSend: Bool {
@@ -931,20 +929,92 @@ private struct AgentApprovalToast: View {
     }
 }
 
-private func approvalCategoryLabel(_ category: Int) -> String {
-    switch category {
-    case AutoApprovalPolicy.command: "命令执行"
-    case AutoApprovalPolicy.fileChange: "文件变更"
-    default: "额外权限"
-    }
-}
+private struct AutoApprovalSettingsButton: View {
+    private static let presets = [0, AutoApprovalPolicy.permissions, AutoApprovalPolicy.all]
+    private static let categories = [
+        (bit: AutoApprovalPolicy.command, label: "命令执行"),
+        (bit: AutoApprovalPolicy.fileChange, label: "文件变更"),
+        (bit: AutoApprovalPolicy.permissions, label: "额外权限"),
+    ]
 
-private func approvalPolicyLabel(_ policy: Int) -> String {
-    switch policy {
-    case 0: "关闭"
-    case AutoApprovalPolicy.permissions: "仅额外权限"
-    case AutoApprovalPolicy.all: "全部审批"
-    default: "自定义"
+    let policy: Int
+    let setPolicy: (Int) -> Void
+    @State private var isPresented = false
+
+    private var selectedCategories: Int {
+        policy == AutoApprovalPolicy.all
+            ? AutoApprovalPolicy.command | AutoApprovalPolicy.fileChange | AutoApprovalPolicy.permissions
+            : policy
+    }
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Label("自动审批", systemImage: "checkmark.shield")
+                Text(policyLabel(policy)).foregroundStyle(.secondary)
+                Image(systemName: "chevron.up").imageScale(.small).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("自动审批")
+        .accessibilityValue(policyLabel(policy))
+        .popover(isPresented: $isPresented, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("自动审批策略").font(.headline)
+                HStack(spacing: 6) {
+                    ForEach(Self.presets, id: \.self) { preset in
+                        let selected = policy == preset
+                        Button {
+                            setPolicy(preset)
+                        } label: {
+                            Text(policyLabel(preset))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                                .background(
+                                    selected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.06),
+                                    in: RoundedRectangle(cornerRadius: 5)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("按权限分类").font(.caption).foregroundStyle(.secondary)
+                    ForEach(Self.categories, id: \.bit) { category in
+                        Toggle(isOn: Binding(
+                            get: { selectedCategories & category.bit != 0 },
+                            set: { enabled in
+                                setPolicy(enabled ? selectedCategories | category.bit : selectedCategories & ~category.bit)
+                            }
+                        )) {
+                            Text(category.label).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
+                }
+                Divider()
+                Text("仅对此会话生效，自动批准使用单次授权。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(width: 296)
+        }
+    }
+
+    private func policyLabel(_ policy: Int) -> String {
+        switch policy {
+        case 0: "关闭"
+        case AutoApprovalPolicy.permissions: "仅额外权限"
+        case AutoApprovalPolicy.all: "全部审批"
+        default: "自定义"
+        }
     }
 }
 
