@@ -148,7 +148,29 @@ configure_xcode_toolchain() {
   echo "Using Xcode toolchain: $DEVELOPER_DIR"
 }
 
-for command in codesign ditto git hdiutil iconutil plutil security shasum sips swift xattr xcode-select xcrun; do
+run_swift_with_metal_retry() (
+  local build_log status
+  build_log="$(mktemp "${TMPDIR:-/tmp}/termrelay-mac-build.XXXXXX")"
+  trap 'rm -f "$build_log"' EXIT
+
+  if swift "$@" 2>&1 | tee "$build_log"; then
+    return 0
+  else
+    status=$?
+  fi
+
+  # Swift Build can cache the absolute path to a previous Metal asset mount.
+  if ! grep -Eq "unable to spawn process '.*/Metal\.xctoolchain/usr/bin/metal' \(No such file or directory\)" "$build_log" ||
+     ! xcrun metal --version >/dev/null 2>&1; then
+    return "$status"
+  fi
+
+  echo "Cached Metal compiler path is unavailable. Cleaning SwiftPM build outputs and retrying once ..." >&2
+  swift package --package-path "$package_dir" clean
+  swift "$@"
+)
+
+for command in codesign ditto git hdiutil iconutil plutil security shasum sips swift tee xattr xcode-select xcrun; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Required command is missing: $command" >&2
     exit 1
@@ -179,11 +201,11 @@ fi
 
 if [ "$run_tests" = true ]; then
   echo "Running macOS tests ..."
-  swift test --package-path "$package_dir" "${swift_build_options[@]}"
+  run_swift_with_metal_retry test --package-path "$package_dir" "${swift_build_options[@]}"
 fi
 
 echo "Building $product_name in Release mode ..."
-swift build --package-path "$package_dir" -c release "${swift_build_options[@]}"
+run_swift_with_metal_retry build --package-path "$package_dir" -c release "${swift_build_options[@]}"
 bin_dir="$(swift build --package-path "$package_dir" -c release --show-bin-path "${swift_build_options[@]}")"
 executable="$bin_dir/$product_name"
 [ -x "$executable" ] || { echo "Release executable not found: $executable" >&2; exit 1; }
