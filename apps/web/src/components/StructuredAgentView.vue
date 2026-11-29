@@ -39,7 +39,7 @@ const props = withDefaults(defineProps<{
   scrollRevision?: number;
   hasOlder?: boolean;
   loadingOlder?: boolean;
-  autoApproveEnabled?: boolean;
+  autoApprovePolicy?: number;
   autoApproveUpdating?: boolean;
 }>(), {
   turnReceipts: () => [],
@@ -47,7 +47,7 @@ const props = withDefaults(defineProps<{
   scrollRevision: 0,
   hasOlder: false,
   loadingOlder: false,
-  autoApproveEnabled: false,
+  autoApprovePolicy: 0,
   autoApproveUpdating: false,
 });
 const emit = defineEmits<{
@@ -55,7 +55,7 @@ const emit = defineEmits<{
   loadOlder: [];
   resolveApproval: [approvalId: string, turnId: string, decision: Decision];
   resolveUserInput: [requestId: string, turnId: string, answers: Record<string, string[]>];
-  setAutoApprove: [enabled: boolean];
+  setAutoApprove: [policy: number];
   setConfiguration: [id: string, value: string];
 }>();
 const prompt = ref('');
@@ -255,8 +255,18 @@ function applyToolEvent(event: { seq: number; payload: ToolEventPayload }): void
       if (prior) {
         prior.resolved = true;
         if (kind === 'approval.resolved') prior.decision = data.decision;
+        else {
+          const requestId = text(data, 'requestId');
+          for (const question of records(prior.data.questions)) {
+            const answer = answerKey(requestId, text(question, 'id'));
+            delete answers[answer];
+            delete customAnswers[answer];
+          }
+          delete answerErrors[requestId];
+        }
       }
-      awaitingHuman.value = false;
+      awaitingHuman.value = timeline.value.some((item) => item.turnId === (correlation.turnId ?? text(data, 'turnId'))
+        && !item.resolved && (item.kind === 'approval.requested' || item.kind === 'user-input.requested'));
       return;
     }
     const identity = correlation.itemId || correlation.turnId || String(event.seq);
@@ -293,7 +303,7 @@ function applyToolEvent(event: { seq: number; payload: ToolEventPayload }): void
       prior.text = appendBounded(prior.text ?? '', text(data, 'text'), MAX_COMMAND_TEXT);
       return;
     }
-    const item = { id, kind, data, text: text(data, 'text'), resolved: false };
+    const item = { id, kind, data, turnId: correlation.turnId ?? text(data, 'turnId'), text: text(data, 'text'), resolved: false };
     timeline.value.push(item); timelineById.set(id, item);
 }
 function moveToEnd(item: TimelineItem): void {
@@ -455,17 +465,40 @@ watch(() => props.hasOlder, (hasOlder) => {
   if (!hasOlder && !props.loadingOlder) loadingOlderRequested = false;
 });
 watch(sendShortcut, (value) => window.localStorage.setItem(sendShortcutStorageKey, value));
-function updateAutoApprove(event: Event): void {
-  emit('setAutoApprove', (event.target as HTMLInputElement).checked);
+const approvalCategories = [
+  { bit: 1, label: '命令执行' },
+  { bit: 2, label: '文件变更' },
+  { bit: 4, label: '额外权限' },
+];
+const selectedApprovalCategories = computed(() => props.autoApprovePolicy === 8 ? 7 : props.autoApprovePolicy);
+const approvalPolicyLabel = computed(() => {
+  if (props.autoApprovePolicy === 0) return '关闭';
+  if (props.autoApprovePolicy === 4) return '仅额外权限';
+  if (props.autoApprovePolicy === 8) return '全部审批';
+  return '自定义';
+});
+const answerErrors = reactive<Record<string, string>>({});
+function toggleApprovalCategory(bit: number, event: Event): void {
+  const checked = (event.target as HTMLInputElement).checked;
+  emit('setAutoApprove', checked ? selectedApprovalCategories.value | bit : selectedApprovalCategories.value & ~bit);
 }
 function submitAnswers(item: TimelineItem): void {
   const requestId = text(item.data, 'requestId');
   const values = Object.fromEntries(records(item.data.questions).map((question) => {
     const id = text(question, 'id');
     const key = answerKey(requestId, id);
-    return [id, [customAnswers[key]?.trim() || answers[key]?.trim() || '']];
+    const custom = customAnswers[key];
+    return [id, [custom?.trim() ? custom : answers[key] ?? '']];
   }));
-  if (!Object.values(values).some((value) => !value[0])) emit('resolveUserInput', requestId, text(item.data, 'turnId'), values);
+  if (Object.values(values).some(([value]) => !value?.trim())) {
+    answerErrors[requestId] = '请回答每道问题';
+  } else if (Object.values(values).some(([value]) => value && [...value].length > 65536)
+      || new TextEncoder().encode(JSON.stringify(values)).length > 512 * 1024) {
+    answerErrors[requestId] = '回答内容过长，请缩短后提交';
+  } else {
+    delete answerErrors[requestId];
+    emit('resolveUserInput', requestId, text(item.data, 'turnId'), values);
+  }
 }
 </script>
 
@@ -516,14 +549,18 @@ function submitAnswers(item: TimelineItem): void {
         </div>
         <div v-else-if="item.kind === 'user-input.requested'" class="approval-card user-input-card">
           <strong>Agent 需要你的回答</strong>
-          <template v-for="question in records(item.data.questions)" :key="text(question, 'id')">
+          <template v-for="question in item.resolved ? [] : records(item.data.questions)" :key="text(question, 'id')">
             <label>{{ text(question, 'header') }}<small>{{ text(question, 'question') }}</small></label>
             <select v-if="records(question.options).length" v-model="answers[answerKey(text(item.data, 'requestId'), text(question, 'id'))]" :disabled="item.resolved || !interactive">
               <option value="">请选择</option>
               <option v-for="option in records(question.options)" :key="text(option, 'label')" :value="text(option, 'label')">{{ text(option, 'label') }} — {{ text(option, 'description') }}</option>
             </select>
-            <input v-if="question.allowsOther === true || !records(question.options).length" v-model="customAnswers[answerKey(text(item.data, 'requestId'), text(question, 'id'))]" :placeholder="records(question.options).length ? '其他回答' : '输入回答'" :type="question.isSecret === true ? 'password' : 'text'" :disabled="item.resolved || !interactive">
+            <template v-if="question.allowsOther === true || !records(question.options).length">
+              <input v-if="question.isSecret === true" v-model="customAnswers[answerKey(text(item.data, 'requestId'), text(question, 'id'))]" aria-label="私密回答" placeholder="输入私密回答" type="password" :disabled="!interactive">
+              <textarea v-else v-model="customAnswers[answerKey(text(item.data, 'requestId'), text(question, 'id'))]" :aria-label="text(question, 'header') || text(question, 'question')" :placeholder="records(question.options).length ? '其他回答' : '输入回答'" rows="3" :disabled="!interactive" />
+            </template>
           </template>
+          <p v-if="answerErrors[text(item.data, 'requestId')]" role="alert">{{ answerErrors[text(item.data, 'requestId')] }}</p>
           <button v-if="!item.resolved" type="button" class="approve" :disabled="!interactive" @click="submitAnswers(item)">提交回答</button><p v-else>回答已提交</p>
         </div>
         <p v-else-if="item.kind === 'file.changed'">{{ item.text }}</p>
@@ -585,10 +622,19 @@ function submitAnswers(item: TimelineItem): void {
           </select>
         </label>
         <div>
-          <label class="auto-approve-toggle" title="开关由 Server 按会话保存，审批只在 Mac App 执行一次">
-            <input :checked="autoApproveEnabled" :disabled="autoApproveUpdating" type="checkbox" @change="updateAutoApprove">
-            <span>自动审批通过</span>
-          </label>
+          <details class="auto-approve-settings">
+            <summary>自动审批 · {{ approvalPolicyLabel }}</summary>
+            <fieldset :disabled="autoApproveUpdating">
+              <legend>自动审批策略</legend>
+              <button type="button" @click="emit('setAutoApprove', 0)">关闭</button>
+              <button type="button" @click="emit('setAutoApprove', 4)">仅额外权限</button>
+              <button type="button" @click="emit('setAutoApprove', 8)">全部审批</button>
+              <label v-for="category in approvalCategories" :key="category.bit">
+                <input type="checkbox" :checked="(selectedApprovalCategories & category.bit) !== 0" @change="toggleApprovalCategory(category.bit, $event)">
+                {{ category.label }}
+              </label>
+            </fieldset>
+          </details>
           <button v-if="hasUnconfirmedTurn" type="button" @click="checkTurnStatus?.()">核实发送结果</button>
           <button type="button" class="interrupt-turn" title="取消本次发送后正在执行的任务；不会关闭会话，也不能从中断处继续" :disabled="!interactive || !turnActive" @click="emit('interrupt')">中断当前任务</button>
           <button type="submit" class="approve" :disabled="!interactive || turnActive || sending || uploading || draftAttachments.some(item => item.state !== 'ready') || (!prompt.trim() && !draftAttachments.length)">发送并执行</button>

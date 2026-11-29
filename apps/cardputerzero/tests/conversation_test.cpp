@@ -25,6 +25,15 @@ int main() {
         connection::ConversationModel model; ready(model);
         require(model.state.ready && model.state.through_seq == 2 && model.state.messages[0].text == "AB");
         const auto live = [&](Json items, unsigned through) { return response("events", {{"syncId",sync_id},{"session",session()},{"canWrite",true},{"items",items},{"throughSeq",through},{"requestsChanged",false}}); };
+        require(model.state.auto_approve_policy == 0);
+        auto policy_update = live(Json::array(), 2);
+        policy_update["body"]["autoApprovePolicy"] = 5;
+        model.apply(policy_update);
+        require(model.state.auto_approve_policy == 5);
+        policy_update["body"]["autoApprovePolicy"] = 9;
+        bool invalid_policy_rejected = false;
+        try { model.apply(policy_update); } catch (const std::runtime_error&) { invalid_policy_rejected = true; }
+        require(invalid_policy_rejected && model.state.auto_approve_policy == 5);
         model.apply(live(Json::array({item(3,"C")}),3));
         model.apply(live(Json::array({item(3,"duplicate")}),3));
         require(model.state.messages[0].text == "ABC");

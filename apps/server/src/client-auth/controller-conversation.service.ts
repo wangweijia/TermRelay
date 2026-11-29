@@ -25,6 +25,7 @@ const MAX_PAGE = 96 * 1024;
 const human = (event: SessionEventRecord) => ['approval.requested', 'user-input.requested'].includes(String(event.payload.kind));
 const summary = (s: SessionRecord) => ({ id: s.id, deviceId: s.deviceId, workspaceId: s.workspaceId, toolKey: s.toolKey,
   displayName: s.displayName, runtimeMode: s.runtimeMode, status: s.status });
+const approvalPolicy = (s: SessionRecord) => s.autoApprovePolicy ?? (s.autoApproveEnabled ? 8 : 0);
 
 @Injectable()
 export class ControllerConversationService implements OnModuleInit, OnModuleDestroy {
@@ -124,7 +125,7 @@ export class ControllerConversationService implements OnModuleInit, OnModuleDest
       const items = this.page(source, sub, true);
       if (!await this.live(socket, sub)) return;
       await respond({ syncId: sub.syncId, boundary: sub.boundary, session: summary(snapshot), canWrite: this.writable(snapshot, context.auth),
-        items, beforeSeq: items.length && Number(items[0]!.seq) > 0 ? items[0]!.seq : null }); return;
+        autoApprovePolicy: approvalPolicy(snapshot), items, beforeSeq: items.length && Number(items[0]!.seq) > 0 ? items[0]!.seq : null }); return;
     }
     const sub = this.subscriptions.get(socket);
     if (!sub || sub.sessionId !== session.id || sub.syncId !== p.syncId || !await this.live(socket, sub)) throw new Error('Resynchronize this conversation.');
@@ -205,7 +206,8 @@ export class ControllerConversationService implements OnModuleInit, OnModuleDest
       const selected = answers[String(question.id)];
       if (!Array.isArray(selected) || !selected.length || (question.allowsMultiple !== true && selected.length !== 1)) return false;
       const options = Array.isArray(question.options) ? question.options as { label: string }[] : [];
-      return new Set(selected).size === selected.length && selected.every(value => question.allowsOther === true || !options.length || options.some(option => option.label === value));
+      return new Set(selected).size === selected.length && selected.every(value =>
+        value.trim().length > 0 && (question.allowsOther === true || !options.length || options.some(option => option.label === value)));
     });
   }
   private invalidate(socket: WebSocket, sub: Subscription) {
@@ -239,7 +241,8 @@ export class ControllerConversationService implements OnModuleInit, OnModuleDest
     if (!session || !await this.live(socket, sub)) return;
     if (!items.length && session.stateVersion > sub.lastSeq) { this.invalidate(socket, sub); return; }
     sub.context.send('events', sub.sessionId, { syncId: sub.syncId, items, throughSeq: next,
-      session: summary(session), canWrite: this.writable(session, sub.context.auth), requestsChanged: source.some(human)
+      session: summary(session), autoApprovePolicy: approvalPolicy(session),
+      canWrite: this.writable(session, sub.context.auth), requestsChanged: source.some(human)
         || source.some(event => ['approval.resolved', 'user-input.resolved', 'turn.completed'].includes(String(event.payload.kind))) });
     sub.lastSeq = next;
     if (source.length === 20 || items.length < source.length || sub.dirty || next < session.stateVersion) this.schedule(socket, sub);

@@ -48,10 +48,14 @@ export class SessionsController {
     const record = typeof body === 'object' && body !== null
       ? body as Record<string, unknown>
       : undefined;
-    if (!record || typeof record.enabled !== 'boolean' || Object.keys(record).length !== 1) {
-      throw new BadRequestException('body must contain only boolean enabled');
+    const value = record?.autoApprovePolicy;
+    const policy = typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 8
+      ? value
+      : typeof record?.enabled === 'boolean' ? record.enabled : undefined;
+    if (!record || Object.keys(record).length !== 1 || policy === undefined) {
+      throw new BadRequestException('body must contain an automatic approval policy or boolean enabled');
     }
-    const session = await this.sessions.setAutoApprove(id, record.enabled);
+    const session = await this.sessions.setAutoApprove(id, policy);
     if (!session) throw new NotFoundException('session not found');
     return session;
   }

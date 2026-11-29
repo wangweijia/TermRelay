@@ -79,7 +79,7 @@ final class AppModel: ObservableObject {
     private let pairingClient: ClientPairingClient
     private var remoteClient: RemoteClient?
     private var remoteSessionWorkspaces: [UUID: (id: String, directory: URL)] = [:]
-    private var pendingAutoApproveSync: [UUID: Bool] = [:]
+    private var pendingAutoApproveSync: [UUID: Int] = [:]
     private var connectionStarted = false
     private var pairingTask: Task<Void, Never>?
     private let quickActionStore: QuickActionStore
@@ -155,15 +155,14 @@ final class AppModel: ObservableObject {
                 await self?.handleRemoteCommand(command)
                     ?? .rejected("app_unavailable", "Mac App is shutting down.")
             },
-            autoApproveStateHandler: { [weak self] sessionID, enabled in
+            autoApproveStateHandler: { [weak self] sessionID, policy in
                 Task { @MainActor [weak self] in
                     guard let self, let session = self.structuredSessions[sessionID] else { return }
                     if let pending = self.pendingAutoApproveSync[sessionID] {
-                        guard pending == enabled else { return }
+                        guard pending == policy else { return }
                         self.pendingAutoApproveSync[sessionID] = nil
                     }
-                    session.setAutoApproveEnabled(enabled)
-                    if enabled { self.pendingApprovals.clear(sessionID: sessionID) }
+                    session.setAutoApprovePolicy(policy)
                 }
             },
             authorizationInvalidatedHandler: { [weak self] in
@@ -895,13 +894,12 @@ final class AppModel: ObservableObject {
         structuredSessions[id]
     }
 
-    func setAutoApprove(sessionID: UUID, enabled: Bool) {
+    func setAutoApprove(sessionID: UUID, policy: Int) {
         guard let session = structuredSessions[sessionID], !session.isExternal else { return }
-        session.setAutoApproveEnabled(enabled)
-        if enabled { pendingApprovals.clear(sessionID: sessionID) }
-        pendingAutoApproveSync[sessionID] = enabled
+        session.setAutoApprovePolicy(policy)
+        pendingAutoApproveSync[sessionID] = policy
         if connectionState == .connected, let remoteClient {
-            Task { await remoteClient.publishAutoApprove(sessionID: sessionID, enabled: enabled) }
+            Task { await remoteClient.publishAutoApprove(sessionID: sessionID, policy: policy) }
         }
     }
 
@@ -982,8 +980,8 @@ final class AppModel: ObservableObject {
                     runtimeMode: .acp,
                     startedAt: session.startedAt
                 )
-                if let enabled = pendingAutoApproveSync[session.id] {
-                    await remoteClient.publishAutoApprove(sessionID: session.id, enabled: enabled)
+                if let policy = pendingAutoApproveSync[session.id] {
+                    await remoteClient.publishAutoApprove(sessionID: session.id, policy: policy)
                 }
                 for event in session.events { await remoteClient.publishToolEvent(event) }
             }

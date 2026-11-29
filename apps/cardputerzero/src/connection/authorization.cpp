@@ -229,7 +229,7 @@ public:
     }
     std::string conversation_command(const std::string& type, const Json& data, const std::string& review_token) {
         std::lock_guard lock(mutex_);
-        if (snapshot_.state != State::Connected || receipts_.size() >= 32 || rpc_queries_.size() >= 4 || data.dump().size() > 48 * 1024) return "";
+        if (snapshot_.state != State::Connected || receipts_.size() >= 32 || rpc_queries_.size() >= 4 || data.dump().size() > conversation_command_budget) return "";
         if (type != "tool.turn.start" && type != "tool.turn.interrupt" && type != "tool.approval.resolve" && type != "tool.user-input.resolve") return "";
         const auto id = random_id();
         try { conversation_.begin_command(id, type); }

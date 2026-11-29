@@ -45,6 +45,9 @@ export class SessionEntity {
   @Column({ name: 'auto_approve_enabled', type: 'boolean', default: false })
   autoApproveEnabled!: boolean;
 
+  @Column({ name: 'auto_approve_policy', type: 'tinyint', unsigned: true, nullable: true })
+  autoApprovePolicy!: number | null;
+
   @Column({ name: 'has_user_message', type: 'boolean', default: false })
   hasUserMessage!: boolean;
 

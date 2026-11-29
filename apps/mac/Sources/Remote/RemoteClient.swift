@@ -3,7 +3,7 @@ import Foundation
 actor RemoteClient {
     typealias StateHandler = @Sendable (ConnectionState, String?) -> Void
     typealias CommandHandler = @Sendable (RemoteTerminalCommand) async -> RemoteCommandResult
-    typealias AutoApproveStateHandler = @Sendable (UUID, Bool) -> Void
+    typealias AutoApproveStateHandler = @Sendable (UUID, Int) -> Void
     typealias AuthorizationInvalidatedHandler = @Sendable () -> Void
     typealias QuickActionHandler = @Sendable (QuickActionCommand) async -> Void
     typealias QuickActionInputHandler = @Sendable (QuickActionInputRequest) async -> QuickActionInputResult
@@ -270,11 +270,11 @@ actor RemoteClient {
         historyRequests.removeAll()
     }
 
-    func publishAutoApprove(sessionID: UUID, enabled: Bool) async {
+    func publishAutoApprove(sessionID: UUID, policy: Int) async {
         _ = await send(
             type: "session.sync",
             sessionId: sessionID.uuidString.lowercased(),
-            payload: RelaySessionSync(autoApproveEnabled: enabled)
+            payload: RelaySessionSync(autoApprovePolicy: policy)
         )
     }
 
@@ -472,8 +472,12 @@ actor RemoteClient {
                 let accepted = envelope.payload.object?["lastAcceptedSeq"]?.integer,
                 accepted >= 0
             else { return }
-            if let enabled = envelope.payload.object?["autoApproveEnabled"]?.bool {
-                autoApproveStateHandler(sessionID, enabled)
+            if let policy = envelope.payload.object?["autoApprovePolicy"]?.integer {
+                if (0...AutoApprovalPolicy.all).contains(policy) {
+                    autoApproveStateHandler(sessionID, policy)
+                }
+            } else if let enabled = envelope.payload.object?["autoApproveEnabled"]?.bool {
+                autoApproveStateHandler(sessionID, enabled ? AutoApprovalPolicy.all : 0)
             }
             await reconcileSession(sessionID, lastAcceptedSequence: UInt64(accepted))
             return

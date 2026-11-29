@@ -1,3 +1,4 @@
+#include "theme.h"
 #include "pinyin_input.h"
 #include "linux_input.h"
 #include <algorithm>
@@ -77,14 +78,14 @@ struct PinyinInput::Engine {
 };
 
 PinyinInput::PinyinInput(lv_obj_t* parent, std::function<void()> changed) : changed_(std::move(changed)) {
-    panel_ = lv_obj_create(parent); lv_obj_set_pos(panel_, 0, 98); lv_obj_set_size(panel_, 320, 48);
-    lv_obj_set_style_pad_all(panel_, 2, 0); lv_obj_set_style_border_width(panel_, 0, 0);
+    panel_ = lv_obj_create(parent); view::handheld::screen(panel_); lv_obj_set_pos(panel_, 0, view::handheld::kPinyinTop); lv_obj_set_size(panel_, 320, view::handheld::kPinyinHeight);
+    lv_obj_set_style_pad_hor(panel_, 4, 0); lv_obj_set_style_border_width(panel_, 0, 0);
     lv_obj_set_style_radius(panel_, 0, 0); lv_obj_remove_flag(panel_, LV_OBJ_FLAG_SCROLLABLE);
-    spelling_label_ = lv_label_create(panel_); lv_obj_set_pos(spelling_label_, 0, 0); lv_obj_set_size(spelling_label_, 314, 19);
+    spelling_label_ = lv_label_create(panel_); lv_obj_set_pos(spelling_label_, 0, 0); lv_obj_set_size(spelling_label_, 312, 18); lv_obj_set_style_text_font(spelling_label_, &lv_font_montserrat_12, 0);
     lv_label_set_long_mode(spelling_label_, LV_LABEL_LONG_DOT);
     for (size_t i = 0; i < candidates_.size(); ++i) {
         auto* label = candidates_[i] = lv_label_create(panel_);
-        lv_obj_set_pos(label, i * 106, 22); lv_obj_set_size(label, 104, 22); lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+        lv_obj_set_pos(label, i * 104, 19); lv_obj_set_size(label, 104, 20); lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
     }
     lv_obj_add_flag(panel_, LV_OBJ_FLAG_HIDDEN);
 }

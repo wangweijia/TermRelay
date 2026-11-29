@@ -276,6 +276,46 @@ final class StructuredAgentCoreTests: XCTestCase {
         XCTAssertEqual(provider.intersection(client), [.streamingText, .approvals])
     }
 
+    func testSelectedApprovalPolicyRequiresEachCategoryAndSingleApproval() async {
+        let sessionID = UUID()
+        let runtime = FakeAgentRuntime(sessionID: sessionID)
+        let session = await MainActor.run {
+            LocalStructuredAgentSession(
+                id: sessionID,
+                directory: URL(fileURLWithPath: "/tmp"),
+                adapter: FixedRuntimeAdapter(runtime: runtime),
+                eventHandler: { _ in },
+                stateHandler: { _, _ in }
+            )
+        }
+
+        await session.start()
+        _ = await session.startTurn("test", idempotencyKey: UUID())
+        await runtime.emitTurnStarted("turn-a")
+        await runtime.emitApproval(turnID: "turn-a", approvalID: "permission", kind: "permissions")
+        await runtime.emitApproval(turnID: "turn-a", approvalID: "network", kind: "network")
+        await runtime.emitApproval(turnID: "turn-a", approvalID: "command", kind: "command")
+        await runtime.emitApproval(turnID: "turn-a", approvalID: "combined", kind: "commandWithPermissions")
+        await runtime.emitApproval(turnID: "turn-a", approvalID: "policy-only", decisions: [.allowPolicy, .deny])
+        await settle()
+
+        await MainActor.run { session.setAutoApprovePolicy(AutoApprovalPolicy.permissions) }
+        await settle()
+        let permissionsCount = await runtime.approvalActionCount()
+        XCTAssertEqual(permissionsCount, 2)
+
+        await MainActor.run { session.setAutoApprovePolicy(AutoApprovalPolicy.permissions | AutoApprovalPolicy.command) }
+        await settle()
+        let combinedCount = await runtime.approvalActionCount()
+        XCTAssertEqual(combinedCount, 4)
+
+        await MainActor.run { session.setAutoApprovePolicy(AutoApprovalPolicy.all) }
+        await settle()
+        let allCount = await runtime.approvalActionCount()
+        XCTAssertEqual(allCount, 4)
+        await session.stop()
+    }
+
     func testLocalSessionAutoApprovesEachApprovalOnlyOnce() async throws {
         let sessionID = UUID()
         let runtime = FakeAgentRuntime(sessionID: sessionID)
@@ -291,7 +331,7 @@ final class StructuredAgentCoreTests: XCTestCase {
 
         await session.start()
         _ = await session.startTurn("test", idempotencyKey: UUID())
-        await MainActor.run { session.setAutoApproveEnabled(true) }
+        await MainActor.run { session.setAutoApprovePolicy(AutoApprovalPolicy.all) }
         await runtime.emitTurnStarted("turn-a")
         await runtime.emitApproval(turnID: "turn-a", approvalID: "approval-a")
         await runtime.emitApproval(turnID: "turn-a", approvalID: "approval-a")
@@ -299,8 +339,8 @@ final class StructuredAgentCoreTests: XCTestCase {
 
         var approvalCount = await runtime.approvalActionCount()
         XCTAssertEqual(approvalCount, 1)
-        await MainActor.run { session.setAutoApproveEnabled(false) }
-        await MainActor.run { session.setAutoApproveEnabled(true) }
+        await MainActor.run { session.setAutoApprovePolicy(0) }
+        await MainActor.run { session.setAutoApprovePolicy(AutoApprovalPolicy.all) }
         await settle()
         approvalCount = await runtime.approvalActionCount()
         XCTAssertEqual(approvalCount, 1)
@@ -334,7 +374,7 @@ final class StructuredAgentCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testAutoApprovedRequestsNeverEnterUnifiedInbox() async {
+    func testAutomaticallyResolvedRequestsLeaveUnifiedInbox() async {
         let sessionID = UUID()
         let runtime = FakeAgentRuntime(sessionID: sessionID)
         var inbox = PendingApprovalInbox()
@@ -348,15 +388,18 @@ final class StructuredAgentCoreTests: XCTestCase {
         )
         await session.start()
         _ = await session.startTurn("test", idempotencyKey: UUID())
-        session.setAutoApproveEnabled(true)
+        session.setAutoApprovePolicy(AutoApprovalPolicy.all)
         await runtime.emitTurnStarted("turn-a")
         await runtime.emitApproval(turnID: "turn-a", approvalID: "automatic")
         try? await Task.sleep(for: .milliseconds(60))
-        XCTAssertNil(inbox.bySession[sessionID])
+        XCTAssertNotNil(inbox.bySession[sessionID]?["automatic"])
         let approvalCount = await runtime.approvalActionCount()
         XCTAssertEqual(approvalCount, 1)
+        await runtime.emitApprovalResolved(turnID: "turn-a", approvalID: "automatic")
+        try? await Task.sleep(for: .milliseconds(60))
+        XCTAssertNil(inbox.bySession[sessionID])
 
-        session.setAutoApproveEnabled(false)
+        session.setAutoApprovePolicy(0)
         await runtime.emitApproval(turnID: "turn-a", approvalID: "manual")
         try? await Task.sleep(for: .milliseconds(60))
         XCTAssertNotNil(inbox.bySession[sessionID]?["manual"])
@@ -558,18 +601,28 @@ private actor FakeAgentRuntime: StructuredAgentRuntime {
         emit(.turnStarted(turnID: turnID), turnID: turnID)
     }
 
-    func emitApproval(turnID: String, approvalID: String) {
+    func emitApproval(
+        turnID: String,
+        approvalID: String,
+        kind: String = "command",
+        decisions: [ApprovalDecision] = [.allowOnce, .allowSession, .deny, .cancel]
+    ) {
         emit(.approvalRequested(ApprovalRequest(
             approvalID: approvalID,
             turnID: turnID,
             itemID: "item-a",
-            kind: "command",
+            kind: kind,
             risk: .high,
             title: "运行命令",
             detail: "echo test",
-            availableDecisions: [.allowOnce, .allowSession, .deny, .cancel],
+            availableDecisions: decisions,
             expiresAt: Date().addingTimeInterval(60)
         )), turnID: turnID, approvalID: approvalID)
+    }
+
+    func emitApprovalResolved(turnID: String, approvalID: String) {
+        emit(.approvalResolved(approvalID: approvalID, turnID: turnID, decision: .allowOnce),
+             turnID: turnID, approvalID: approvalID)
     }
 
     func emitTurnCompleted(_ turnID: String) {

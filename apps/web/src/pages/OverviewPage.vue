@@ -201,7 +201,7 @@ onBeforeUnmount(() => {
             :scroll-revision="relay.scrollToLatestRevision"
             :has-older="relay.hasOlderBySession[relay.selectedSession.id] ?? false"
             :loading-older="relay.loadingOlderHistory"
-            :auto-approve-enabled="relay.selectedSession.autoApproveEnabled"
+            :auto-approve-policy="relay.selectedSession.autoApprovePolicy ?? (relay.selectedSession.autoApproveEnabled ? 8 : 0)"
             :auto-approve-updating="relay.updatingAutoApprove[relay.selectedSession.id] ?? false"
             :turn-receipts="relay.selectedTurnReceipts" :check-turn-status="() => relay.reconcileTurnCommands(true)" :send-turn="relay.startToolTurn"
             @set-configuration="relay.setToolConfiguration"
@@ -209,7 +209,7 @@ onBeforeUnmount(() => {
             @load-older="relay.loadOlderHistory"
             @resolve-approval="relay.resolveApproval"
             @resolve-user-input="relay.resolveUserInput"
-            @set-auto-approve="(enabled) => relay.setSessionAutoApprove(relay.selectedSession!.id, enabled)"
+            @set-auto-approve="(policy) => relay.setSessionAutoApprove(relay.selectedSession!.id, policy)"
           />
         </KeepAlive>
         <div v-if="!relay.loadingHistory && !relay.selectedSession" class="terminal-placeholder">选择一个会话查看内容</div>

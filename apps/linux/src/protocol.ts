@@ -36,7 +36,7 @@ export class Protocol {
     readonly deviceId: string, readonly name: string,
     private readonly send: (packet: Packet) => void,
     private readonly command: (command: Command) => void,
-    private readonly autoApprove: (sessionId: string, enabled: boolean) => void = () => undefined,
+    private readonly autoApprove: (sessionId: string, policy: boolean | number) => void = () => undefined,
   ) {}
   publish(type: string, payload: unknown, sessionId?: string, context: Partial<Pick<Envelope, 'seq' | 'commandId'>> = {}): void {
     const packet: Packet = { event: 'message', data: {
@@ -120,7 +120,9 @@ export class Protocol {
       const session = this.sessions.get(sessionId);
       if (!session) throw new Error('Unknown session');
       session.acknowledge(payload.lastAcceptedSeq);
-      if (payload.autoApproveEnabled !== undefined) {
+      if (payload.autoApprovePolicy !== undefined) {
+        this.autoApprove(sessionId, integer(payload.autoApprovePolicy, 0, 8));
+      } else if (payload.autoApproveEnabled !== undefined) {
         if (typeof payload.autoApproveEnabled !== 'boolean') throw new Error('Invalid automatic approval state');
         this.autoApprove(sessionId, payload.autoApproveEnabled);
       }

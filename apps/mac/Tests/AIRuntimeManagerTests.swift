@@ -161,7 +161,7 @@ final class AIRuntimeManagerTests: XCTestCase {
             adapter: TestAIAdapter(runtime: runtime), eventHandler: { _ in },
             approvalHandler: { event in if case .approvalRequested = event.payload { approvalEvents += 1 } },
             stateHandler: { _, _ in }, externalActionHandler: { _ in .completed })
-        XCTAssertTrue(session.autoApproveEnabled)
+        XCTAssertTrue(session.isExternal)
         let request = ApprovalRequest(approvalID: "approval", turnID: "turn", itemID: nil,
             kind: "command", risk: .low, title: "test", detail: nil,
             availableDecisions: [.allowOnce, .deny], expiresAt: Date().addingTimeInterval(60))

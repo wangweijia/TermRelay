@@ -8,6 +8,7 @@ export interface SessionRecord {
   status: 'starting' | 'running' | 'stopping' | 'finished' | 'failed';
   stateVersion: number;
   autoApproveEnabled: boolean;
+  autoApprovePolicy?: number;
   origin?: 'local' | 'external';
   projectId?: string | null;
   aiResourceId?: string | null;

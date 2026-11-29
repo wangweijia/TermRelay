@@ -125,6 +125,16 @@ test('client sync keeps its restricted payload and client-specific semantic chec
   assert.equal(client.validate({
     ...envelope('session.sync', { autoApproveEnabled: false, lastAckSeq: 1 }), sessionId: 'session-a',
   }).ok, false);
+  for (const [payload, valid] of [
+    [{ autoApprovePolicy: 0 }, true],
+    [{ autoApprovePolicy: 5 }, true],
+    [{ autoApprovePolicy: 8 }, true],
+    [{ autoApprovePolicy: 9 }, false],
+    [{ autoApprovePolicy: 1.5 }, false],
+    [{ autoApprovePolicy: 4, autoApproveEnabled: true }, false],
+  ] as const) {
+    assert.equal(client.validate({ ...envelope('session.sync', payload), sessionId: 'session-a' }).ok, valid);
+  }
   const provider = { provider: 'codex', capacity: 1, workspaceEnabled: false };
   const result = client.validate(envelope('ai.capabilities', { providers: [provider, provider] }));
   assert.equal(result.ok, false);

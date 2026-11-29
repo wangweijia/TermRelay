@@ -84,6 +84,47 @@ test('Codex approvals/questions are correlated, deduplicated and auto approval f
   await assert.rejects(runtime.command('tool.user-input.resolve', { requestId: data.requestId, turnId: 'turn', answers: { q: ['yes'] } }, randomUUID()));
 });
 
+test('selected approval types use only single approval and leave questions for the user', async () => {
+  const events: ToolEventPayload[] = [], client = new MemoryClient();
+  const runtime = new CodexRuntime('unused', tmpdir(), e => events.push(e), () => client);
+  runtime.threadId = 'thread';
+  runtime.turnId = 'turn';
+  let id = 0;
+  const request = (method: string, extra: JsonObject = {}) => runtime.receive({
+    id: ++id, method, params: { threadId: 'thread', turnId: 'turn', itemId: String(id), ...extra },
+  });
+  const command = 'item/commandExecution/requestApproval';
+
+  await request(command, { command: 'echo plain' });
+  await request('item/fileChange/requestApproval');
+  await request('item/permissions/requestApproval', { permissions: { network: { enabled: true } } });
+  await request(command, { networkApprovalContext: { host: 'example.test', protocol: 'https' } });
+  await request(command, { additionalPermissions: { network: { enabled: true } } });
+  await request(command, { availableDecisions: ['acceptForSession'] });
+  assert.equal(client.sent.length, 0);
+
+  await runtime.setAutoApprove(4);
+  assert.deepEqual(client.sent.map(message => message.id), [3, 4]);
+  await runtime.setAutoApprove(5);
+  assert.deepEqual(client.sent.map(message => message.id), [3, 4, 1, 5]);
+  await runtime.setAutoApprove(8);
+  assert.deepEqual(client.sent.map(message => message.id), [3, 4, 1, 5, 2]);
+
+  await request('item/tool/requestUserInput', { autoResolutionMs: null, questions: [
+    { id: 'q', header: '', question: 'Text?' },
+    { id: 'secret', header: '', question: 'Private?', isSecret: true },
+  ] });
+  assert.equal(client.sent.length, 5);
+  const question = events.at(-1)!;
+  assert.equal(question.kind, 'user-input.requested');
+  const answer = '  第一行\n' + '第二行\n'.repeat(4096);
+  await runtime.command('tool.user-input.resolve', {
+    requestId: question.data.requestId, turnId: 'turn', answers: { q: [answer], secret: ['private'] },
+  }, randomUUID());
+  assert.deepEqual(client.sent.at(-1)!.result, { answers: { q: { answers: [answer] }, secret: { answers: ['private'] } } });
+  assert.deepEqual(events.at(-1)!.data.answers, { q: [answer] });
+});
+
 test('unknown execution result holds busy; explicit RPC rejection releases it; response races are safe', async () => {
   const client = new MemoryClient(), events: ToolEventPayload[] = [];
   const runtime = new CodexRuntime('unused', tmpdir(), e => events.push(e), () => client);

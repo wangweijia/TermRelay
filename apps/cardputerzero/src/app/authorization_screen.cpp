@@ -1,3 +1,4 @@
+#include "theme.h"
 #include "authorization_screen.h"
 #include "linux_input.h"
 #include "listing_protocol.h"
@@ -30,8 +31,7 @@ void disabled(lv_obj_t* object, bool value) {
 AuthorizationScreen::AuthorizationScreen(connection::Authorization& authorization, bool& running)
     : authorization_(authorization), running_(running) {
     root_ = lv_obj_create(nullptr);
-    lv_obj_set_style_pad_all(root_, 0, 0);
-    lv_obj_remove_flag(root_, LV_OBJ_FLAG_SCROLLABLE);
+    view::handheld::screen(root_);
     auto* heading = lv_label_create(root_);
     lv_label_set_text(heading, "TermRelay");
     lv_obj_set_pos(heading, 8, 1);
@@ -61,9 +61,9 @@ AuthorizationScreen::AuthorizationScreen(connection::Authorization& authorizatio
     lv_obj_set_style_text_font(help, &lv_font_montserrat_10, 0);
     const auto button = [&](int position, int width, const char* text, lv_obj_t** output_label = nullptr) {
         auto* object = lv_button_create(root_);
-        lv_obj_set_pos(object, position, 146);
-        lv_obj_set_size(object, width, 24);
-        lv_obj_set_style_pad_all(object, 0, 0);
+        lv_obj_set_pos(object, position, view::handheld::kFooterTop);
+        lv_obj_set_size(object, width, view::handheld::kFooterHeight);
+        view::handheld::footer(object);
         auto* caption = lv_label_create(object);
         lv_label_set_text(caption, text);
         lv_obj_set_style_text_font(caption, &lv_font_montserrat_12, 0);
@@ -72,16 +72,15 @@ AuthorizationScreen::AuthorizationScreen(connection::Authorization& authorizatio
         lv_obj_add_event_cb(object, action, LV_EVENT_CLICKED, this);
         return object;
     };
-    connect_ = button(0, 78, "Connect", &connect_label_);
-    cancel_ = button(80, 72, "Cancel");
-    forget_ = button(154, 108, "Reset key", &forget_label_);
-    quit_ = button(264, 56, "Exit");
+    connect_ = button(4, 74, "Connect", &connect_label_);
+    cancel_ = button(82, 70, "Cancel");
+    forget_ = button(156, 104, "Reset key", &forget_label_);
+    quit_ = button(264, 52, "Exit");
     group_ = lv_group_create();
     for (auto* object : {origin_, connect_, cancel_, forget_, quit_}) lv_group_add_obj(group_, object);
     platform::bind_key_group(group_);
     browser_ = lv_obj_create(nullptr);
-    lv_obj_set_style_pad_all(browser_, 0, 0);
-    lv_obj_remove_flag(browser_, LV_OBJ_FLAG_SCROLLABLE);
+    view::handheld::screen(browser_);
     browser_title_ = lv_label_create(browser_);
     lv_obj_set_pos(browser_title_, 4, 0);
     lv_obj_set_size(browser_title_, 202, 20);
@@ -91,22 +90,21 @@ AuthorizationScreen::AuthorizationScreen(connection::Authorization& authorizatio
     lv_obj_set_style_text_align(browser_status_, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(browser_status_, &lv_font_montserrat_12, 0);
     browser_list_ = lv_obj_create(browser_);
-    lv_obj_set_pos(browser_list_, 0, 20);
-    lv_obj_set_size(browser_list_, 320, 126);
-    lv_obj_set_style_pad_all(browser_list_, 2, 0);
-    lv_obj_set_style_pad_row(browser_list_, 2, 0);
+    view::handheld::scroller(browser_list_);
+    lv_obj_set_pos(browser_list_, 0, view::handheld::kContentTop);
+    lv_obj_set_size(browser_list_, 320, view::handheld::kContentHeight);
     lv_obj_set_flex_flow(browser_list_, LV_FLEX_FLOW_COLUMN);
     const auto browse_button = [&](int x, int width, const char* text) {
         auto* object = lv_button_create(browser_);
-        lv_obj_set_pos(object, x, 146); lv_obj_set_size(object, width, 24);
-        lv_obj_set_style_pad_all(object, 0, 0);
-        auto* label = lv_label_create(object); lv_label_set_text(label, text); lv_obj_center(label);
+        lv_obj_set_pos(object, x, view::handheld::kFooterTop); lv_obj_set_size(object, width, view::handheld::kFooterHeight);
+        view::handheld::footer(object);
+        auto* label = lv_label_create(object); lv_label_set_text(label, text); lv_obj_set_style_text_font(label, &lv_font_montserrat_12, 0); lv_obj_center(label);
         lv_obj_add_event_cb(object, browse_action, LV_EVENT_CLICKED, this);
         return object;
     };
-    browser_back_ = browse_button(0, 104, "Back");
-    browser_refresh_ = browse_button(108, 104, "Refresh");
-    browser_next_ = browse_button(216, 104, "Next page");
+    browser_back_ = browse_button(4, 100, "Back");
+    browser_refresh_ = browse_button(110, 100, "Refresh");
+    browser_next_ = browse_button(216, 100, "Next page");
     chat_ = std::make_unique<ConversationScreen>(authorization_, [this] {
         page_ = Page::Sessions;
         if (authorization_.snapshot().state == connection::State::Connected) authorization_.list_sessions(device_id_, sessions_cursor_);
@@ -220,15 +218,23 @@ void AuthorizationScreen::render_browser() {
     lv_obj_clean(browser_list_);
     const auto label = [&](const std::string& text) {
         auto* object = lv_label_create(browser_list_);
-        lv_obj_set_width(object, 300); lv_label_set_long_mode(object, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(object, LV_PCT(100)); lv_label_set_long_mode(object, LV_LABEL_LONG_WRAP);
         lv_label_set_text(object, text.c_str());
     };
-    const auto row = [&](const std::string& text) {
+    const auto row = [&](const std::string& title, const std::string& subtitle) {
         auto* object = lv_button_create(browser_list_);
-        lv_obj_set_size(object, 300, 44); lv_obj_set_style_pad_all(object, 3, 0);
-        auto* caption = lv_label_create(object); lv_obj_set_width(caption, 290);
-        lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT); lv_label_set_text(caption, text.c_str());
-        lv_obj_set_height(caption, 38);
+        lv_obj_set_size(object, LV_PCT(100), 38);
+        view::handheld::row(object);
+        auto* caption = lv_label_create(object);
+        lv_obj_set_size(caption, LV_PCT(100), 18);
+        lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT);
+        lv_label_set_text(caption, title.c_str());
+        auto* detail = lv_label_create(object);
+        lv_obj_set_pos(detail, 0, 18);
+        lv_obj_set_size(detail, LV_PCT(100), 14);
+        lv_obj_set_style_text_font(detail, &lv_font_montserrat_12, 0);
+        lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
+        lv_label_set_text(detail, subtitle.c_str());
         lv_obj_add_event_cb(object, browse_action, LV_EVENT_CLICKED, this);
         lv_group_add_obj(group_, object);
     };
@@ -242,11 +248,11 @@ void AuthorizationScreen::render_browser() {
     else if (!displayed_.error.empty() && (page_ == Page::Devices ? displayed_.devices.empty()
         : displayed_.device_id != device_id_ || displayed_.sessions.empty())) label(displayed_.error + "\nBack or Refresh to retry.");
     else if (page_ == Page::Devices) {
-        for (const auto& device : displayed_.devices) row(device.name + "\n" + device.platform + " | " + device.status);
+        for (const auto& device : displayed_.devices) row(device.name, device.platform + " | " + device.status);
         if (displayed_.devices.empty()) label(displayed_.next_devices.empty()
             ? "No online devices." : "No online devices on this page.\nNext page to continue.");
     } else if (displayed_.device_id == device_id_) {
-        for (const auto& session : displayed_.sessions) row((session.name.empty() ? session.id : session.name) + "\n" + session.runtime_mode + " | " + session.status);
+        for (const auto& session : displayed_.sessions) row((session.name.empty() ? session.id : session.name), session.runtime_mode + " | " + session.status);
         if (displayed_.sessions.empty()) label(displayed_.next_sessions.empty()
             ? "No active sessions." : "No active sessions on this page.\nNext page to continue.");
     } else label(rendered_online_ ? "Refresh to load sessions." : "No cached page for this device.");

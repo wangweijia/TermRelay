@@ -91,6 +91,8 @@ Mac 的 `ManagedSession` 只保存会话元数据和历史状态快照；实时�
 Copilot 与 DSH 复用 `Agents/Core/ACPClient.swift` 的 ACP JSON-RPC 通信、请求超时和响应关联；
 会话恢复、权限映射、配置和退出流程仍由各自的 Provider runtime 负责。
 Codex App Server 使用独立客户端，不与标准 ACP 混用。
+
+普通结构化会话的[分类自动审批](AUTO_APPROVAL_POLICY.md)由设备执行，Server 保存会话策略并向各端同步。
 `AppSettingsView` 是应用级设置入口，包含连接、工作区、AI 服务和工具凭据；
 本地新建会话仍以 ACP 启动智能体，Shell 使用 PTY，远程创建保留 Codex PTY 选项。
 

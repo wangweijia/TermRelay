@@ -15,13 +15,15 @@ export interface RpcConnection {
 }
 export type RpcFactory = (argv: string[], cwd: string, receive: (value: JsonObject) => Promise<void>, fail: (message: string) => void) => RpcConnection;
 interface Model { id: string; name: string; isDefault: boolean; defaultEffort?: string; efforts: string[] }
-interface Approval { rpcId: string | number; turnId: string; itemId: string; results: Map<string, unknown> }
-interface Question { rpcId: string | number; turnId: string; itemId: string; ids: string[]; deadline?: number }
+const approvalPolicyBits = { command: 1, fileChange: 2, permissions: 4, network: 4, commandWithPermissions: 5 } as const;
+type ApprovalKind = keyof typeof approvalPolicyBits;
+interface Approval { rpcId: string | number; turnId: string; itemId: string; kind: ApprovalKind; results: Map<string, unknown> }
+interface Question { rpcId: string | number; turnId: string; itemId: string; ids: string[]; privateIds: string[]; deadline?: number }
 export interface AgentRuntime {
   start(): Promise<void>;
   publishConfiguration(): void;
   command(kind: string, payload: JsonObject, commandId: string): Promise<void>;
-  setAutoApprove(enabled: boolean): Promise<void>;
+  setAutoApprove(policy: boolean | number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -34,7 +36,7 @@ export class CodexRuntime implements AgentRuntime {
   private readonly models = new Map<string, Model>();
   private selectedModel?: string;
   private selectedEffort?: string;
-  private autoApprove = false;
+  private autoApprovePolicy = 0;
   private closing?: Promise<void>;
   constructor(
     executable: string, readonly directory: string, private readonly output: (payload: ToolEventPayload) => void,
@@ -163,7 +165,8 @@ export class CodexRuntime implements AgentRuntime {
         }));
         this.questions.delete(id);
         await this.client.respond(pending.rpcId, { answers: response });
-        this.emit('user-input.resolved', { requestId: id, turnId: pending.turnId, answers }, pending.turnId, pending.itemId);
+        const publicAnswers = Object.fromEntries(Object.entries(answers).filter(([key]) => !pending.privateIds.includes(key)));
+        this.emit('user-input.resolved', { requestId: id, turnId: pending.turnId, answers: publicAnswers }, pending.turnId, pending.itemId);
         return;
       }
       default: throw new Error('Unsupported Codex command');
@@ -252,9 +255,9 @@ export class CodexRuntime implements AgentRuntime {
       const ids = questions.map(q => q.id);
       const blocking = params.isBlocking === undefined ? true : params.isBlocking;
       if (new Set(ids).size !== ids.length || typeof blocking !== 'boolean') throw new Error('Invalid question IDs / blocking state');
-      const timeout = params.autoResolutionMs === undefined ? undefined : integer(params.autoResolutionMs, 1, 86400000);
+      const timeout = params.autoResolutionMs == null ? undefined : integer(params.autoResolutionMs, 1, 86400000);
       const requestId = randomUUID();
-      this.questions.set(requestId, { rpcId: id, turnId, itemId, ids, ...(timeout ? { deadline: performance.now() + timeout } : {}) });
+      this.questions.set(requestId, { rpcId: id, turnId, itemId, ids, privateIds: questions.filter(q => q.isSecret).map(q => q.id), ...(timeout ? { deadline: performance.now() + timeout } : {}) });
       this.emit('user-input.requested', {
         requestId, turnId, itemId, questions, isBlocking: blocking,
         ...(timeout ? { expiresAt: new Date(Date.now() + timeout).toISOString() } : {}),
@@ -285,26 +288,33 @@ export class CodexRuntime implements AgentRuntime {
       }
     }
     if (!results.size) { await this.client.respondError(id, -32602, 'No supported decision'); return; }
+    const network = kind === 'command' && params.networkApprovalContext != null ? record(params.networkApprovalContext) : undefined;
+    const extra = kind === 'command' && params.additionalPermissions != null ? record(params.additionalPermissions) : undefined;
+    const requestKind: ApprovalKind = extra && Object.keys(extra).length ? 'commandWithPermissions'
+      : network && Object.keys(network).length ? 'network' : kind;
     const approvalId = randomUUID();
-    this.approvals.set(approvalId, { rpcId: id, turnId, itemId, results });
+    this.approvals.set(approvalId, { rpcId: id, turnId, itemId, kind: requestKind, results });
     this.emit('approval.requested', {
-      approvalId, turnId, itemId, kind, risk: kind === 'command' ? 'medium' : 'high',
-      title: kind === 'command' ? 'Approve command' : kind === 'fileChange' ? 'Approve file changes' : 'Approve additional permissions',
-      detail: text(params.command ?? params.reason ?? '', 65536, 0),
+      approvalId, turnId, itemId, kind: requestKind, risk: requestKind === 'command' ? 'medium' : 'high',
+      title: requestKind === 'network' ? 'Approve network access'
+        : requestKind === 'commandWithPermissions' ? 'Approve command with additional permissions'
+        : kind === 'command' ? 'Approve command' : kind === 'fileChange' ? 'Approve file changes' : 'Approve additional permissions',
+      detail: requestKind === 'network' ? [network?.protocol, network?.host, params.reason].filter(value => typeof value === 'string').join(' ')
+        : text(params.command ?? params.reason ?? '', 65536, 0),
       availableDecisions: [...results.keys()], expiresAt: '9999-12-31T23:59:59.000Z',
     }, turnId, itemId, approvalId);
-    if (this.autoApprove) await this.approvePending();
+    await this.approvePending();
   }
-  async setAutoApprove(enabled: boolean): Promise<void> {
-    this.autoApprove = enabled;
-    if (enabled) await this.approvePending();
+  async setAutoApprove(policy: boolean | number): Promise<void> {
+    this.autoApprovePolicy = typeof policy === 'boolean' ? (policy ? 8 : 0) : policy;
+    if (this.autoApprovePolicy !== 0) await this.approvePending();
   }
   private async approvePending(): Promise<void> {
     for (const [id, pending] of [...this.approvals]) {
-      if (!this.autoApprove || !this.approvals.has(id)) continue;
-      const decision = ['allowOnce', 'allowSession', 'allowPolicy'].find(value => pending.results.has(value));
-      if (!decision) throw new Error('automatic_approval_failed: no supported allow decision');
-      await this.command('tool.approval.resolve', { approvalId: id, turnId: pending.turnId, decision }, randomUUID());
+      const required = approvalPolicyBits[pending.kind];
+      const matches = this.autoApprovePolicy === 8 || (this.autoApprovePolicy & required) === required;
+      if (!matches || !this.approvals.has(id) || !pending.results.has('allowOnce')) continue;
+      await this.command('tool.approval.resolve', { approvalId: id, turnId: pending.turnId, decision: 'allowOnce' }, randomUUID());
     }
   }
   close(): Promise<void> {

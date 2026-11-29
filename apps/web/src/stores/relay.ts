@@ -541,7 +541,7 @@ export const useRelayStore = defineStore('relay', {
       this.sendCommand('tool.approval.resolve', { approvalId, turnId, decision });
     },
 
-    async setSessionAutoApprove(sessionId: string, enabled: boolean): Promise<void> {
+    async setSessionAutoApprove(sessionId: string, autoApprovePolicy: number): Promise<void> {
       if (this.updatingAutoApprove[sessionId]) return;
       this.updatingAutoApprove[sessionId] = true;
       try {
@@ -550,7 +550,7 @@ export const useRelayStore = defineStore('relay', {
           {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ enabled }),
+            body: JSON.stringify({ autoApprovePolicy }),
           },
         );
         if (!response.ok) throw new Error(await responseError(response, '自动审批设置失败'));

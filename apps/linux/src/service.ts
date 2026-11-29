@@ -38,9 +38,9 @@ export class AgentService {
     this.log = options.log ?? (message => console.error(message));
     this.protocol = new Protocol(this.config.deviceId, this.config.name,
       packet => this.send(packet), command => this.schedule(command),
-      (id, enabled) => {
+      (id, policy) => {
         const agent = this.agents.get(id);
-        if (agent) this.track(agent.setAutoApprove(enabled).catch(async error => {
+        if (agent) this.track(agent.setAutoApprove(policy).catch(async error => {
           this.log(`Automatic approval failed: ${errorMessage(error)}`);
           await this.stopSession(id, true);
         }));

@@ -109,10 +109,10 @@ struct RelayTerminalOutput: Encodable, Sendable {
 }
 
 struct RelaySessionSync: Encodable, Sendable {
-    let autoApproveEnabled: Bool?
+    let autoApprovePolicy: Int?
 
-    init(autoApproveEnabled: Bool? = nil) {
-        self.autoApproveEnabled = autoApproveEnabled
+    init(autoApprovePolicy: Int? = nil) {
+        self.autoApprovePolicy = autoApprovePolicy
     }
 }
 

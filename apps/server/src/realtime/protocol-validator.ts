@@ -78,7 +78,10 @@ export class ProtocolValidator {
     'session.ended': sessionEndedSchema,
     'session.sync': {
       ...sessionSyncSchema,
-      properties: { autoApproveEnabled: { type: 'boolean' } },
+      properties: {
+        autoApproveEnabled: { type: 'boolean' },
+        autoApprovePolicy: { type: 'integer', minimum: 0, maximum: 8 },
+      },
       maxProperties: 1,
     },
     'session.history.list': sessionHistoryListSchema,

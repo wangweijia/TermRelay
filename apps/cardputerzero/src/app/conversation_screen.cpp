@@ -1,15 +1,28 @@
+#include "theme.h"
 #include "conversation_screen.h"
 #include "linux_input.h"
 #include <algorithm>
 #include <ctime>
 #include <sstream>
 #include <iomanip>
+#include <utility>
 
 namespace app {
 namespace {
 using Json = nlohmann::json;
 std::string text(const Json& data, const char* key) { auto it = data.find(key); return it != data.end() && it->is_string() ? it->get<std::string>() : ""; }
 void disabled(lv_obj_t* object, bool value) { if (value) lv_obj_add_state(object, LV_STATE_DISABLED); else lv_obj_remove_state(object, LV_STATE_DISABLED); }
+std::string approval_policy_label(int policy) {
+    if (policy == 0) return "Off";
+    if (policy == 8) return "All approvals";
+    std::string label;
+    for (const auto& [category, name] : {std::pair{1, "Commands"}, std::pair{2, "Files"}, std::pair{4, "Permissions"}}) {
+        if ((policy & category) == 0) continue;
+        if (!label.empty()) label += " + ";
+        label += name;
+    }
+    return label;
+}
 bool expired(const Json& data) {
     const auto value = text(data, "expiresAt"); if (value.empty()) return false;
     std::tm utc{}; std::istringstream input(value.substr(0, 19)); input >> std::get_time(&utc, "%Y-%m-%dT%H:%M:%S");
@@ -18,23 +31,23 @@ bool expired(const Json& data) {
 }
 ConversationScreen::ConversationScreen(connection::Authorization& connection, std::function<void()> back)
     : connection_(connection), back_handler_(std::move(back)) {
-    root_ = lv_obj_create(nullptr); lv_obj_set_style_pad_all(root_, 0, 0); lv_obj_remove_flag(root_, LV_OBJ_FLAG_SCROLLABLE);
+    root_ = lv_obj_create(nullptr); view::handheld::screen(root_);
     heading_ = lv_label_create(root_); lv_obj_set_pos(heading_, 4, 0); lv_obj_set_size(heading_, 200, 20); lv_label_set_long_mode(heading_, LV_LABEL_LONG_CLIP);
     status_ = lv_label_create(root_); lv_obj_set_pos(status_, 204, 0); lv_obj_set_size(status_, 112, 20);
     lv_obj_set_style_text_font(status_, &lv_font_montserrat_12, 0); lv_obj_set_style_text_align(status_, LV_TEXT_ALIGN_RIGHT, 0);
-    content_ = lv_obj_create(root_); lv_obj_set_pos(content_, 0, 20); lv_obj_set_size(content_, 320, 126);
-    lv_obj_set_style_pad_all(content_, 3, 0); lv_obj_set_style_pad_row(content_, 6, 0); lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_COLUMN);
+    content_ = lv_obj_create(root_); view::handheld::scroller(content_); lv_obj_set_pos(content_, 0, view::handheld::kContentTop); lv_obj_set_size(content_, 320, view::handheld::kContentHeight);
+    lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_COLUMN);
     const auto footer = [&](int x, lv_obj_t** caption) {
-        auto* button = lv_button_create(root_); lv_obj_set_pos(button, x, 146); lv_obj_set_size(button, 104, 24); lv_obj_set_style_pad_all(button, 0, 0);
+        auto* button = lv_button_create(root_); lv_obj_set_pos(button, x, view::handheld::kFooterTop); lv_obj_set_size(button, 100, view::handheld::kFooterHeight); view::handheld::footer(button);
         *caption = lv_label_create(button); lv_obj_center(*caption); lv_obj_set_style_text_font(*caption, &lv_font_montserrat_12, 0);
         lv_obj_add_event_cb(button, clicked, LV_EVENT_CLICKED, this); return button;
     };
-    left_ = footer(0, &left_label_); middle_ = footer(108, &middle_label_); right_ = footer(216, &right_label_);
+    left_ = footer(4, &left_label_); middle_ = footer(110, &middle_label_); right_ = footer(216, &right_label_);
     group_ = lv_group_create();
     pinyin_ = std::make_unique<PinyinInput>(root_, [this] {
         const bool compact = pinyin_->enabled() && (page_ == Page::Editor || page_ == Page::Questions);
-        lv_obj_set_height(content_, compact ? 78 : 126);
-        if (editor_) lv_obj_set_height(editor_, compact ? 68 : 112);
+        lv_obj_set_height(content_, compact ? view::handheld::kCompactContentHeight : view::handheld::kContentHeight);
+        if (editor_) lv_obj_set_height(editor_, compact ? view::handheld::kCompactContentHeight : view::handheld::kContentHeight);
         if (page_ == Page::Editor || page_ == Page::Questions) {
             lv_label_set_text(middle_label_, pinyin_->enabled() ? "PY > EN" : "EN > PY");
         }
@@ -63,13 +76,13 @@ bool ConversationScreen::key(uint32_t key, bool long_pressed) {
     if (!long_pressed) { if (pinyin_->cancel()) return true; back(); } return true;
 }
 void ConversationScreen::add_text(const std::string& value) {
-    auto* label = lv_label_create(content_); lv_obj_set_width(label, 298); lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    auto* label = lv_label_create(content_); lv_obj_set_width(label, LV_PCT(100)); lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     lv_label_set_text(label, value.c_str());
 }
 lv_obj_t* ConversationScreen::add_action(const std::string& value, int id) {
-    auto* button = lv_button_create(content_); lv_obj_set_width(button, 298); lv_obj_set_height(button, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_all(button, 5, 0); lv_obj_set_user_data(button, reinterpret_cast<void*>(static_cast<intptr_t>(id)));
-    auto* label = lv_label_create(button); lv_obj_set_width(label, 284); lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP); lv_label_set_text(label, value.c_str());
+    auto* button = lv_button_create(content_); lv_obj_set_width(button, LV_PCT(100)); lv_obj_set_height(button, LV_SIZE_CONTENT);
+    view::handheld::row(button, id >= 1000 && id < 2000); lv_obj_set_user_data(button, reinterpret_cast<void*>(static_cast<intptr_t>(id)));
+    auto* label = lv_label_create(button); lv_obj_set_width(label, LV_PCT(100)); lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP); lv_label_set_text(label, value.c_str());
     lv_obj_add_event_cb(button, clicked, LV_EVENT_CLICKED, this); lv_group_add_obj(group_, button); return button;
 }
 void ConversationScreen::set_footer(const char* left, const char* middle, const char* right) {
@@ -100,7 +113,7 @@ void ConversationScreen::update_editor_controls() {
 void ConversationScreen::render(bool latest) {
     if (editor_) drafts_[snapshot_.session_id] = lv_textarea_get_text(editor_);
     pinyin_->clear_inputs();
-    lv_obj_set_height(content_, 126);
+    lv_obj_set_height(content_, view::handheld::kContentHeight);
     editor_ = nullptr; fields_.clear(); rendered_revision_ = snapshot_.revision;
     rendered_online_ = connection_.snapshot().state == connection::State::Connected;
     auto* old_focus = lv_group_get_focused(group_);
@@ -118,6 +131,7 @@ void ConversationScreen::render(bool latest) {
         if (!snapshot_.error.empty()) add_text(snapshot_.error);
         set_footer("Back", "Actions", "Write"); disabled(right_, !snapshot_.ready || !snapshot_.can_write || !rendered_online_);
     } else if (page_ == Page::Menu) {
+        add_text("Auto-approval: " + approval_policy_label(snapshot_.auto_approve_policy) + "\nSet from Web or Mac.");
         add_action("Read older history", 10); add_action("Show latest messages", 11); add_action("Approvals / questions", 12);
         add_action("Check last command result", 13); add_action("Resynchronize conversation", 14);
         add_action("Stop the current turn", 15);
@@ -125,7 +139,7 @@ void ConversationScreen::render(bool latest) {
         if (!snapshot_.error.empty()) add_text(snapshot_.error);
         set_footer("Back", "", "");
     } else if (page_ == Page::Editor) {
-        editor_ = lv_textarea_create(content_); lv_obj_set_size(editor_, 298, 112); lv_textarea_set_max_length(editor_, 4000);
+        editor_ = lv_textarea_create(content_); lv_obj_set_size(editor_, LV_PCT(100), view::handheld::kContentHeight); lv_textarea_set_max_length(editor_, 4000);
         lv_textarea_set_placeholder_text(editor_, "Ctrl+Space: EN/PY\nEnter: new line"); lv_textarea_set_text(editor_, drafts_[snapshot_.session_id].c_str());
         lv_group_add_obj(group_, editor_); set_footer("Back", pinyin_->enabled() ? "PY > EN" : "EN > PY", "Send");
         lv_obj_add_event_cb(editor_, +[](lv_event_t* event) {
@@ -175,15 +189,20 @@ void ConversationScreen::render(bool latest) {
                 const Json prior = saved != answer_drafts_.end() && saved->second.contains(id) ? saved->second.at(id) : Json::array();
                 for (const auto& option : options) {
                     const auto value = text(option, "label"); auto* checkbox = lv_checkbox_create(content_);
-                    lv_obj_set_width(checkbox, 294); lv_checkbox_set_text(checkbox, (value + " — " + text(option, "description")).c_str());
+                    lv_obj_set_width(checkbox, LV_PCT(100)); lv_checkbox_set_text(checkbox, (value + " — " + text(option, "description")).c_str());
                     if (std::find(prior.begin(), prior.end(), value) != prior.end()) lv_obj_add_state(checkbox, LV_STATE_CHECKED);
                     fields_.push_back({id, value, checkbox, false, multiple}); lv_group_add_obj(group_, checkbox);
                     lv_obj_add_event_cb(checkbox, answer_changed, LV_EVENT_VALUE_CHANGED, this);
                 }
                 if (question.value("allowsOther", false) || options.empty()) {
-                    auto* input = lv_textarea_create(content_); lv_obj_set_size(input, 294, 62); lv_textarea_set_max_length(input, 1024);
-                    lv_textarea_set_password_mode(input, question.value("isSecret", false));
-                    lv_textarea_set_placeholder_text(input, options.empty() ? "Your answer" : "Other answer");
+                    const bool secret = question.value("isSecret", false);
+                    auto* input = lv_textarea_create(content_);
+                    lv_obj_set_size(input, LV_PCT(100), secret ? 44 : 76);
+                    lv_textarea_set_one_line(input, secret);
+                    lv_textarea_set_max_length(input, 16 * 1024);
+                    lv_textarea_set_password_mode(input, secret);
+                    lv_textarea_set_placeholder_text(input, secret ? "Private answer"
+                        : options.empty() ? "Your answer\nEnter: new line" : "Other answer\nEnter: new line");
                     for (const auto& value : prior) if (value.is_string() && std::none_of(options.begin(), options.end(), [&](const Json& option) { return option.at("label") == value; })) lv_textarea_set_text(input, value.get_ref<const std::string&>().c_str());
                     fields_.push_back({id, "", input, true, multiple}); lv_group_add_obj(group_, input);
                     pinyin_->attach(input);
@@ -262,7 +281,7 @@ Json ConversationScreen::collect_answers() const {
     Json answers = Json::object();
     for (const auto& field : fields_) {
         if (!answers.contains(field.id)) answers[field.id] = Json::array();
-        if (field.custom) { const std::string value = lv_textarea_get_text(field.object); if (!value.empty()) answers[field.id].push_back(value); }
+        if (field.custom) { const std::string value = lv_textarea_get_text(field.object); if (value.find_first_not_of(" \t\r\n") != std::string::npos) answers[field.id].push_back(value); }
         else if (lv_obj_has_state(field.object, LV_STATE_CHECKED)) answers[field.id].push_back(field.option);
     }
     return answers;
@@ -347,10 +366,19 @@ void ConversationScreen::action(int id) {
             submit("tool.approval.resolve", {{"approvalId", data.at("approvalId")}, {"turnId", data.at("turnId")}, {"decision", "allowOnce"}}, text(selected_, "reviewToken"));
         } else if (page_ == Page::Questions && request_current()) {
             const auto answers = collect_answers();
-            if (std::any_of(answers.begin(), answers.end(), [](const Json& values) { return values.empty(); })) { lv_label_set_text(status_, "Answer each question"); return; }
             const auto& data = selected_.at("payload").at("data");
-            submitted_request_ = text(data, "requestId"); save_answers();
-            submit("tool.user-input.resolve", {{"requestId", data.at("requestId")}, {"turnId", data.at("turnId")}, {"answers", answers}}, text(selected_, "reviewToken"));
+            if (answers.size() != data.at("questions").size() ||
+                std::any_of(answers.begin(), answers.end(), [](const Json& values) { return values.empty(); })) {
+                lv_label_set_text(status_, "Answer each question");
+                return;
+            }
+            const Json command{{"requestId", data.at("requestId")}, {"turnId", data.at("turnId")}, {"answers", answers}};
+            if (command.dump().size() > connection::conversation_command_budget) {
+                lv_label_set_text(status_, "Too long. Use Web");
+                return;
+            }
+            save_answers();
+            submit("tool.user-input.resolve", command, text(selected_, "reviewToken"));
         } else if (page_ == Page::NewCommand) { connection_.acknowledge_unknown_command(); snapshot_ = connection_.conversation(); page_ = Page::Editor; render(); }
     }
 }

@@ -518,14 +518,33 @@ private struct StructuredAgentSessionView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Toggle("自动审批通过", isOn: Binding(
-                        get: { session.autoApproveEnabled },
-                        set: { appModel.setAutoApprove(sessionID: session.id, enabled: $0) }
-                    ))
-                        .toggleStyle(.checkbox)
+                    if !session.isExternal {
+                        Menu {
+                            Button("关闭") { appModel.setAutoApprove(sessionID: session.id, policy: 0) }
+                            Button("仅额外权限") {
+                                appModel.setAutoApprove(sessionID: session.id, policy: AutoApprovalPolicy.permissions)
+                            }
+                            Button("全部审批") {
+                                appModel.setAutoApprove(sessionID: session.id, policy: AutoApprovalPolicy.all)
+                            }
+                            Divider()
+                            ForEach([AutoApprovalPolicy.command, AutoApprovalPolicy.fileChange, AutoApprovalPolicy.permissions], id: \.self) { category in
+                                let policy = session.autoApprovePolicy == AutoApprovalPolicy.all ? 7 : session.autoApprovePolicy
+                                Toggle(approvalCategoryLabel(category), isOn: Binding(
+                                    get: { policy & category != 0 },
+                                    set: { enabled in
+                                        appModel.setAutoApprove(
+                                            sessionID: session.id, policy: enabled ? policy | category : policy & ~category
+                                        )
+                                    }
+                                ))
+                            }
+                        } label: {
+                            Text("自动审批 · " + approvalPolicyLabel(session.autoApprovePolicy))
+                        }
                         .font(.caption)
-                        .disabled(session.isExternal)
-                        .help("本地立即生效；连接 Server 后按会话同步，审批只在此 Mac 执行一次")
+                        .help("按会话保存，自动批准只使用单次授权")
+                    }
                     Button("中断当前任务") { Task { _ = await session.interrupt() } }
                         .buttonStyle(.bordered)
                         .tint(.orange)
@@ -912,9 +931,28 @@ private struct AgentApprovalToast: View {
     }
 }
 
+private func approvalCategoryLabel(_ category: Int) -> String {
+    switch category {
+    case AutoApprovalPolicy.command: "命令执行"
+    case AutoApprovalPolicy.fileChange: "文件变更"
+    default: "额外权限"
+    }
+}
+
+private func approvalPolicyLabel(_ policy: Int) -> String {
+    switch policy {
+    case 0: "关闭"
+    case AutoApprovalPolicy.permissions: "仅额外权限"
+    case AutoApprovalPolicy.all: "全部审批"
+    default: "自定义"
+    }
+}
+
 private struct AgentUserInputCard: View {
     let value: AgentUserInputViewState
     @ObservedObject var session: LocalStructuredAgentSession
+    @State private var submitting = false
+    @State private var answerError: String?
 
     private var selected: [String: String] {
         session.userInputSelections[value.request.requestID] ?? [:]
@@ -928,13 +966,14 @@ private struct AgentUserInputCard: View {
         AgentCard(title: "Agent 需要你的回答", icon: "questionmark.bubble") {
             if let answers = value.answers {
                 ForEach(value.request.questions, id: \.id) { question in
-                    Text("\(question.header)：\(answers[question.id]?.joined(separator: "、") ?? "—")")
+                    Text("\(question.header)：\(question.isSecret ? "已提交私密回答" : answers[question.id]?.joined(separator: "、") ?? "—")")
+                        .textSelection(.enabled)
                 }
             } else {
                 ForEach(value.request.questions, id: \.id) { question in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(question.header).font(.headline)
-                        Text(question.question).font(.callout)
+                        Text(question.question).font(.callout).textSelection(.enabled)
                         if !question.options.isEmpty {
                             Picker(question.header, selection: binding(for: question.id)) {
                                 Text("请选择").tag("")
@@ -948,31 +987,48 @@ private struct AgentUserInputCard: View {
                             if question.isSecret {
                                 SecureField("输入回答", text: customBinding(for: question.id))
                             } else {
-                                TextField("输入回答", text: customBinding(for: question.id))
+                                TextEditor(text: customBinding(for: question.id))
+                                    .frame(minHeight: 72, idealHeight: 96, maxHeight: 144)
+                                    .accessibilityLabel(question.header.isEmpty ? question.question : question.header)
+                                    .overlay { RoundedRectangle(cornerRadius: 5).stroke(.separator) }
                             }
                         }
                     }
                     .padding(.vertical, 4)
                 }
+                if let answerError {
+                    Text(answerError).font(.caption).foregroundStyle(.red)
+                }
                 Button("提交回答") {
                     let answers = Dictionary(uniqueKeysWithValues: value.request.questions.map { question in
-                        let answer = custom[question.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return (question.id, [answer?.isEmpty == false ? answer! : selected[question.id] ?? ""])
+                        let answer = custom[question.id] ?? ""
+                        let hasCustomAnswer = !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        return (question.id, [hasCustomAnswer ? answer : selected[question.id] ?? ""])
                     })
+                    guard answers.values.joined().allSatisfy({ $0.unicodeScalars.count <= 65_536 }),
+                          let encoded = try? JSONEncoder().encode(answers), encoded.count <= 512 * 1024 else {
+                        answerError = "回答内容过长，请缩短后提交"
+                        return
+                    }
+                    answerError = nil
+                    submitting = true
                     Task {
                         let result = await session.resolveUserInput(
                             requestID: value.request.requestID,
                             turnID: value.request.turnID,
                             answers: answers
                         )
+                        submitting = false
                         if result.succeeded {
                             session.userInputSelections[value.request.requestID] = nil
                             session.userInputCustomAnswers[value.request.requestID] = nil
+                        } else {
+                            answerError = "回答未提交，请检查请求状态后重试"
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!hasAllAnswers)
+                .disabled(!hasAllAnswers || submitting)
             }
         }
     }

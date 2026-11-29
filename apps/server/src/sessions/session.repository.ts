@@ -21,6 +21,7 @@ export interface SessionRecord {
   status: SessionStatus;
   stateVersion: number;
   autoApproveEnabled: boolean;
+  autoApprovePolicy?: number;
   origin?: 'local' | 'external';
   projectId?: string | null;
   aiResourceId?: string | null;
@@ -295,12 +296,12 @@ export class SessionRepository {
 
   async updateAutoApprove(
     id: string,
-    enabled: boolean,
+    policy: boolean | number,
   ): Promise<SessionRecord | undefined> {
     if (!this.dataSource) return undefined;
     const result = await this.repository.update(
       { id, deletedAt: IsNull() },
-      { autoApproveEnabled: enabled },
+      { autoApproveEnabled: policy === true, autoApprovePolicy: typeof policy === 'number' ? policy : null },
     );
     if (result.affected !== 1) return undefined;
     return this.findById(id);
@@ -584,7 +585,8 @@ function toSessionRecord(session: SessionEntity): SessionRecord {
     runtimeMode: session.runtimeMode,
     status: session.status,
     stateVersion: Number(session.stateVersion),
-    autoApproveEnabled: session.autoApproveEnabled,
+    autoApproveEnabled: session.autoApprovePolicy == null && session.autoApproveEnabled,
+    ...(session.autoApprovePolicy == null ? {} : { autoApprovePolicy: session.autoApprovePolicy }),
     origin: session.origin ?? 'local',
     projectId: session.projectId ?? null,
     aiResourceId: session.aiResourceId ?? null,

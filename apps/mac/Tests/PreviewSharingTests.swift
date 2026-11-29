@@ -209,7 +209,7 @@ final class PreviewSharingTests: XCTestCase {
                 expiresAt: Date().addingTimeInterval(60))
             await runtime.emit(.approvalRequested(approval))
             try await waitForStatus("awaiting_approval", controller: controller)
-            XCTAssertFalse(local.autoApproveEnabled, "Feedback auto-dispatch must not change AI tool approval policy.")
+            XCTAssertEqual(local.autoApprovePolicy, 0, "Feedback auto-dispatch must not change AI tool approval policy.")
             let approvalActions = await runtime.actions
             XCTAssertEqual(approvalActions.count, 1, "The feedback workflow must not approve tools.")
             await runtime.emit(.approvalResolved(approvalID: "approval", turnID: turnID, decision: .allowOnce))

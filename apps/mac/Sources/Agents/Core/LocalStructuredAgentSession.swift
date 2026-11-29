@@ -14,7 +14,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     @Published private(set) var timeline: [AgentTimelineItem] = []
     @Published private(set) var failureMessage: String?
     private(set) var providerReference: AgentSessionReference?
-    @Published private(set) var autoApproveEnabled = false
+    @Published private(set) var autoApprovePolicy = 0
     @Published private(set) var configurationOptions: [AgentConfigOption] = []
     @Published private(set) var configurationUpdating = false
     @Published var draftAttachments: [ChatAttachment] = []
@@ -63,7 +63,6 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         self.stateHandler = stateHandler
         self.externalActionHandler = externalActionHandler
         isExternal = externalActionHandler != nil
-        autoApproveEnabled = isExternal
         startedAt = RelayDate.now()
     }
 
@@ -86,12 +85,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
                     if self.events.count > Self.eventTrimThreshold {
                         self.events.removeFirst(self.events.count - Self.maximumRetainedEvents)
                     }
-                    switch event.payload {
-                    case .approvalRequested where self.autoApproveEnabled:
-                        break
-                    default:
-                        self.approvalHandler(event)
-                    }
+                    self.approvalHandler(event)
                     self.eventHandler(event)
                     if case .configurationUpdated(let options) = event.payload {
                         self.configurationOptions = options
@@ -100,6 +94,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
                         self.userInputSelections[requestID] = nil
                         self.userInputCustomAnswers[requestID] = nil
                     }
+                    if case .turnCompleted = event.payload { self.autoApprovalAttemptedIDs.removeAll() }
                     self.scheduleAutoApproval(for: event)
                     self.enqueueTimelineEvent(event)
                 }
@@ -221,11 +216,10 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         )))
     }
 
-    func setAutoApproveEnabled(_ enabled: Bool) {
-        guard !isExternal else { return }
-        guard autoApproveEnabled != enabled else { return }
-        autoApproveEnabled = enabled
-        if enabled { schedulePendingAutoApprovals() }
+    func setAutoApprovePolicy(_ policy: Int) {
+        guard !isExternal, autoApprovePolicy != policy else { return }
+        autoApprovePolicy = policy
+        if policy != 0 { schedulePendingAutoApprovals() }
     }
 
     func setConfiguration(id: String, value: String) async -> RemoteCommandResult {
@@ -287,7 +281,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     func observeExternal(_ event: ToolEvent) {
         events.append(event)
         if events.count > Self.eventTrimThreshold { events.removeFirst(events.count - Self.maximumRetainedEvents) }
-        if case .approvalRequested = event.payload, autoApproveEnabled {
+        if case .approvalRequested = event.payload, isExternal {
             // AIRuntimeManager resolves external approvals; avoid duplicate UI requests.
         } else {
             approvalHandler(event)
@@ -334,30 +328,29 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     }
 
     private func scheduleAutoApproval(for event: ToolEvent) {
-        guard autoApproveEnabled,
-              case .approvalRequested(let request) = event.payload else { return }
+        guard case .approvalRequested(let request) = event.payload else { return }
         scheduleAutoApproval(request)
     }
 
     private func schedulePendingAutoApprovals() {
-        var pending: [String: ApprovalRequest] = [:]
-        for event in events {
-            switch event.payload {
-            case .approvalRequested(let request):
-                pending[request.approvalID] = request
-            case .approvalResolved(let approvalID, _, _):
-                pending.removeValue(forKey: approvalID)
-            default:
-                break
+        Task { [weak self] in
+            guard let self, let coordinator = self.coordinator else { return }
+            for request in await coordinator.outstandingApprovals() {
+                self.scheduleAutoApproval(request)
             }
         }
-        for request in pending.values { scheduleAutoApproval(request) }
     }
 
     private func scheduleAutoApproval(_ request: ApprovalRequest) {
-        guard autoApprovalAttemptedIDs.insert(request.approvalID).inserted else { return }
+        guard AutoApprovalPolicy.allows(request, policy: autoApprovePolicy),
+              autoApprovalAttemptedIDs.insert(request.approvalID).inserted else { return }
         Task { [weak self] in
-            _ = await self?.resolveApproval(
+            guard let self else { return }
+            guard AutoApprovalPolicy.allows(request, policy: self.autoApprovePolicy) else {
+                self.autoApprovalAttemptedIDs.remove(request.approvalID)
+                return
+            }
+            _ = await self.resolveApproval(
                 approvalID: request.approvalID,
                 turnID: request.turnID,
                 decision: .allowOnce

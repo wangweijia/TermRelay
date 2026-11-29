@@ -127,6 +127,27 @@ enum ApprovalRisk: String, Codable, Sendable {
     case critical
 }
 
+enum AutoApprovalPolicy {
+    static let command = 1
+    static let fileChange = 2
+    static let permissions = 4
+    static let all = 8
+
+    static func allows(_ request: ApprovalRequest, policy: Int) -> Bool {
+        guard request.availableDecisions.contains(.allowOnce) else { return false }
+        if policy == all { return true }
+        let required: Int
+        switch request.kind {
+        case "command", "execute": required = command
+        case "fileChange", "edit", "delete", "move": required = fileChange
+        case "permissions", "network": required = permissions
+        case "commandWithPermissions": required = command | permissions
+        default: return false
+        }
+        return policy & required == required
+    }
+}
+
 struct ApprovalRequest: Sendable, Equatable {
     let approvalID: String
     let turnID: String

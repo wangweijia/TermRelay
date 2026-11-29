@@ -412,7 +412,9 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 .approval-actions button:disabled, .agent-composer button:disabled { opacity: .45; cursor: not-allowed; }
 .user-input-card label { display: grid; gap: 3px; color: #e1e8ef; }
 .user-input-card label small { color: #8f9ca9; font-weight: 400; }
-.user-input-card input, .user-input-card select { width: 100%; padding: 8px 10px; border: 1px solid #3b4856; border-radius: 6px; color: #e2eaf1; background: #111820; }
+.user-input-card input, .user-input-card select, .user-input-card textarea { width: 100%; padding: 8px 10px; border: 1px solid #3b4856; border-radius: 6px; color: #e2eaf1; background: #111820; }
+.user-input-card textarea { resize: vertical; min-height: 5em; font: inherit; }
+.user-input-card label small { white-space: pre-wrap; overflow-wrap: anywhere; }
 .user-input-card > button { justify-self: end; padding: 7px 11px; border: 1px solid #327453; border-radius: 6px; color: #a8f0c8; background: #173025; cursor: pointer; }
 .agent-composer { display: grid; flex: 0 0 auto; gap: 10px; padding: 14px 18px 20px; border-top: 1px solid #27313d; background: #0d1218; }
 .agent-config { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
@@ -424,8 +426,11 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 .composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .shortcut-picker { display: flex; align-items: center; gap: 8px; color: #7f8e9d; font-size: 11px; }
 .shortcut-picker select { padding: 5px 8px; border: 1px solid #344251; border-radius: 6px; color: #b8c5d1; background: #121a22; font: inherit; }
-.auto-approve-toggle { display: flex; align-items: center; gap: 6px; margin-right: 4px; color: #9aa8b7; font-size: 11px; cursor: pointer; }
-.auto-approve-toggle input { accent-color: #72e0a5; }
+.auto-approve-settings { position: relative; color: #b8c4cf; font-size: 12px; }
+.auto-approve-settings summary { cursor: pointer; white-space: nowrap; }
+.auto-approve-settings fieldset { position: absolute; z-index: 2; inset-block-end: 100%; inset-inline-end: 0; display: grid; gap: 8px; width: max-content; margin: 0; padding: 10px; border: 1px solid #3b4856; border-radius: 6px; background: #151d26; }
+.auto-approve-settings fieldset label { display: flex; align-items: center; gap: 5px; }
+.auto-approve-settings input { accent-color: #72e0a5; }
 .command-status { position: absolute; right: 16px; bottom: 7px; z-index: 2; color: #718096; font: 10px/1.2 ui-monospace, monospace; pointer-events: none; }
 .approval-inbox { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; border-left: 1px solid #27313d; background: #0d1319; }
 .approval-inbox-heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 9px 12px; border-bottom: 1px solid #27313d; background: #121920; }
@@ -635,7 +640,7 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 .mobile-workspace .agent-composer { gap: 7px; padding: 8px 10px calc(9px + env(safe-area-inset-bottom)); }
 .mobile-workspace .agent-composer textarea { min-height: 58px; max-height: 76px; padding: 8px; font-size: 16px; }
 .mobile-workspace .composer-actions { flex-direction: row; align-items: center; justify-content: flex-end; }
-.mobile-shell .user-input-card input, .mobile-shell .user-input-card select { font-size: 16px; }
+.mobile-shell .user-input-card input, .mobile-shell .user-input-card select, .mobile-shell .user-input-card textarea { font-size: 16px; }
 .mobile-approvals .approval-inbox { flex: 1; min-height: 0; border: 0; }
 .mobile-approvals .approval-inbox-list { flex: 1; height: auto; max-height: none; padding: 9px; }
 .mobile-approvals .approval-inbox-heading { min-height: 50px; padding: 8px 12px; }

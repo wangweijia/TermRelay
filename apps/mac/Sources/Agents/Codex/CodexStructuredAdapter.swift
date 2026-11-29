@@ -267,11 +267,13 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
             }
             try await respond(id: pending.rpcID, result: .object(["answers": .object(answers)]))
             pendingUserInputs.removeValue(forKey: resolution.requestID)
+            let privateQuestionIDs = Set(pending.request.questions.filter(\.isSecret).map(\.id))
+            let publicAnswers = resolution.answers.filter { !privateQuestionIDs.contains($0.key) }
             emit(
                 .userInputResolved(
                     requestID: resolution.requestID,
                     turnID: resolution.turnID,
-                    answers: resolution.answers
+                    answers: publicAnswers
                 ),
                 turnID: resolution.turnID,
                 itemID: pending.request.itemID
@@ -507,15 +509,25 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
         }
         let kind = method.contains("fileChange") ? "fileChange"
             : method.contains("permissions") ? "permissions" : "command"
+        let requestKind: String
+        if kind == "command", let permissions = object["additionalPermissions"]?.object, !permissions.isEmpty {
+            requestKind = "commandWithPermissions"
+        } else if kind == "command", let network = object["networkApprovalContext"]?.object, !network.isEmpty {
+            requestKind = "network"
+        } else {
+            requestKind = kind
+        }
         let providerApprovalID = object["approvalId"]?.string ?? itemID
         let approvalID = "\(kind):\(providerApprovalID)"
         let request = ApprovalRequest(
             approvalID: approvalID,
             turnID: turnID,
             itemID: itemID,
-            kind: kind,
-            risk: kind == "fileChange" || kind == "permissions" ? .high : .medium,
+            kind: requestKind,
+            risk: requestKind == "command" ? .medium : .high,
             title: kind == "fileChange" ? "批准文件变更"
+                : requestKind == "network" ? "批准联网"
+                : requestKind == "commandWithPermissions" ? "批准附带额外权限的命令"
                 : kind == "permissions" ? "批准额外权限" : "批准运行命令",
             detail: approvalDetail(object),
             availableDecisions: approvalDecisions(kind: kind, object: object),
@@ -587,10 +599,7 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
     private func approvalDecisions(kind: String, object: [String: JSONValue]) -> [ApprovalDecision] {
         var decisions = object["availableDecisions"]?.array?.compactMap { value in
             Self.approvalDecision(value.string)
-        } ?? []
-        if decisions.isEmpty {
-            decisions = [.allowOnce, .allowSession, .deny, .cancel]
-        }
+        } ?? [.allowOnce, .allowSession, .deny, .cancel]
         if kind == "command",
            object["proposedExecpolicyAmendment"]?.array?.isEmpty == false
             || object["proposedNetworkPolicyAmendments"]?.array?.isEmpty == false {

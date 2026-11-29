@@ -263,9 +263,9 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
 
     if (result.message.type === 'session.sync') {
-      const requested = (result.message.envelope.payload as Record<string, unknown>)
-        .autoApproveEnabled;
-      if (typeof requested === 'boolean') {
+      const payload = result.message.envelope.payload as Record<string, unknown>;
+      const requested = payload.autoApprovePolicy ?? payload.autoApproveEnabled;
+      if (typeof requested === 'boolean' || typeof requested === 'number') {
         const updated = await this.sessions.setAutoApprove(
           result.message.envelope.sessionId!,
           requested,
@@ -500,7 +500,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       );
       return;
     }
-    this.sendEnvelope<SessionSyncedPayload & { autoApproveEnabled: boolean }>(client, {
+    this.sendEnvelope<SessionSyncedPayload & { autoApproveEnabled: boolean; autoApprovePolicy?: number }>(client, {
       type: 'session.synced',
       protocolVersion: '2',
       messageId: randomUUID(),
@@ -510,6 +510,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       payload: {
         lastAcceptedSeq: session.stateVersion,
         autoApproveEnabled: session.autoApproveEnabled,
+        ...(session.autoApprovePolicy === undefined ? {} : { autoApprovePolicy: session.autoApprovePolicy }),
       },
     });
   }

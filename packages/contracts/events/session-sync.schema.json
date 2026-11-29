@@ -4,7 +4,9 @@
   "title": "session.sync payload",
   "type": "object",
   "properties": {
-    "autoApproveEnabled": { "type": "boolean" }
+    "autoApproveEnabled": { "type": "boolean" },
+    "autoApprovePolicy": { "type": "integer", "minimum": 0, "maximum": 8 }
   },
+  "maxProperties": 1,
   "additionalProperties": false
 }

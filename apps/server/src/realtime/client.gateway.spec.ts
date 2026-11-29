@@ -226,6 +226,16 @@ test('persists auto-approve changes and returns them on explicit sync', async ()
   assert.equal(socket.messages.at(-1)?.data.payload.lastAcceptedSeq, 0);
   assert.equal(socket.messages.at(-1)?.data.payload.autoApproveEnabled, true);
   assert.equal(sessions.autoApproveEnabled, true);
+
+  await gateway.handleMessage(client, {
+    ...envelope('device-a', 'session.sync', { autoApprovePolicy: 4 }),
+    sessionId: 'session-a',
+  });
+  assert.equal(socket.messages.at(-1)?.data.payload.autoApprovePolicy, 4);
+  assert.equal(socket.messages.at(-1)?.data.payload.autoApproveEnabled, false);
+
+  await gateway.handleMessage(client, { ...envelope('device-a', 'session.sync', {}), sessionId: 'session-a' });
+  assert.equal(socket.messages.at(-1)?.data.payload.autoApprovePolicy, 4);
 });
 
 test('returns structured sequence recovery context on a gap', async () => {
@@ -541,6 +551,7 @@ class FakeSessionsService {
   historyOrigin = 'local';
   historyScope?: string;
   autoApproveEnabled = false;
+  autoApprovePolicy?: number;
   deletions: Array<{ id: string; purge: boolean }> = [];
   deletionResult: 'deleted' | 'not_finished' | 'not_found' = 'deleted';
 
@@ -592,6 +603,7 @@ class FakeSessionsService {
       deviceId,
       stateVersion: 0,
       autoApproveEnabled: this.autoApproveEnabled,
+      autoApprovePolicy: this.autoApprovePolicy,
       toolKey: this.historyToolKey,
       origin: this.historyOrigin,
       runtimeMode: 'acp',
@@ -617,9 +629,10 @@ class FakeSessionsService {
       .slice(-limit);
   }
 
-  async setAutoApprove(sessionId: string, enabled: boolean, deviceId?: string) {
+  async setAutoApprove(sessionId: string, policy: boolean | number, deviceId?: string) {
     if (sessionId !== 'session-a' || (deviceId && deviceId !== 'device-a')) return undefined;
-    this.autoApproveEnabled = enabled;
+    this.autoApproveEnabled = policy === true;
+    this.autoApprovePolicy = typeof policy === 'number' ? policy : undefined;
     return this.findOwnedSession('device-a', sessionId);
   }
 }

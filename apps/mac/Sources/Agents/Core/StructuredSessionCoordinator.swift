@@ -13,6 +13,7 @@ actor StructuredSessionCoordinator {
     private var pendingApprovals: [String: ApprovalRequest] = [:]
     private var resolvingApprovalIDs: Set<String> = []
     private var pendingUserInputs: [String: UserInputRequest] = [:]
+    private var resolvingUserInputIDs: Set<String> = []
     private var lastSequence: UInt64?
     private var stopped = false
 
@@ -66,11 +67,14 @@ actor StructuredSessionCoordinator {
             }
             state = .interrupting
         case .resolveApproval(let resolution):
-            guard state == .awaitingApproval,
+            guard state == .awaitingApproval || state == .awaitingUserInput,
                   let approval = pendingApprovals[resolution.approvalID],
                   approval.turnID == resolution.turnID,
                   activeTurnID == resolution.turnID else {
                 throw AgentError.correlationMismatch("approval、turn 或 session 不一致")
+            }
+            guard approval.availableDecisions.contains(resolution.decision) else {
+                throw AgentError.protocolFailure("该审批不支持 \(resolution.decision.rawValue)")
             }
             guard !resolvingApprovalIDs.contains(resolution.approvalID) else {
                 throw AgentError.invalidState(expected: "approval awaiting response", actual: state)
@@ -88,18 +92,26 @@ actor StructuredSessionCoordinator {
             resolvingApprovalIDs.remove(resolution.approvalID)
             if pendingApprovals.removeValue(forKey: resolution.approvalID) != nil,
                activeTurnID == resolution.turnID {
-                state = pendingApprovals.isEmpty ? .running : .awaitingApproval
+                refreshHumanRequestState()
             }
             return
         case .resolveUserInput(let resolution):
-            guard state == .awaitingUserInput || state == .running,
+            guard state == .awaitingUserInput || state == .awaitingApproval || state == .running,
                   let request = pendingUserInputs[resolution.requestID],
                   request.turnID == resolution.turnID,
                   activeTurnID == resolution.turnID else {
                 throw AgentError.correlationMismatch("用户问题、turn 或 session 不一致")
             }
-            pendingUserInputs.removeValue(forKey: resolution.requestID)
-            if state == .awaitingUserInput { state = .running }
+            guard resolvingUserInputIDs.insert(resolution.requestID).inserted else {
+                throw AgentError.invalidState(expected: "user input awaiting response", actual: state)
+            }
+            defer { resolvingUserInputIDs.remove(resolution.requestID) }
+            try await runtime.send(action)
+            if pendingUserInputs.removeValue(forKey: resolution.requestID) != nil,
+               activeTurnID == resolution.turnID {
+                refreshHumanRequestState()
+            }
+            return
         }
 
         do {
@@ -108,6 +120,10 @@ actor StructuredSessionCoordinator {
             state = .degraded
             throw error
         }
+    }
+
+    func outstandingApprovals() -> [ApprovalRequest] {
+        pendingApprovals.values.sorted { $0.approvalID < $1.approvalID }
     }
 
     func supportsImageInput() async -> Bool { await runtime.supportsImageInput() }
@@ -194,7 +210,7 @@ actor StructuredSessionCoordinator {
                 return
             }
             pendingApprovals[approval.approvalID] = approval
-            state = .awaitingApproval
+            refreshHumanRequestState()
         case .userInputRequested(let request):
             guard request.turnID == activeTurnID else {
                 state = .degraded
@@ -205,7 +221,11 @@ actor StructuredSessionCoordinator {
                 return
             }
             pendingUserInputs[request.requestID] = request
-            if request.isBlocking { state = .awaitingUserInput }
+            refreshHumanRequestState()
+        case .userInputResolved(let requestID, let turnID, _):
+            if activeTurnID == turnID, pendingUserInputs.removeValue(forKey: requestID) != nil {
+                refreshHumanRequestState()
+            }
         case .turnCompleted(let turnID, _):
             guard activeTurnID == nil || activeTurnID == turnID else {
                 state = .degraded
@@ -218,6 +238,7 @@ actor StructuredSessionCoordinator {
             activeTurnID = nil
             pendingApprovals.removeAll()
             resolvingApprovalIDs.removeAll()
+            resolvingUserInputIDs.removeAll()
             pendingUserInputs.removeAll()
             state = .ready
         case .failed:
@@ -226,6 +247,15 @@ actor StructuredSessionCoordinator {
             break
         }
         continuation.yield(event)
+    }
+
+    private func refreshHumanRequestState() {
+        guard state == .running || state == .awaitingApproval || state == .awaitingUserInput else { return }
+        if pendingUserInputs.values.contains(where: \.isBlocking) {
+            state = .awaitingUserInput
+        } else {
+            state = pendingApprovals.isEmpty ? .running : .awaitingApproval
+        }
     }
 
     private func diagnosticEvent(after event: ToolEvent, error: AgentError) -> ToolEvent {

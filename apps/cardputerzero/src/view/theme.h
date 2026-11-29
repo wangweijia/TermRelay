@@ -15,6 +15,20 @@ constexpr int kScreenHeight   = 170;
 constexpr int kTitleBarHeight = 30;
 constexpr int kNavBarHeight   = 30;
 
+namespace handheld {
+constexpr int kContentTop = 22;
+constexpr int kContentHeight = 122;
+constexpr int kFooterTop = 148;
+constexpr int kFooterHeight = 20;
+constexpr int kPinyinTop = 104;
+constexpr int kPinyinHeight = 40;
+constexpr int kCompactContentHeight = 78;
+void screen(lv_obj_t* object);
+void scroller(lv_obj_t* object);
+void footer(lv_obj_t* object);
+void row(lv_obj_t* object, bool message = false);
+} // namespace handheld
+
 struct ThemePalette {
     lv_color_t background;
     lv_color_t surface;

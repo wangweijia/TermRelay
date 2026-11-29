@@ -176,6 +176,9 @@ void ConversationModel::apply_response(const Json& response) {
         apply_listing_page(checked, Json{{"relatedMessageId", "checked"}, {"deviceId", session.at("deviceId")}, {"items", Json::array({session})}, {"nextCursor", nullptr}}, session.at("deviceId").get<std::string>(), "");
         if (checked.sessions[0].id != state.session_id || !body.at("canWrite").is_boolean()) throw std::runtime_error("Wrong conversation snapshot");
         state.device_id = checked.sessions[0].device_id; state.title = checked.sessions[0].name; state.can_write = body.at("canWrite");
+        const auto policy = body.contains("autoApprovePolicy") ? number(body.at("autoApprovePolicy")) : 0;
+        if (policy > 8) throw std::runtime_error("Invalid automatic approval policy");
+        state.auto_approve_policy = static_cast<int>(policy);
     }
     if (op == "sync") {
         const auto boundary = number(body.at("boundary")); const auto sync_id = str(body, "syncId");

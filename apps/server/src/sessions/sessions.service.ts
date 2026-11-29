@@ -212,15 +212,15 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
 
   async setAutoApprove(
     sessionId: string,
-    enabled: boolean,
+    policy: boolean | number,
     expectedDeviceId?: string,
   ): Promise<SessionRecord | undefined> {
     const current = await this.findById(sessionId);
-    if (!current || (expectedDeviceId && current.deviceId !== expectedDeviceId) || (current.origin === 'external' && enabled)) {
-      return undefined;
-    }
+    if (!current || (expectedDeviceId && current.deviceId !== expectedDeviceId) ||
+        (current.origin === 'external' && policy !== false) ||
+        (typeof policy === 'number' && current.runtimeMode !== 'acp')) return undefined;
     const updated = await this.serialize(current.deviceId, () =>
-      this.sessions.updateAutoApprove(sessionId, enabled),
+      this.sessions.updateAutoApprove(sessionId, policy),
     );
     if (!updated) return undefined;
     this.publishState(updated);
@@ -339,6 +339,7 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
           payload: {
             lastAcceptedSeq: session.stateVersion,
             autoApproveEnabled: session.autoApproveEnabled,
+            ...(session.autoApprovePolicy === undefined ? {} : { autoApprovePolicy: session.autoApprovePolicy }),
           },
         },
       }));

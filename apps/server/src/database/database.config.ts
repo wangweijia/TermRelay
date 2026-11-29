@@ -1,3 +1,4 @@
+import { SessionAutoApprovePolicy1794009600000 } from './migrations/1794009600000-session-auto-approve-policy';
 import { TurnCommandConfirmation1793923200000 } from './migrations/1793923200000-turn-command-confirmation';
 import type { MysqlConnectionOptions } from 'typeorm/driver/mysql/MysqlConnectionOptions';
 import { ClientPairingEntity } from '../client-auth/client-pairing.entity';
@@ -60,6 +61,7 @@ export function databaseOptions(): MysqlConnectionOptions {
       RemoteSessionStart1792540800000,
       ControllerAuth1793836800000,
       TurnCommandConfirmation1793923200000,
+      SessionAutoApprovePolicy1794009600000,
     ],
     entities: [
       DeviceEntity,
