@@ -1,5 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
-import type { SessionRuntimeMode } from '@termrelay/contracts';
+import type { SessionRuntimeMode, SessionTodoPayload } from '@termrelay/contracts';
 
 export type SessionStatus =
   | 'starting'
@@ -47,6 +47,9 @@ export class SessionEntity {
 
   @Column({ name: 'auto_approve_policy', type: 'tinyint', unsigned: true, nullable: true })
   autoApprovePolicy!: number | null;
+
+  @Column({ type: 'json', nullable: true })
+  todo!: SessionTodoPayload | null;
 
   @Column({ name: 'has_user_message', type: 'boolean', default: false })
   hasUserMessage!: boolean;

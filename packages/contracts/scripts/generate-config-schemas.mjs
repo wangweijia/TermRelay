@@ -52,6 +52,8 @@ const shortcutSchemas = [
   ['shortcutRunInputAckSchema', 'shortcut-run-input-ack'],
 ];
 const filePreviewSchemas = [
+  ['toolTodoUpdateSchema', 'commands/tool-todo-update'],
+  ['sessionTodoSchema', 'events/session-todo'],
   ['controllerConversationSchema', 'commands/controller-conversation'],
   ['controllerConversationResultSchema', 'events/controller-conversation-result'],
   ['controllerDevicesListSchema', 'commands/controller-devices-list'],
@@ -66,7 +68,19 @@ const filePreviewSchemas = [
   ['filePreviewRequestSchema', 'commands/file-preview-request'],
   ['filePreviewResultSchema', 'events/file-preview-result'],
 ];
-const filePreviewTypes = `export interface ControllerConversationPayload { op: "sync" | "ready" | "history" | "requests" | "event" | "command" | "status" | "close"; sessionId: string; syncId?: string; beforeSeq?: number; seq?: number; offset?: number; commandId?: string; type?: string; data?: Record<string, unknown>; reviewToken?: string; }
+const filePreviewTypes = `export type ToolTodoUpdatePayload =
+  | { action: 'add'; text: string }
+  | { action: 'remove'; id: string }
+  | { action: 'resume' };
+export interface SessionTodoItem { id: string; text: string; }
+export interface SessionTodoPayload {
+  revision: number;
+  pending: SessionTodoItem[];
+  running?: SessionTodoItem;
+  pauseReason?: 'failed' | 'interrupted' | 'unknown';
+}
+
+export interface ControllerConversationPayload { op: "sync" | "ready" | "history" | "requests" | "event" | "command" | "status" | "close"; sessionId: string; syncId?: string; beforeSeq?: number; seq?: number; offset?: number; commandId?: string; type?: string; data?: Record<string, unknown>; reviewToken?: string; }
 export interface ControllerDeviceSummary {
   id: string; name: string; status: "connected" | "connecting" | "offline" | "degraded"; platform: "macOS" | "linux";
 }

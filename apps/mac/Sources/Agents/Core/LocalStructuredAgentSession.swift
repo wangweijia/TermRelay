@@ -22,6 +22,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     @Published var preparingAttachments = false
     @Published var promptDraft = ""
     @Published var manualModelDraft = ""
+    @Published private(set) var todo = SessionTodo()
     @Published var userInputSelections: [String: [String: String]] = [:]
     @Published var userInputCustomAnswers: [String: [String: String]] = [:]
 
@@ -30,6 +31,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private let defaults: UserDefaults
     private let environment: [String: String]
     private let eventHandler: @Sendable (ToolEvent) -> Void
+    private let todoHandler: @Sendable (UUID, SessionTodo) -> Void
     private let approvalHandler: @MainActor (ToolEvent) -> Void
     private let stateHandler: @MainActor (UUID, StructuredSessionState) -> Void
     let isExternal: Bool
@@ -39,6 +41,8 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private var timelineFlushTask: Task<Void, Never>?
     private var pendingTimelineEvents: [ToolEvent] = []
     private var autoApprovalAttemptedIDs = Set<String>()
+    private var observedTurnID: String?
+    private var awaitingTurnOutcome = false
 
     init(
         id: UUID = UUID(),
@@ -48,6 +52,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         defaults: UserDefaults = .standard,
         environment: [String: String] = TerminalEnvironment.make(),
         eventHandler: @escaping @Sendable (ToolEvent) -> Void,
+        todoHandler: @escaping @Sendable (UUID, SessionTodo) -> Void = { _, _ in },
         approvalHandler: @escaping @MainActor (ToolEvent) -> Void = { _ in },
         stateHandler: @escaping @MainActor (UUID, StructuredSessionState) -> Void,
         externalActionHandler: (@Sendable (ToolAction) async -> RemoteCommandResult)? = nil
@@ -59,6 +64,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         self.defaults = defaults
         self.environment = environment
         self.eventHandler = eventHandler
+        self.todoHandler = todoHandler
         self.approvalHandler = approvalHandler
         self.stateHandler = stateHandler
         self.externalActionHandler = externalActionHandler
@@ -97,6 +103,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
                     if case .turnCompleted = event.payload { self.autoApprovalAttemptedIDs.removeAll() }
                     self.scheduleAutoApproval(for: event)
                     self.enqueueTimelineEvent(event)
+                    self.observeTodoTurn(event)
                 }
             }
             try await coordinator.start(request: AgentSessionRequest(
@@ -134,18 +141,34 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
 
     func supportsImageInput() async -> Bool { await coordinator?.supportsImageInput() ?? false }
 
+    var canStartDirectTurn: Bool {
+        state == .ready && !awaitingTurnOutcome && !preparingAttachments && !configurationUpdating
+            && todo.pending.isEmpty && todo.running == nil && todo.pauseReason == nil
+    }
+
     func startTurn(_ text: String, attachmentIDs: [String] = [], idempotencyKey: UUID, images: [AgentImage] = []) async -> RemoteCommandResult {
-        if !images.isEmpty {
-            guard await supportsImageInput() else {
-                return .rejected("image_input_unsupported", "当前 AI 会话不支持图片输入，请移除截图或切换支持图片的会话。")
-            }
+        guard isExternal || canStartDirectTurn || (state == .ready && todo.running?.id == idempotencyKey) else {
+            return .rejected("todo_waiting", "当前会话尚未空闲，请等待当前轮次和待办任务。")
         }
         guard !preparingAttachments else { return .rejected("attachment_busy", "正在处理附件") }
         preparingAttachments = true
-        defer { preparingAttachments = false }
+        defer {
+            preparingAttachments = false
+            dispatchTodoIfReady()
+        }
+        if !images.isEmpty, !(await supportsImageInput()) {
+            return .rejected("image_input_unsupported", "当前 AI 会话不支持图片输入，请移除截图或切换支持图片的会话。")
+        }
         do {
             let attachments = try await AttachmentStore.shared.prepare(sessionID: id, ids: attachmentIDs)
+            if !isExternal, state == .ready { awaitingTurnOutcome = true }
             let result = await send(.startTurn(TurnInput(text: text, images: images, attachments: attachments), idempotencyKey: idempotencyKey))
+            if !result.succeeded, !isExternal, observedTurnID == nil {
+                awaitingTurnOutcome = false
+                if !todo.pending.isEmpty && todo.running == nil {
+                    updateTodoState { $0.pauseReason = .unknown }
+                }
+            }
             attachmentError = result.message
             do { try await AttachmentStore.shared.release(sessionID: id, attachments: attachments, used: result.succeeded) }
             catch { attachmentError = "消息提交结果已确认，但附件保留状态未能写入：\(error.localizedDescription)" }
@@ -154,6 +177,84 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
             let message = (error as? AgentError)?.localizedDescription ?? "附件不存在、已清理或无法读取，请重新添加"
             attachmentError = message
             return .rejected("attachment_failed", message)
+        }
+    }
+
+    func updateTodo(_ update: TodoUpdate, commandID: UUID = UUID()) -> RemoteCommandResult {
+        guard !isExternal, [.ready, .running, .awaitingApproval, .awaitingUserInput].contains(state) else {
+            return .rejected("todo_unavailable", "当前会话无法修改待办。")
+        }
+        switch update {
+        case .add(let text):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.unicodeScalars.count <= 65536 else {
+                return .rejected("todo_invalid", "请输入任务内容，最多 65,536 个字符。")
+            }
+            guard todo.pending.count < 12 else {
+                return .rejected("todo_full", "待办已满，最多保留 12 条等待任务。")
+            }
+            updateTodoState { $0.pending.append(.init(id: commandID, text: text)) }
+        case .remove(let itemID):
+            guard todo.pending.contains(where: { $0.id == itemID }) else {
+                return .rejected("todo_missing", "任务已开始或已移除。")
+            }
+            updateTodoState { $0.pending.removeAll { $0.id == itemID } }
+        case .resume:
+            guard state == .ready, !awaitingTurnOutcome, todo.pauseReason != nil else {
+                return .rejected("todo_not_ready", "请等当前轮次结束后继续。")
+            }
+            updateTodoState { $0.pauseReason = nil }
+        }
+        dispatchTodoIfReady()
+        return .completed
+    }
+
+    private func updateTodoState(_ update: (inout SessionTodo) -> Void) {
+        var snapshot = todo
+        update(&snapshot)
+        snapshot.revision += 1
+        todo = snapshot
+        todoHandler(id, snapshot)
+    }
+
+    private func observeTodoTurn(_ event: ToolEvent) {
+        switch event.payload {
+        case .turnStarted(let turnID):
+            observedTurnID = turnID
+            awaitingTurnOutcome = true
+        case .turnCompleted(let turnID, let status) where turnID == observedTurnID:
+            observedTurnID = nil
+            awaitingTurnOutcome = false
+            if todo.running != nil || (!todo.pending.isEmpty && status != .completed) {
+                updateTodoState {
+                    $0.running = nil
+                    if status != .completed { $0.pauseReason = status == .interrupted ? .interrupted : .failed }
+                }
+            }
+        case .failed where todo.running != nil || !todo.pending.isEmpty:
+            updateTodoState {
+                $0.running = nil
+                $0.pauseReason = .unknown
+            }
+        default: break
+        }
+    }
+
+    private func dispatchTodoIfReady() {
+        guard state == .ready, !awaitingTurnOutcome, !preparingAttachments, !configurationUpdating,
+              todo.running == nil, todo.pauseReason == nil, let next = todo.pending.first else { return }
+        updateTodoState {
+            $0.pending.removeFirst()
+            $0.running = next
+        }
+        Task { [weak self] in
+            guard let self, self.todo.running?.id == next.id else { return }
+            let result = await self.startTurn(next.text, idempotencyKey: next.id)
+            if !result.succeeded, self.todo.running?.id == next.id, self.observedTurnID == nil {
+                self.updateTodoState {
+                    $0.running = nil
+                    $0.pauseReason = result.errorCode == "agent_action_failed" ? .unknown : .failed
+                }
+            }
         }
     }
 
@@ -227,11 +328,14 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         guard let coordinator else {
             return .rejected("agent_not_ready", "The structured Agent is not ready.")
         }
-        guard !configurationUpdating else {
+        guard !configurationUpdating, todo.running == nil else {
             return .rejected("agent_config_busy", "A session configuration change is already in progress.")
         }
         configurationUpdating = true
-        defer { configurationUpdating = false }
+        defer {
+            configurationUpdating = false
+            dispatchTodoIfReady()
+        }
         do {
             let options = try await coordinator.setConfiguration(id: id, value: value)
             await coordinator.publishConfiguration(options)
@@ -272,6 +376,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         guard let coordinator else { return }
         let snapshot = await coordinator.snapshot()
         setState(snapshot.state)
+        dispatchTodoIfReady()
     }
 
     private var configurationKey: String {

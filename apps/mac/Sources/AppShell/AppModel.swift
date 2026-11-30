@@ -724,6 +724,9 @@ final class AppModel: ObservableObject {
             eventHandler: { event in
                 Task { await remoteClient.publishToolEvent(event) }
             },
+            todoHandler: { id, todo in
+                Task { await remoteClient.publishTodo(sessionID: id, todo: todo) }
+            },
             approvalHandler: { [weak self] event in
                 self?.recordApprovalEvent(event)
             },
@@ -754,6 +757,7 @@ final class AppModel: ObservableObject {
                 runtimeMode: .acp,
                 startedAt: session.startedAt
             )
+            await remoteClient.publishTodo(sessionID: session.id, todo: session.todo)
         } }
         errorMessage = nil
         if publish { sessionName = "" }
@@ -983,6 +987,7 @@ final class AppModel: ObservableObject {
                 if let policy = pendingAutoApproveSync[session.id] {
                     await remoteClient.publishAutoApprove(sessionID: session.id, policy: policy)
                 }
+                await remoteClient.publishTodo(sessionID: session.id, todo: session.todo)
                 for event in session.events { await remoteClient.publishToolEvent(event) }
             }
         }
@@ -990,6 +995,13 @@ final class AppModel: ObservableObject {
 
     private func handleRemoteCommand(_ command: RemoteTerminalCommand) async -> RemoteCommandResult {
         switch command {
+        case .updateTodo(let commandID, let sessionID, let update):
+            guard let session = structuredSessions[sessionID] else {
+                return .rejected("unknown_session", "The requested structured session is not active.")
+            }
+            let result = session.updateTodo(update, commandID: commandID)
+            if result.succeeded { await remoteClient?.publishTodo(sessionID: sessionID, todo: session.todo) }
+            return result
         case .startTurn(let commandID, let sessionID, let text, let attachments):
             guard let session = structuredSessions[sessionID] else {
                 return .rejected("unknown_session", "The requested structured session is not active.")
@@ -1039,7 +1051,7 @@ final class AppModel: ObservableObject {
         case .stop:
             session.terminate()
             updateActiveSessionCount()
-        case .startTurn, .setConfiguration, .interruptTurn, .resolveApproval, .resolveUserInput:
+        case .startTurn, .updateTodo, .setConfiguration, .interruptTurn, .resolveApproval, .resolveUserInput:
             break
         }
         return .completed
@@ -1156,6 +1168,7 @@ final class AppModel: ObservableObject {
             await publishWorkspace(root)
             await remoteClient?.publishSession(id: session.id, workspaceId: request.workspaceID, toolKey: tool.rawValue,
                 displayName: name, runtimeMode: .acp, startedAt: session.startedAt)
+            await remoteClient?.publishTodo(sessionID: session.id, todo: session.todo)
         }
         updateActiveSessionCount()
         return .completed
@@ -1250,7 +1263,7 @@ final class AppModel: ObservableObject {
                         }
                         return await structured.startTurn(text, idempotencyKey: commandID, images: [image])
                 },
-                                   canStartLocalTurn: { [weak structured] in structured?.state == .ready }) { [weak self, weak structured] text, commandID in
+                                   canStartLocalTurn: { [weak structured] in structured?.canStartDirectTurn == true }) { [weak self, weak structured] text, commandID in
             guard let self, let structured, self.structuredSessions[sessionID] === structured,
                   self.sessions.contains(where: { $0.id == sessionID && $0.projectID == nil && $0.directory == session.directory }),
                   !structured.isExternal, structured.state == .ready else {

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/tool-todo-update.schema.json",
+  "title": "tool.todo.update payload",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["action", "text"],
+      "properties": {
+        "action": { "const": "add" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["action", "id"],
+      "properties": {
+        "action": { "const": "remove" },
+        "id": { "type": "string", "format": "uuid" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["action"],
+      "properties": { "action": { "const": "resume" } },
+      "additionalProperties": false
+    }
+  ]
+}

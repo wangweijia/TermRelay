@@ -262,6 +262,17 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return;
     }
 
+    if (result.message.type === 'session.todo') {
+      const { envelope } = result.message;
+      try {
+        await this.sessions.updateTodo(envelope.deviceId, envelope.sessionId!, envelope.payload);
+      } catch {
+        this.sendProtocolError(client, 'internal_error', 'Failed to persist session todo.', envelope.messageId);
+        client.close(1011, 'session todo persistence unavailable');
+      }
+      return;
+    }
+
     if (result.message.type === 'session.sync') {
       const payload = result.message.envelope.payload as Record<string, unknown>;
       const requested = payload.autoApprovePolicy ?? payload.autoApproveEnabled;
@@ -421,7 +432,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
     client: WebSocket,
     message: Exclude<
       ValidClientMessage,
-      { type: 'ai.capabilities' | 'ai.update' | 'device.register' | 'device.heartbeat' | 'command.ack' | 'attachment.result' | 'file.preview.result' | 'session.sync' | 'session.history.list' | 'session.history.request' | 'session.history.delete' | 'shortcut.catalog' | 'shortcut.run.update' | 'shortcut.run.input.ack' }
+      { type: 'ai.capabilities' | 'ai.update' | 'device.register' | 'device.heartbeat' | 'command.ack' | 'attachment.result' | 'file.preview.result' | 'session.sync' | 'session.todo' | 'session.history.list' | 'session.history.request' | 'session.history.delete' | 'shortcut.catalog' | 'shortcut.run.update' | 'shortcut.run.input.ack' }
     >,
   ): Promise<void> {
     const { envelope } = message;

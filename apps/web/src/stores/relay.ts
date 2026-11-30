@@ -1,3 +1,4 @@
+import type { ToolTodoUpdatePayload } from '@termrelay/contracts';
 import { applyTurnAck, applyTurnProtocolError, expireTurnWaits, restoreTurnReceipts, TURN_RECEIPTS_KEY, TURN_POLL_MS, MAX_TURN_RECEIPTS, type TurnReceipt } from '../turn-confirmation';
 import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
@@ -150,8 +151,10 @@ export const useRelayStore = defineStore('relay', {
           throw new Error(`设备列表请求失败 (${devicesResponse.status})`);
         }
         if (!approvalsResponse.ok) throw new Error(`审批列表请求失败 (${approvalsResponse.status})`);
+        const incoming = await sessionsResponse.json() as SessionRecord[];
         const previousSessions = this.sessions;
-        this.sessions = (await sessionsResponse.json()) as SessionRecord[];
+        const previousByID = new Map(previousSessions.map(session => [session.id, session]));
+        this.sessions = incoming.map(session => latestSessionTodo(session, previousByID.get(session.id)));
         this.devices = (await devicesResponse.json()) as DeviceRecord[];
         this.pendingApprovals = visiblePendingApprovals(
           (await approvalsResponse.json()) as PendingApprovalRecord[], this.sessions,
@@ -407,7 +410,7 @@ export const useRelayStore = defineStore('relay', {
 
     sendCommandForSession(
       sessionId: string,
-      type: 'terminal.input' | 'terminal.resize' | 'session.interrupt' | 'session.stop' | 'tool.turn.start' | 'tool.config.set' | 'tool.turn.interrupt' | 'tool.approval.resolve' | 'tool.user-input.resolve',
+      type: 'terminal.input' | 'terminal.resize' | 'session.interrupt' | 'session.stop' | 'tool.turn.start' | 'tool.todo.update' | 'tool.config.set' | 'tool.turn.interrupt' | 'tool.approval.resolve' | 'tool.user-input.resolve',
       payload: Record<string, unknown>,
     ): string | undefined {
       const session = this.sessions.find((item) => item.id === sessionId);
@@ -432,7 +435,7 @@ export const useRelayStore = defineStore('relay', {
         sentAt: new Date().toISOString(),
         payload,
       };
-      if (type === 'tool.turn.start') {
+      if (type === 'tool.turn.start' || (type === 'tool.todo.update' && payload.action === 'add')) {
         const records = Object.values(this.turnReceipts);
         if (records.length >= MAX_TURN_RECEIPTS) {
           const disposable = records.find(item => item.state === 'confirmed' || item.state === 'not_sent');
@@ -475,13 +478,19 @@ export const useRelayStore = defineStore('relay', {
       this.sendCommand('session.stop', {});
     },
 
-    startToolTurn(text: string, attachments: string[] = []): TurnReceipt | undefined {
+    startToolTurn(text: string, attachments: string[] = [], useTodo = true): TurnReceipt | undefined {
       const trimmed = text.trim();
       const session = this.selectedSession;
       if ((!trimmed && !attachments.length) || !session) return undefined;
       if (Object.values(this.turnReceipts).some(item => item.sessionId === session.id && item.state === 'waiting')) { this.error = '请等待上一条消息的发送确认。'; return undefined; }
-      const id = this.sendCommandForSession(session.id, 'tool.turn.start', { text: trimmed, ...(attachments.length ? { attachments } : {}) });
+      const id = useTodo && session.todo && !attachments.length
+        ? this.sendCommandForSession(session.id, 'tool.todo.update', { action: 'add', text: trimmed })
+        : this.sendCommandForSession(session.id, 'tool.turn.start', { text: trimmed, ...(attachments.length ? { attachments } : {}) });
       return id ? this.turnReceipts[id] : undefined;
+    },
+
+    updateTodo(update: ToolTodoUpdatePayload): void {
+      if (this.selectedSession) this.sendCommandForSession(this.selectedSession.id, 'tool.todo.update', update);
     },
 
     checkForegroundTurns(): void {
@@ -734,14 +743,17 @@ export const useRelayStore = defineStore('relay', {
           this.lastSeqBySession[sessionId] ?? -1,
         );
         const session = this.sessions.find((item) => item.id === sessionId);
-        await saveSessionCache(sessionId, session, cachedEvents, lastSeq).catch(() => undefined);
+        const cachedSession = session ? { ...session, todo: undefined } : undefined;
+        await saveSessionCache(sessionId, cachedSession, cachedEvents, lastSeq).catch(() => undefined);
       }));
     },
 
     replaceSession(session: SessionRecord): void {
       const index = this.sessions.findIndex((item) => item.id === session.id);
       if (index === -1) this.sessions.unshift(session);
-      else this.sessions[index] = session;
+      else {
+        this.sessions[index] = latestSessionTodo(session, this.sessions[index]);
+      }
       if (session.autoApproveEnabled || session.origin === 'external') {
         this.pendingApprovals = this.pendingApprovals.filter((item) => item.sessionId !== session.id);
       }
@@ -871,6 +883,11 @@ function encodeBase64(data: Uint8Array): string {
   let binary = '';
   for (const byte of data) binary += String.fromCharCode(byte);
   return window.btoa(binary);
+}
+
+function latestSessionTodo(incoming: SessionRecord, existing?: SessionRecord): SessionRecord {
+  const todo = existing?.todo;
+  return todo && (!incoming.todo || todo.revision > incoming.todo.revision) ? { ...incoming, todo } : incoming;
 }
 
 function shortId(value: string): string {

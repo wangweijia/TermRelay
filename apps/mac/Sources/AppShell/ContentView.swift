@@ -449,7 +449,7 @@ private struct StructuredAgentSessionView: View {
                                     .textFieldStyle(.roundedBorder)
                                     .frame(maxWidth: 220)
                                 Button("切换模型") { submitManualModel() }
-                                    .disabled(session.state != .ready || session.configurationUpdating || !validManualModel)
+                                    .disabled(!session.canStartDirectTurn || !validManualModel)
                             } else if !option.choices.isEmpty {
                                 Picker(option.name, selection: Binding(
                                     get: { option.currentValue },
@@ -486,6 +486,9 @@ private struct StructuredAgentSessionView: View {
                     }
                 }
                 if let error = session.attachmentError { Text(error).font(.caption).foregroundStyle(.red) }
+                if !session.todo.pending.isEmpty || session.todo.running != nil || session.todo.pauseReason != nil {
+                    todoList
+                }
                 HStack {
                     Button("添加图片 / 文件") { chooseAttachments() }
                         .disabled(session.isExternal || session.preparingAttachments || session.draftAttachments.count >= 8)
@@ -552,7 +555,7 @@ private struct StructuredAgentSessionView: View {
                 .tint(.orange)
                 .disabled(![.running, .awaitingApproval, .awaitingUserInput].contains(session.state))
                 .help("取消本次发送后正在执行的任务；不会关闭会话，也不能从中断处继续")
-            Button("发送并执行") { submitPrompt() }
+            Button(queueOccupied ? "加入待办" : "发送并执行") { submitPrompt() }
                 .buttonStyle(.borderedProminent)
                 .disabled(!canSend)
         }
@@ -561,7 +564,64 @@ private struct StructuredAgentSessionView: View {
 
     private var canSend: Bool {
         !session.isExternal && (!session.promptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !session.draftAttachments.isEmpty)
-            && session.state == .ready && !session.preparingAttachments
+            && [.ready, .running, .awaitingApproval, .awaitingUserInput].contains(session.state)
+            && !session.preparingAttachments
+            && (session.draftAttachments.isEmpty || !queueOccupied)
+    }
+
+    private var queueOccupied: Bool {
+        session.state != .ready || session.todo.running != nil || !session.todo.pending.isEmpty || session.todo.pauseReason != nil
+    }
+
+    private var todoList: some View {
+        let showCurrentTurn = [.running, .awaitingApproval, .awaitingUserInput].contains(session.state)
+        let rowCount = session.todo.pending.count + (session.todo.running != nil || showCurrentTurn ? 1 : 0)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("待办 \(session.todo.pending.count)").font(.headline)
+                Spacer()
+                if let reason = session.todo.pauseReason {
+                    Text(reason.label).foregroundStyle(.secondary)
+                    Button("继续执行") { applyTodoUpdate(.resume) }
+                        .disabled(session.state != .ready)
+                }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let running = session.todo.running {
+                        Label(running.text, systemImage: "play.circle")
+                            .lineLimit(2)
+                            .help("正在执行")
+                    } else if showCurrentTurn {
+                        Label("当前轮次进行中", systemImage: "play.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(session.todo.pending.enumerated()), id: \.element.id) { index, item in
+                        HStack {
+                            Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+                            Text(item.text).lineLimit(2)
+                            Spacer()
+                            Button { applyTodoUpdate(.remove(item.id)) } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("删除待办 \(index + 1)")
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(104, CGFloat(rowCount) * 36))
+        }
+        .font(.caption)
+        .padding(8)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func applyTodoUpdate(_ update: TodoUpdate) {
+        session.attachmentError = session.updateTodo(update).message
     }
 
     private var visibleTimeline: [AgentTimelineItem] {
@@ -579,7 +639,7 @@ private struct StructuredAgentSessionView: View {
     }
 
     private func submitManualModel() {
-        guard session.state == .ready, validManualModel else { return }
+        guard session.canStartDirectTurn, validManualModel else { return }
         let model = session.manualModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         session.manualModelDraft = ""
         Task {
@@ -592,6 +652,11 @@ private struct StructuredAgentSessionView: View {
         guard canSend else { return }
         let text = session.promptDraft
         let attachments = session.draftAttachments
+        if attachments.isEmpty {
+            applyTodoUpdate(.add(text))
+            if session.attachmentError == nil { session.promptDraft = "" }
+            return
+        }
         Task {
             let result = await session.startTurn(text, attachmentIDs: attachments.map(\.id), idempotencyKey: UUID())
             if result.succeeded {

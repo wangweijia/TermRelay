@@ -374,6 +374,60 @@ final class StructuredAgentCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testTodoQueueSkipsRemovedItemsAndPausesAfterFailure() async throws {
+        let id = UUID()
+        let runtime = FakeAgentRuntime(sessionID: id)
+        let session = LocalStructuredAgentSession(
+            id: id, directory: URL(fileURLWithPath: "/tmp"), adapter: FixedRuntimeAdapter(runtime: runtime),
+            eventHandler: { _ in }, stateHandler: { _, _ in }
+        )
+        await session.start()
+        defer { Task { await session.stop() } }
+
+        let first = UUID()
+        let removed = UUID()
+        let second = UUID()
+        let third = UUID()
+        XCTAssertTrue(session.updateTodo(.add("First"), commandID: first).succeeded)
+        let startedFirst = try await waitForTodoStarts(runtime, count: 1)
+        XCTAssertEqual(startedFirst, [first])
+        await runtime.emitTurnStarted("first")
+        XCTAssertTrue(session.updateTodo(.add("Remove me"), commandID: removed).succeeded)
+        XCTAssertTrue(session.updateTodo(.add("Second"), commandID: second).succeeded)
+        XCTAssertTrue(session.updateTodo(.add("Third"), commandID: third).succeeded)
+        XCTAssertFalse(session.updateTodo(.remove(first)).succeeded)
+        XCTAssertTrue(session.updateTodo(.remove(removed)).succeeded)
+        XCTAssertEqual(session.todo.pending.map(\.id), [second, third])
+
+        await runtime.emitTurnCompleted("first")
+        let startedSecond = try await waitForTodoStarts(runtime, count: 2)
+        XCTAssertEqual(startedSecond, [first, second])
+        await runtime.emitTurnStarted("second")
+        await runtime.emitTurnCompleted("second", status: .failed)
+        for _ in 0..<100 where session.state != .ready || session.todo.pauseReason == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(session.todo.pauseReason, .failed)
+        XCTAssertEqual(session.todo.pending.map(\.id), [third])
+        let startsWhilePaused = await runtime.turnCommandIDs()
+        XCTAssertEqual(startsWhilePaused, [first, second])
+
+        XCTAssertTrue(session.updateTodo(.resume).succeeded)
+        let startedThird = try await waitForTodoStarts(runtime, count: 3)
+        XCTAssertEqual(startedThird, [first, second, third])
+    }
+
+    @MainActor
+    private func waitForTodoStarts(_ runtime: FakeAgentRuntime, count: Int) async throws -> [UUID] {
+        for _ in 0..<100 {
+            let ids = await runtime.turnCommandIDs()
+            if ids.count >= count { return ids }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return await runtime.turnCommandIDs()
+    }
+
+    @MainActor
     func testAutomaticallyResolvedRequestsLeaveUnifiedInbox() async {
         let sessionID = UUID()
         let runtime = FakeAgentRuntime(sessionID: sessionID)
@@ -592,6 +646,13 @@ private actor FakeAgentRuntime: StructuredAgentRuntime {
         }
     }
 
+    func turnCommandIDs() -> [UUID] {
+        actions.compactMap { action in
+            if case .startTurn(_, let id) = action { return id }
+            return nil
+        }
+    }
+
     func stop() async {
         stopCount += 1
         continuation.finish()
@@ -625,8 +686,8 @@ private actor FakeAgentRuntime: StructuredAgentRuntime {
              turnID: turnID, approvalID: approvalID)
     }
 
-    func emitTurnCompleted(_ turnID: String) {
-        emit(.turnCompleted(turnID: turnID, status: .completed), turnID: turnID)
+    func emitTurnCompleted(_ turnID: String, status: TurnCompletionStatus = .completed) {
+        emit(.turnCompleted(turnID: turnID, status: status), turnID: turnID)
     }
 
     private func emit(

@@ -1,3 +1,5 @@
+import type { SessionTodoPayload } from '@termrelay/contracts';
+
 export interface SessionRecord {
   id: string;
   deviceId: string;
@@ -9,6 +11,7 @@ export interface SessionRecord {
   stateVersion: number;
   autoApproveEnabled: boolean;
   autoApprovePolicy?: number;
+  todo?: SessionTodoPayload;
   origin?: 'local' | 'external';
   projectId?: string | null;
   aiResourceId?: string | null;

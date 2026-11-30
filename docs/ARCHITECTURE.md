@@ -93,6 +93,9 @@ Copilot 与 DSH 复用 `Agents/Core/ACPClient.swift` 的 ACP JSON-RPC 通信、�
 Codex App Server 使用独立客户端，不与标准 ACP 混用。
 
 普通结构化会话的[分类自动审批](AUTO_APPROVAL_POLICY.md)由设备执行，Server 保存会话策略并向各端同步。
+Mac 普通 ACP 会话的纯文本待办由会话所属设备串行派发。Server 持久保存最新队列快照，以版本号拒绝乱序更新，
+并将状态同步到 Web 桌面和手机。只有确认上一轮成功结束才自动推进，失败、中断或结果未知后需要人工继续。
+Mac 进程退出导致原会话结束时，旧队列保留在服务端会话记录中，后续会话不会重放旧队列。
 `AppSettingsView` 是应用级设置入口，包含连接、工作区、AI 服务和工具凭据；
 本地新建会话仍以 ACP 启动智能体，Shell 使用 PTY，远程创建保留 Codex PTY 选项。
 

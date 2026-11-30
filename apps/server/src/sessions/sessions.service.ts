@@ -1,6 +1,7 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import type {
   SessionEndedPayload,
+  SessionTodoPayload,
   SessionStartedPayload,
   TerminalOutputPayload,
   ToolEventPayload,
@@ -230,6 +231,13 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
 
   markUserMessageIntent(deviceId: string, sessionId: string): Promise<boolean> {
     return this.serialize(deviceId, () => this.sessions.markUserMessageIntent(deviceId, sessionId));
+  }
+
+  async updateTodo(deviceId: string, sessionId: string, todo: SessionTodoPayload): Promise<void> {
+    await this.serialize(deviceId, async () => {
+      const updated = await this.sessions.updateTodo(deviceId, sessionId, todo);
+      if (updated) this.publishState(updated);
+    });
   }
 
   async deleteFinished(id: string, purge: boolean): Promise<SessionDeleteResult> {

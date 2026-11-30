@@ -10,6 +10,7 @@ import type {
   ToolApprovalResolvePayload,
   ToolTurnInterruptPayload,
   ToolTurnStartPayload,
+  ToolTodoUpdatePayload,
   ToolUserInputResolvePayload,
 } from '@termrelay/contracts';
 import {
@@ -23,6 +24,7 @@ import {
   toolApprovalResolveSchema,
   toolTurnInterruptSchema,
   toolTurnStartSchema,
+  toolTodoUpdateSchema,
   toolUserInputResolveSchema,
 } from '@termrelay/contracts';
 import { ProtocolSchemaValidator, type SchemaValidationResult } from './protocol-schema-validator';
@@ -38,6 +40,7 @@ export type ValidBrowserMessage =
   | { type: 'session.interrupt'; envelope: Envelope<SessionInterruptPayload> }
   | { type: 'session.stop'; envelope: Envelope<SessionStopPayload> }
   | { type: 'tool.turn.start'; envelope: Envelope<ToolTurnStartPayload> }
+  | { type: 'tool.todo.update'; envelope: Envelope<ToolTodoUpdatePayload> }
   | { type: 'tool.config.set'; envelope: Envelope<{ id: 'model' | 'effort'; value: string }> }
   | { type: 'tool.turn.interrupt'; envelope: Envelope<ToolTurnInterruptPayload> }
   | { type: 'tool.approval.resolve'; envelope: Envelope<ToolApprovalResolvePayload> }
@@ -55,6 +58,7 @@ export class BrowserProtocolValidator {
     'session.interrupt': sessionInterruptSchema,
     'session.stop': sessionStopSchema,
     'tool.turn.start': toolTurnStartSchema,
+    'tool.todo.update': toolTodoUpdateSchema,
     'tool.config.set': toolConfigSetSchema,
     'tool.turn.interrupt': toolTurnInterruptSchema,
     'tool.approval.resolve': toolApprovalResolveSchema,

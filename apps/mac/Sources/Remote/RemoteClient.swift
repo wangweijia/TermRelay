@@ -270,6 +270,27 @@ actor RemoteClient {
         historyRequests.removeAll()
     }
 
+    private var todoSnapshots: [UUID: SessionTodo] = [:]
+    private var sentTodoRevisions: [UUID: Int] = [:]
+
+    func publishTodo(sessionID: UUID, todo: SessionTodo) async {
+        guard !endedSessions.contains(sessionID) else { return }
+        if todo.revision > (todoSnapshots[sessionID]?.revision ?? -1) {
+            todoSnapshots[sessionID] = todo
+        }
+        await flushTodo(sessionID)
+    }
+
+    private func flushTodo(_ sessionID: UUID) async {
+        guard announcedSessions.contains(sessionID), !sessionsAwaitingSync.contains(sessionID),
+              let todo = todoSnapshots[sessionID], todo.revision > (sentTodoRevisions[sessionID] ?? -1) else { return }
+        let currentGeneration = generation
+        if await send(type: "session.todo", sessionId: sessionID.uuidString.lowercased(), payload: todo),
+           generation == currentGeneration, !endedSessions.contains(sessionID) {
+            sentTodoRevisions[sessionID] = max(todo.revision, sentTodoRevisions[sessionID] ?? -1)
+        }
+    }
+
     func publishAutoApprove(sessionID: UUID, policy: Int) async {
         _ = await send(
             type: "session.sync",
@@ -303,6 +324,7 @@ actor RemoteClient {
         if nextSequenceBySession[id] == nil { nextSequenceBySession[id] = 1 }
         if projectID != nil { externalSessions.insert(id) }
         sessionsAwaitingSync.insert(id)
+        sentTodoRevisions[id] = nil
         await send(
             type: "session.started",
             sessionId: id.uuidString.lowercased(),
@@ -323,6 +345,8 @@ actor RemoteClient {
     func publishSessionEnded(id: UUID, status: SessionState, finishedAt: String) async {
         guard status == .finished || status == .failed else { return }
         guard endedSessions.insert(id).inserted else { return }
+        todoSnapshots[id] = nil
+        sentTodoRevisions[id] = nil
         let payload = RelaySessionEnded(
             status: status == .failed ? "failed" : "finished",
             finishedAt: finishedAt
@@ -480,6 +504,7 @@ actor RemoteClient {
                 autoApproveStateHandler(sessionID, enabled ? AutoApprovalPolicy.all : 0)
             }
             await reconcileSession(sessionID, lastAcceptedSequence: UInt64(accepted))
+            await flushTodo(sessionID)
             return
         }
         if registered, envelope.type == "attachment.request" {
@@ -697,6 +722,20 @@ actor RemoteClient {
                   attachments.allSatisfy({ UUID(uuidString: $0) != nil }),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return nil }
             return .startTurn(commandId: commandId, sessionId: sessionId, text: text, attachments: attachments)
+        case "tool.todo.update":
+            let update: TodoUpdate
+            switch payload["action"]?.string {
+            case "add":
+                guard let text = payload["text"]?.string else { return nil }
+                update = .add(text)
+            case "remove":
+                guard let itemID = payload["id"]?.string.flatMap(UUID.init(uuidString:)) else { return nil }
+                update = .remove(itemID)
+            case "resume":
+                update = .resume
+            default: return nil
+            }
+            return .updateTodo(commandId: commandId, sessionId: sessionId, update: update)
           case "tool.config.set":
             guard let id = payload["id"]?.string, ["model", "effort"].contains(id),
                 let value = payload["value"]?.string, !value.isEmpty, value.count <= 128 else { return nil }

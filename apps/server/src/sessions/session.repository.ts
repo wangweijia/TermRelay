@@ -2,6 +2,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type {
   SessionStartedPayload,
+  SessionTodoPayload,
   TerminalOutputPayload,
   ToolEventPayload,
 } from '@termrelay/contracts';
@@ -22,6 +23,7 @@ export interface SessionRecord {
   stateVersion: number;
   autoApproveEnabled: boolean;
   autoApprovePolicy?: number;
+  todo?: SessionTodoPayload;
   origin?: 'local' | 'external';
   projectId?: string | null;
   aiResourceId?: string | null;
@@ -325,6 +327,17 @@ export class SessionRepository {
     });
   }
 
+  async updateTodo(deviceId: string, id: string, todo: SessionTodoPayload): Promise<SessionRecord | undefined> {
+    if (!this.dataSource) return undefined;
+    const result = await this.repository.createQueryBuilder().update()
+      .set({ todo })
+      .where('id = :id AND device_id = :deviceId AND deleted_at IS NULL', { id, deviceId })
+      .andWhere("runtime_mode = 'acp' AND origin = 'local' AND status IN ('starting', 'running')")
+      .andWhere("(todo IS NULL OR CAST(JSON_UNQUOTE(JSON_EXTRACT(todo, '$.revision')) AS UNSIGNED) < :revision)", { revision: todo.revision })
+      .execute();
+    return result.affected === 1 ? this.findById(id) : undefined;
+  }
+
   async listPendingApprovals(): Promise<PendingApprovalRecord[]> {
     if (!this.dataSource) return [];
     const rows = await this.dataSource.query<Array<Record<string, unknown>>>(
@@ -587,6 +600,7 @@ function toSessionRecord(session: SessionEntity): SessionRecord {
     stateVersion: Number(session.stateVersion),
     autoApproveEnabled: session.autoApprovePolicy == null && session.autoApproveEnabled,
     ...(session.autoApprovePolicy == null ? {} : { autoApprovePolicy: session.autoApprovePolicy }),
+    ...(session.todo == null ? {} : { todo: session.todo }),
     origin: session.origin ?? 'local',
     projectId: session.projectId ?? null,
     aiResourceId: session.aiResourceId ?? null,

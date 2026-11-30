@@ -201,6 +201,8 @@ onBeforeUnmount(() => {
             :scroll-revision="relay.scrollToLatestRevision"
             :has-older="relay.hasOlderBySession[relay.selectedSession.id] ?? false"
             :loading-older="relay.loadingOlderHistory"
+            :todo="relay.selectedSession.todo"
+            @update-todo="relay.updateTodo"
             :auto-approve-policy="relay.selectedSession.autoApprovePolicy ?? (relay.selectedSession.autoApproveEnabled ? 8 : 0)"
             :auto-approve-updating="relay.updatingAutoApprove[relay.selectedSession.id] ?? false"
             :turn-receipts="relay.selectedTurnReceipts" :check-turn-status="() => relay.reconcileTurnCommands(true)" :send-turn="relay.startToolTurn"

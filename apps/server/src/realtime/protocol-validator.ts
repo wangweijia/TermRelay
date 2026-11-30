@@ -10,6 +10,7 @@ import type {
   SessionHistoryRequestPayload,
   SessionHistoryDeletePayload,
   SessionSyncPayload,
+  SessionTodoPayload,
   SessionStartedPayload,
   TerminalOutputPayload,
   ToolEventPayload,
@@ -28,6 +29,7 @@ import {
   sessionHistoryRequestSchema,
   sessionHistoryDeleteSchema,
   sessionSyncSchema,
+  sessionTodoSchema,
   sessionStartedSchema,
   terminalOutputSchema,
   toolEventSchema,
@@ -41,6 +43,7 @@ import { aiCapabilitiesSchema, aiUpdateSchema, type AiCapabilities, type AiUpdat
 import { ProtocolSchemaValidator, type SchemaValidationResult } from './protocol-schema-validator';
 
 export type ValidClientMessage =
+  | { type: 'session.todo'; envelope: Envelope<SessionTodoPayload> }
   | { type: 'ai.capabilities'; envelope: Envelope<AiCapabilities> }
   | { type: 'ai.update'; envelope: Envelope<AiUpdate> }
   | { type: 'device.register'; envelope: Envelope<DeviceRegisterPayload> }
@@ -84,6 +87,7 @@ export class ProtocolValidator {
       },
       maxProperties: 1,
     },
+    'session.todo': sessionTodoSchema,
     'session.history.list': sessionHistoryListSchema,
     'session.history.request': sessionHistoryRequestSchema,
     'session.history.delete': sessionHistoryDeleteSchema,
@@ -139,12 +143,19 @@ export class ProtocolValidator {
           'session.started requires sessionId and seq 0.',
         );
       }
-    } else if (envelope.type === 'session.ended' || envelope.type === 'session.sync') {
+    } else if (envelope.type === 'session.ended' || envelope.type === 'session.sync' || envelope.type === 'session.todo') {
       if (!envelope.sessionId || envelope.seq !== undefined) {
         return invalidContext(
           envelope,
           `${envelope.type} requires sessionId and must not include seq.`,
         );
+      }
+      if (message.type === 'session.todo') {
+        const { pending, running } = message.envelope.payload;
+        const ids = [...pending, ...(running ? [running] : [])].map(item => item.id.toLowerCase());
+        if (envelope.commandId !== undefined || new Set(ids).size !== ids.length) {
+          return invalidContext(envelope, 'session.todo requires unique item IDs and no commandId.');
+        }
       }
     } else if (envelope.type === 'terminal.output' || envelope.type === 'tool.event') {
       if (!envelope.sessionId || envelope.seq === undefined) {

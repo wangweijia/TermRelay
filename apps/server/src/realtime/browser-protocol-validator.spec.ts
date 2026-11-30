@@ -35,6 +35,9 @@ test('accepts structured turn and approval commands with command context', () =>
   const validator = new BrowserProtocolValidator();
   for (const [type, payload] of [
     ['tool.turn.start', { text: 'Inspect the failing tests' }],
+    ['tool.todo.update', { action: 'add', text: 'Inspect the failing tests' }],
+    ['tool.todo.update', { action: 'remove', id: randomUUID() }],
+    ['tool.todo.update', { action: 'resume' }],
     ['tool.config.set', { id: 'model', value: 'gpt-5.4' }],
     ['tool.turn.interrupt', {}],
     ['tool.approval.resolve', { approvalId: 'approval-1', turnId: 'turn-1', decision: 'allowOnce' }],

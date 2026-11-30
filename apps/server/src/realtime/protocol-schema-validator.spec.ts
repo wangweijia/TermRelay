@@ -28,6 +28,7 @@ test('every supported client message preserves its validated type, envelope and 
     },
     'session.ended': { sessionId: 'session-a', payload: { status: 'finished', finishedAt: now } },
     'session.sync': { sessionId: 'session-a', payload: {} },
+    'session.todo': { sessionId: 'session-a', payload: { revision: 1, pending: [{ id: randomUUID(), text: 'Follow up' }] } },
     'session.history.list': { payload: {} },
     'session.history.request': { sessionId: 'session-a', payload: {} },
     'session.history.delete': { sessionId: 'session-a', payload: { purge: false } },

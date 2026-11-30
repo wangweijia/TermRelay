@@ -1803,6 +1803,18 @@ export const shortcutRunInputAckSchema = {
   "additionalProperties": false
 } as const;
 
+export type ToolTodoUpdatePayload =
+  | { action: 'add'; text: string }
+  | { action: 'remove'; id: string }
+  | { action: 'resume' };
+export interface SessionTodoItem { id: string; text: string; }
+export interface SessionTodoPayload {
+  revision: number;
+  pending: SessionTodoItem[];
+  running?: SessionTodoItem;
+  pauseReason?: 'failed' | 'interrupted' | 'unknown';
+}
+
 export interface ControllerConversationPayload { op: "sync" | "ready" | "history" | "requests" | "event" | "command" | "status" | "close"; sessionId: string; syncId?: string; beforeSeq?: number; seq?: number; offset?: number; commandId?: string; type?: string; data?: Record<string, unknown>; reviewToken?: string; }
 export interface ControllerDeviceSummary {
   id: string; name: string; status: "connected" | "connecting" | "offline" | "degraded"; platform: "macOS" | "linux";
@@ -1838,6 +1850,118 @@ export interface FilePreviewResultPayload {
   name?: string;
   content?: string;
 }
+
+export const toolTodoUpdateSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/tool-todo-update.schema.json",
+  "title": "tool.todo.update payload",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "action",
+        "text"
+      ],
+      "properties": {
+        "action": {
+          "const": "add"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "action",
+        "id"
+      ],
+      "properties": {
+        "action": {
+          "const": "remove"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "const": "resume"
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+} as const;
+
+export const sessionTodoSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/session-todo.schema.json",
+  "title": "session.todo payload",
+  "type": "object",
+  "required": [
+    "revision",
+    "pending"
+  ],
+  "properties": {
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "pending": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    },
+    "running": {
+      "$ref": "#/$defs/item"
+    },
+    "pauseReason": {
+      "enum": [
+        "failed",
+        "interrupted",
+        "unknown"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "item": {
+      "type": "object",
+      "required": [
+        "id",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+} as const;
 
 export const controllerConversationSchema = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",

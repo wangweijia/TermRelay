@@ -19,7 +19,10 @@ export function applyTurnAck(record: TurnReceipt, deviceId: string, sessionId: s
   if (record.state === 'confirmed' || record.state === 'not_sent') return;
   if (ack.status === 'completed') record.state = 'confirmed';
   // Device errors may follow an ambiguous provider RPC; never promise safe retry.
-  else if (ack.status === 'failed' || ack.status === 'rejected') record.state = 'unknown';
+  else if (ack.status === 'failed' || ack.status === 'rejected') {
+    record.state = ['todo_full', 'todo_invalid', 'todo_unavailable', 'todo_waiting'].includes(ack.errorCode ?? '')
+      ? 'not_sent' : 'unknown';
+  }
 }
 
 export function applyTurnProtocolError(records: TurnReceipt[], error: { relatedMessageId?: string; code?: string }): TurnReceipt | undefined {
