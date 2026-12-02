@@ -418,6 +418,52 @@ final class StructuredAgentCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testInterruptedTodoOnlyPausesWhilePendingItemsRemain() async throws {
+        let id = UUID()
+        let runtime = FakeAgentRuntime(sessionID: id)
+        let session = LocalStructuredAgentSession(
+            id: id, directory: URL(fileURLWithPath: "/tmp"), adapter: FixedRuntimeAdapter(runtime: runtime),
+            eventHandler: { _ in }, stateHandler: { _, _ in }
+        )
+        await session.start()
+        defer { Task { await session.stop() } }
+
+        let first = UUID()
+        XCTAssertTrue(session.updateTodo(.add("Interrupt without pending tasks"), commandID: first).succeeded)
+        let firstStarts = try await waitForTodoStarts(runtime, count: 1)
+        XCTAssertEqual(firstStarts, [first])
+        await runtime.emitTurnStarted("first")
+        await runtime.emitTurnCompleted("first", status: .interrupted)
+        for _ in 0..<100 where session.state != .ready || session.todo.running != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(session.todo.pauseReason)
+        XCTAssertTrue(session.canStartDirectTurn)
+
+        let second = UUID()
+        let pending = UUID()
+        XCTAssertTrue(session.updateTodo(.add("Interrupt with a pending task"), commandID: second).succeeded)
+        let secondStarts = try await waitForTodoStarts(runtime, count: 2)
+        XCTAssertEqual(secondStarts, [first, second])
+        await runtime.emitTurnStarted("second")
+        XCTAssertTrue(session.updateTodo(.add("Remove after interruption"), commandID: pending).succeeded)
+        await runtime.emitTurnCompleted("second", status: .interrupted)
+        for _ in 0..<100 where session.state != .ready || session.todo.pauseReason == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(session.todo.pauseReason, .interrupted)
+        XCTAssertEqual(session.todo.pending.map(\.id), [pending])
+        XCTAssertTrue(session.updateTodo(.remove(pending)).succeeded)
+        XCTAssertNil(session.todo.pauseReason)
+        XCTAssertTrue(session.canStartDirectTurn)
+
+        let third = UUID()
+        XCTAssertTrue(session.updateTodo(.add("Start after clearing the queue"), commandID: third).succeeded)
+        let thirdStarts = try await waitForTodoStarts(runtime, count: 3)
+        XCTAssertEqual(thirdStarts, [first, second, third])
+    }
+
+    @MainActor
     private func waitForTodoStarts(_ runtime: FakeAgentRuntime, count: Int) async throws -> [UUID] {
         for _ in 0..<100 {
             let ids = await runtime.turnCommandIDs()
