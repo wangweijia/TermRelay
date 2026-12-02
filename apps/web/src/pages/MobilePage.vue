@@ -7,14 +7,22 @@ import ShortcutPanel from '../components/ShortcutPanel.vue';
 import SessionSourceSwitch from '../components/SessionSourceSwitch.vue';
 import SessionStartPanel from '../components/SessionStartPanel.vue';
 import FinishedSessionCleanup from '../components/FinishedSessionCleanup.vue';
-import { useRelayStore } from '../stores/relay';
+import { useWorkspaceSession } from '../router/useWorkspaceSession';
 import type { SessionRecord } from '../types';
 
 type MobileTab = 'sessions' | 'workspace' | 'approvals' | 'shortcuts';
-const relay = useRelayStore();
+const { relay, openSession } = useWorkspaceSession();
 const originFilter = ref<'local' | 'external'>('local');
 const listedSessions = computed(() => relay.sessions.filter(s => (s.origin ?? 'local') === originFilter.value));
 const activeTab = ref<MobileTab>('sessions');
+watch(() => relay.selectedSessionId, () => {
+  if (relay.selectedSession) {
+    originFilter.value = relay.selectedSession.origin ?? 'local';
+    activeTab.value = 'workspace';
+  } else if (activeTab.value === 'workspace') {
+    activeTab.value = 'sessions';
+  }
+});
 const sessionStartOpen = ref(false);
 const toast = ref<string>();
 let toastTimer: number | undefined;
@@ -30,13 +38,11 @@ onMounted(() => {
       'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content',
     );
   }
-  void relay.initialize();
 });
 onBeforeUnmount(() => {
   if (toastTimer) window.clearTimeout(toastTimer);
   const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
   if (viewport && previousViewport !== null) viewport.setAttribute('content', previousViewport);
-  relay.stop();
 });
 watch(() => relay.error, (value) => {
   if (!value) return;
@@ -45,9 +51,9 @@ watch(() => relay.error, (value) => {
   toastTimer = window.setTimeout(() => { toast.value = undefined; }, 4_000);
 });
 
-async function openSession(session: SessionRecord): Promise<void> {
-  await relay.selectSession(session.id);
-  activeTab.value = 'workspace';
+function showSession(session: SessionRecord): void {
+  if (relay.selectedSessionId === session.id) activeTab.value = 'workspace';
+  else openSession(session.id);
 }
 function interactive(sessionId: string): boolean {
   const session = relay.sessions.find((item) => item.id === sessionId);
@@ -75,7 +81,7 @@ async function removeSession(session: SessionRecord, purge: boolean): Promise<vo
       <FinishedSessionCleanup :sessions="listedSessions" :scope="originFilter === 'external' ? '项目调用' : '手动会话'" />
       <div class="mobile-session-list">
         <article v-for="session in listedSessions" :key="session.id" class="mobile-session-card" :class="{ selected: session.id === relay.selectedSessionId }">
-          <button class="mobile-session-main" @click="openSession(session)">
+          <button class="mobile-session-main" @click="showSession(session)">
             <span><strong>{{ relay.sessionDisplayName(session) }}</strong><small :data-status="relay.sessionDisplayStatus(session)">{{ relay.sessionDisplayStatus(session) }}</small></span>
             <span v-if="session.origin === 'external'" class="session-project-meta"><span class="session-project-tag">{{ session.projectId }}</span><span>API 对话</span></span>
             <span>{{ session.runtimeMode.toUpperCase() }} · {{ session.workspaceId }}</span>
@@ -112,7 +118,7 @@ async function removeSession(session: SessionRecord, purge: boolean): Promise<vo
     <div v-if="sessionStartOpen" class="modal-backdrop" role="presentation" @click.self="sessionStartOpen = false">
       <div class="shortcut-dialog" role="dialog" aria-modal="true" aria-label="远程创建会话">
         <button type="button" class="shortcut-close" aria-label="关闭" @click="sessionStartOpen = false">×</button>
-        <SessionStartPanel @created="sessionStartOpen = false; originFilter = 'local'; activeTab = 'workspace'" />
+        <SessionStartPanel @created="sessionStartOpen = false; openSession($event)" />
       </div>
     </div>
 

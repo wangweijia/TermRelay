@@ -6,11 +6,6 @@ const STORE_NAME = 'relay-state';
 const SELECTED_SESSION_KEY = 'selected-session';
 const SESSION_KEY_PREFIX = 'session:';
 
-interface SelectedSessionRecord {
-  key: typeof SELECTED_SESSION_KEY;
-  sessionId: string;
-}
-
 interface SessionEventsRecord {
   key: string;
   sessionId: string;
@@ -27,20 +22,8 @@ export interface CachedSessionEvents {
   lastSeq: number;
 }
 
-export async function loadSelectedSessionCache(): Promise<CachedSessionEvents | undefined> {
+export async function loadSessionCache(sessionId: string): Promise<CachedSessionEvents | undefined> {
   const database = await openDatabase();
-  const selected = await request<SelectedSessionRecord | undefined>(
-    database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(SELECTED_SESSION_KEY),
-  );
-  if (!selected?.sessionId) return undefined;
-  return loadSessionCache(selected.sessionId, database);
-}
-
-export async function loadSessionCache(
-  sessionId: string,
-  existingDatabase?: IDBDatabase,
-): Promise<CachedSessionEvents | undefined> {
-  const database = existingDatabase ?? await openDatabase();
   const cached = await request<SessionEventsRecord | undefined>(
     database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(sessionKey(sessionId)),
   );
@@ -51,13 +34,6 @@ export async function loadSessionCache(
     events: cached.events,
     lastSeq: cached.lastSeq,
   };
-}
-
-export async function saveSelectedSession(sessionId: string): Promise<void> {
-  const database = await openDatabase();
-  const transaction = database.transaction(STORE_NAME, 'readwrite');
-  transaction.objectStore(STORE_NAME).put({ key: SELECTED_SESSION_KEY, sessionId } satisfies SelectedSessionRecord);
-  await transactionComplete(transaction);
 }
 
 export async function saveSessionCache(
@@ -84,7 +60,7 @@ export async function deleteSessionCache(sessionId: string): Promise<void> {
   const transaction = database.transaction(STORE_NAME, 'readwrite');
   const store = transaction.objectStore(STORE_NAME);
   store.delete(sessionKey(sessionId));
-  const selected = await request<SelectedSessionRecord | undefined>(store.get(SELECTED_SESSION_KEY));
+  const selected = await request<{ sessionId: string } | undefined>(store.get(SELECTED_SESSION_KEY));
   if (selected?.sessionId === sessionId) store.delete(SELECTED_SESSION_KEY);
   await transactionComplete(transaction);
 }

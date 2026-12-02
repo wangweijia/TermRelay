@@ -38,15 +38,12 @@ async function cleanup(): Promise<void> {
         skipped += 1;
         continue;
       }
-      if (await relay.deleteSession(id, purge.value, false)) deleted += 1;
+      if (await relay.deleteSession(id, purge.value)) deleted += 1;
       else failed += 1;
     }
     result.value = `已${purge.value ? '永久删除' : '软删除'} ${deleted} 个会话。`
       + (skipped ? `已跳过 ${skipped} 个状态变化或已移除的会话。` : '')
       + (failed ? `${failed} 个删除失败，可重新清理。` : '');
-    if (!relay.selectedSessionId && relay.sessions[0]) {
-      await relay.selectSession(relay.sessions[0].id);
-    }
   } finally {
     busy.value = false;
     open.value = false;
