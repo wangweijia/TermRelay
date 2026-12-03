@@ -74,14 +74,38 @@ test('Codex approvals/questions are correlated, deduplicated and auto approval f
   assert.equal(resolutions.filter(r => r.status === 'rejected').length, 1);
   assert.equal(client.sent.length, 1);
   await runtime.setAutoApprove(true);
+  const beforeAuto = events.length;
   await request('item/permissions/requestApproval', { permissions: { network: { enabled: true } } });
   assert.deepEqual(client.sent.at(-1)!.result, { permissions: { network: { enabled: true } }, scope: 'turn' });
+  assert.deepEqual(events.slice(beforeAuto).map(event => event.kind), ['approval.resolved']);
   await request('item/tool/requestUserInput', { questions: [{ id: 'q', header: '', question: '?' }], autoResolutionMs: 10000 });
   const data = events.at(-1)!.data;
   assert.equal(data.isBlocking, true); assert.ok(data.expiresAt);
   await runtime.command('tool.user-input.resolve', { requestId: data.requestId, turnId: 'turn', answers: { q: ['yes'] } }, randomUUID());
   assert.deepEqual(client.sent.at(-1)!.result, { answers: { q: { answers: ['yes'] } } });
   await assert.rejects(runtime.command('tool.user-input.resolve', { requestId: data.requestId, turnId: 'turn', answers: { q: ['yes'] } }, randomUUID()));
+});
+
+test('a failed automatic approval remains available for manual review', async () => {
+  const events: ToolEventPayload[] = [];
+  let first = true;
+  const client = new class extends MemoryClient {
+    override async respond(id: string | number, result: unknown): Promise<void> {
+      if (first) { first = false; throw new Error('test response failure'); }
+      await super.respond(id, result);
+    }
+  }();
+  const runtime = new CodexRuntime('unused', tmpdir(), event => events.push(event), () => client);
+  runtime.threadId = 'thread'; runtime.turnId = 'turn';
+  await runtime.setAutoApprove(1);
+  await runtime.receive({ id: 1, method: 'item/commandExecution/requestApproval', params: {
+    threadId: 'thread', turnId: 'turn', itemId: 'item', command: 'echo ok',
+  } });
+  assert.deepEqual(events.map(event => event.kind), ['warning', 'approval.requested']);
+  await runtime.command('tool.approval.resolve', {
+    approvalId: events[1]!.data.approvalId, turnId: 'turn', decision: 'deny',
+  }, randomUUID());
+  assert.deepEqual(client.sent[0]?.result, { decision: 'decline' });
 });
 
 test('selected approval types use only single approval and leave questions for the user', async () => {

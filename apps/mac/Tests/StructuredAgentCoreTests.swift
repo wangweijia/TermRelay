@@ -374,6 +374,44 @@ final class StructuredAgentCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testAutoApprovalPublishesOnlyRequestsThatStillNeedManualReview() async {
+        let sessionID = UUID()
+        let runtime = FakeAgentRuntime(sessionID: sessionID)
+        var announced: [String] = []
+        let session = LocalStructuredAgentSession(
+            id: sessionID, directory: URL(fileURLWithPath: "/tmp"), adapter: FixedRuntimeAdapter(runtime: runtime),
+            eventHandler: { _ in },
+            approvalHandler: {
+                if case .approvalRequested(let request) = $0.payload { announced.append(request.approvalID) }
+            }, stateHandler: { _, _ in }
+        )
+        await session.start()
+        _ = await session.startTurn("test", idempotencyKey: UUID())
+        session.setAutoApprovePolicy(AutoApprovalPolicy.command)
+        await runtime.emitTurnStarted("turn-a")
+        await runtime.emitApproval(turnID: "turn-a", approvalID: "auto")
+        for _ in 0..<50 {
+            if await runtime.approvalActionCount() > 0 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let automaticCount = await runtime.approvalActionCount()
+        XCTAssertEqual(automaticCount, 1)
+        await runtime.failNextSend()
+        await runtime.emitApproval(turnID: "turn-a", approvalID: "retry-manually")
+        await runtime.emitApproval(turnID: "turn-a", approvalID: "not-covered", kind: "fileChange")
+        for _ in 0..<50 where announced.count < 2 { try? await Task.sleep(for: .milliseconds(10)) }
+
+        XCTAssertEqual(announced, ["retry-manually", "not-covered"])
+        XCTAssertEqual(session.events.compactMap { event in
+            if case .approvalRequested(let request) = event.payload { return request.approvalID }
+            return nil
+        }, announced)
+        let result = await session.resolveApproval(approvalID: "retry-manually", turnID: "turn-a", decision: .deny)
+        XCTAssertTrue(result.succeeded)
+        await session.stop()
+    }
+
+    @MainActor
     func testTodoQueueSkipsRemovedItemsAndPausesAfterFailure() async throws {
         let id = UUID()
         let runtime = FakeAgentRuntime(sessionID: id)
@@ -474,7 +512,7 @@ final class StructuredAgentCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testAutomaticallyResolvedRequestsLeaveUnifiedInbox() async {
+    func testAutomaticallyResolvedRequestsNeverEnterUnifiedInbox() async {
         let sessionID = UUID()
         let runtime = FakeAgentRuntime(sessionID: sessionID)
         var inbox = PendingApprovalInbox()
@@ -492,7 +530,7 @@ final class StructuredAgentCoreTests: XCTestCase {
         await runtime.emitTurnStarted("turn-a")
         await runtime.emitApproval(turnID: "turn-a", approvalID: "automatic")
         try? await Task.sleep(for: .milliseconds(60))
-        XCTAssertNotNil(inbox.bySession[sessionID]?["automatic"])
+        XCTAssertNil(inbox.bySession[sessionID]?["automatic"])
         let approvalCount = await runtime.approvalActionCount()
         XCTAssertEqual(approvalCount, 1)
         await runtime.emitApprovalResolved(turnID: "turn-a", approvalID: "automatic")

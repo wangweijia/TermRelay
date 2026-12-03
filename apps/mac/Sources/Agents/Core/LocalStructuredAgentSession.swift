@@ -40,7 +40,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private var eventTask: Task<Void, Never>?
     private var timelineFlushTask: Task<Void, Never>?
     private var pendingTimelineEvents: [ToolEvent] = []
-    private var autoApprovalAttemptedIDs = Set<String>()
+    private var autoApprovalAttempts: [String: Task<Bool, Never>] = [:]
     private var observedTurnID: String?
     private var awaitingTurnOutcome = false
 
@@ -87,6 +87,9 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
             eventTask = Task { [weak self] in
                 for await event in stream {
                     guard !Task.isCancelled, let self else { return }
+                    if case .approvalRequested(let request) = event.payload,
+                       await self.handleAutomaticApproval(request) { continue }
+                    guard !Task.isCancelled else { return }
                     self.events.append(event)
                     if self.events.count > Self.eventTrimThreshold {
                         self.events.removeFirst(self.events.count - Self.maximumRetainedEvents)
@@ -100,8 +103,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
                         self.userInputSelections[requestID] = nil
                         self.userInputCustomAnswers[requestID] = nil
                     }
-                    if case .turnCompleted = event.payload { self.autoApprovalAttemptedIDs.removeAll() }
-                    self.scheduleAutoApproval(for: event)
+                    if case .turnCompleted = event.payload { self.autoApprovalAttempts.removeAll() }
                     self.enqueueTimelineEvent(event)
                     self.observeTodoTurn(event)
                 }
@@ -352,6 +354,8 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     func stop() async {
         eventTask?.cancel()
         eventTask = nil
+        for attempt in autoApprovalAttempts.values { attempt.cancel() }
+        autoApprovalAttempts.removeAll()
         timelineFlushTask?.cancel()
         timelineFlushTask = nil
         flushTimelineEvents()
@@ -435,35 +439,34 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         }
     }
 
-    private func scheduleAutoApproval(for event: ToolEvent) {
-        guard case .approvalRequested(let request) = event.payload else { return }
-        scheduleAutoApproval(request)
-    }
-
     private func schedulePendingAutoApprovals() {
         Task { [weak self] in
             guard let self, let coordinator = self.coordinator else { return }
             for request in await coordinator.outstandingApprovals() {
-                self.scheduleAutoApproval(request)
+                _ = await self.handleAutomaticApproval(request)
             }
         }
     }
 
-    private func scheduleAutoApproval(_ request: ApprovalRequest) {
-        guard AutoApprovalPolicy.allows(request, policy: autoApprovePolicy),
-              autoApprovalAttemptedIDs.insert(request.approvalID).inserted else { return }
-        Task { [weak self] in
-            guard let self else { return }
+    // Keep auto-handled requests out of both the local inbox and the replayable relay stream.
+    private func handleAutomaticApproval(_ request: ApprovalRequest) async -> Bool {
+        if let attempt = autoApprovalAttempts[request.approvalID] { return await attempt.value }
+        guard AutoApprovalPolicy.allows(request, policy: autoApprovePolicy) else { return false }
+        let attempt = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return true }
             guard AutoApprovalPolicy.allows(request, policy: self.autoApprovePolicy) else {
-                self.autoApprovalAttemptedIDs.remove(request.approvalID)
-                return
+                self.autoApprovalAttempts[request.approvalID] = nil
+                return false
             }
-            _ = await self.resolveApproval(
-                approvalID: request.approvalID,
-                turnID: request.turnID,
-                decision: .allowOnce
-            )
+            let result = await self.resolveApproval(approvalID: request.approvalID, turnID: request.turnID, decision: .allowOnce)
+            if result.succeeded { return true }
+            guard let coordinator = self.coordinator else { return true }
+            return !(await coordinator.outstandingApprovals()).contains {
+                $0.approvalID == request.approvalID && $0.turnID == request.turnID && $0.expiresAt > Date()
+            }
         }
+        autoApprovalAttempts[request.approvalID] = attempt
+        return await attempt.value
     }
 
     private func flushTimelineEvents() {

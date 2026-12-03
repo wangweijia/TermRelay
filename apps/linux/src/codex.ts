@@ -147,7 +147,14 @@ export class CodexRuntime implements AgentRuntime {
         const approval = this.approvals.get(id);
         if (!approval || approval.turnId !== payload.turnId || !approval.results.has(decision)) throw new Error('Approval expired or invalid decision');
         this.approvals.delete(id);
-        await this.client.respond(approval.rpcId, approval.results.get(decision));
+        try {
+          await this.client.respond(approval.rpcId, approval.results.get(decision));
+        } catch (error) {
+          if (this.turnId === approval.turnId && !this.completedTurns.has(approval.turnId) && !this.closing) {
+            this.approvals.set(id, approval);
+          }
+          throw error;
+        }
         this.emit('approval.resolved', { approvalId: id, turnId: approval.turnId, decision }, approval.turnId, approval.itemId, id);
         return;
       }
@@ -293,8 +300,8 @@ export class CodexRuntime implements AgentRuntime {
     const requestKind: ApprovalKind = extra && Object.keys(extra).length ? 'commandWithPermissions'
       : network && Object.keys(network).length ? 'network' : kind;
     const approvalId = randomUUID();
-    this.approvals.set(approvalId, { rpcId: id, turnId, itemId, kind: requestKind, results });
-    this.emit('approval.requested', {
+    const approval = { rpcId: id, turnId, itemId, kind: requestKind, results };
+    const data = {
       approvalId, turnId, itemId, kind: requestKind, risk: requestKind === 'command' ? 'medium' : 'high',
       title: requestKind === 'network' ? 'Approve network access'
         : requestKind === 'commandWithPermissions' ? 'Approve command with additional permissions'
@@ -302,8 +309,15 @@ export class CodexRuntime implements AgentRuntime {
       detail: requestKind === 'network' ? [network?.protocol, network?.host, params.reason].filter(value => typeof value === 'string').join(' ')
         : text(params.command ?? params.reason ?? '', 65536, 0),
       availableDecisions: [...results.keys()], expiresAt: '9999-12-31T23:59:59.000Z',
-    }, turnId, itemId, approvalId);
-    await this.approvePending();
+    };
+    this.approvals.set(approvalId, approval);
+    try {
+      if (await this.tryAutoApprove(approvalId, approval)) return;
+    } catch (error) {
+      if (!this.approvals.has(approvalId)) throw error;
+      this.emit('warning', { code: 'auto_approval_failed', message: 'Automatic approval failed; manual approval is required' }, turnId);
+    }
+    if (this.approvals.has(approvalId)) this.emit('approval.requested', data, turnId, itemId, approvalId);
   }
   async setAutoApprove(policy: boolean | number): Promise<void> {
     this.autoApprovePolicy = typeof policy === 'boolean' ? (policy ? 8 : 0) : policy;
@@ -311,11 +325,15 @@ export class CodexRuntime implements AgentRuntime {
   }
   private async approvePending(): Promise<void> {
     for (const [id, pending] of [...this.approvals]) {
-      const required = approvalPolicyBits[pending.kind];
-      const matches = this.autoApprovePolicy === 8 || (this.autoApprovePolicy & required) === required;
-      if (!matches || !this.approvals.has(id) || !pending.results.has('allowOnce')) continue;
-      await this.command('tool.approval.resolve', { approvalId: id, turnId: pending.turnId, decision: 'allowOnce' }, randomUUID());
+      await this.tryAutoApprove(id, pending);
     }
+  }
+  private async tryAutoApprove(id: string, pending: Approval): Promise<boolean> {
+    const required = approvalPolicyBits[pending.kind];
+    const matches = this.autoApprovePolicy === 8 || (this.autoApprovePolicy & required) === required;
+    if (!matches || !this.approvals.has(id) || !pending.results.has('allowOnce')) return false;
+    await this.command('tool.approval.resolve', { approvalId: id, turnId: pending.turnId, decision: 'allowOnce' }, randomUUID());
+    return true;
   }
   close(): Promise<void> {
     if (!this.closing) {
