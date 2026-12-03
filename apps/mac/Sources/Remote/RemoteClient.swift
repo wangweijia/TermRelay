@@ -36,6 +36,7 @@ actor RemoteClient {
     private var heartbeatIntervalMs = 15_000
     private var activeSessionCount = 0
     private var generation = 0
+    private var publishedGitWorkspaces: [String: URL] = [:]
     private var completedCommands: [UUID] = []
     private var announcedSessions = Set<UUID>()
     private var endedSessions = Set<UUID>()
@@ -316,10 +317,20 @@ actor RemoteClient {
         )
     }
 
-    func publishWorkspaceGit(id: String, directory: URL, access: WorkspaceGitAccess) async {
-        await send(type: "workspace.git.access", payload: RelayWorkspaceGitAccess(
-            workspaceId: id, displayName: String(directory.lastPathComponent.prefix(128)), access: access
-        ))
+    func publishGitWorkspaces(_ workspaces: [String: URL]) async {
+        guard registered, let connection = socket else { return }
+        let removed = publishedGitWorkspaces.filter { workspaces[$0.key] == nil }
+        let opened = workspaces.filter { publishedGitWorkspaces[$0.key] != $0.value }
+        for (changes, availability) in [(removed, RelayWorkspaceGitAccess.Availability.off), (opened, .write)] {
+            for (id, directory) in changes {
+                guard socket === connection, registered else { return }
+                let sent = await send(type: "workspace.git.access", payload: RelayWorkspaceGitAccess(
+                    workspaceId: id, displayName: String(directory.lastPathComponent.prefix(128)), access: availability
+                ))
+                guard sent, socket === connection else { return }
+                publishedGitWorkspaces[id] = workspaces[id]
+            }
+        }
     }
 
     func publishSession(
@@ -491,6 +502,7 @@ actor RemoteClient {
         }
         if envelope.type == "device.registered" {
             registered = true
+            publishedGitWorkspaces.removeAll()
             sessionsFinalizingSync.removeAll()
             if let interval = envelope.payload.object?["heartbeatIntervalMs"]?.integer {
                 heartbeatIntervalMs = max(1_000, interval)

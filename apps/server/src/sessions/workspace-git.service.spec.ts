@@ -76,3 +76,19 @@ test('matches responses to the original connection and workspace without a sessi
   service.disconnect(client);
   await assert.rejects(pending, { status: 503 });
 });
+
+test('a Mac can publish an open project for Git sync and remove it when closed', async () => {
+  const { service, client, sent, publish } = setup();
+  const push = { action: 'push', target: { branch: 'refs/heads/main', remote: 'origin', ref: 'refs/heads/main' } };
+  publish('write');
+  const result = service.run('mac', 'project', push);
+  assert.equal(sent[0]?.payload.action, 'push');
+  assert.equal(service.accept(client, envelope('workspace.git.result', {
+    requestId: sent[0]!.payload.requestId, workspaceId: 'project', outcome: 'ok',
+  })), true);
+  assert.equal((await result).outcome, 'ok');
+
+  publish('off');
+  assert.deepEqual(service.list(), []);
+  await assert.rejects(service.run('mac', 'project', push), { status: 403 });
+});

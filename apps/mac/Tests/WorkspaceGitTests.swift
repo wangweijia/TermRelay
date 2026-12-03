@@ -4,6 +4,18 @@ import XCTest
 
 @MainActor
 final class WorkspaceGitTests: XCTestCase {
+    func testDiscoversSingleWorktreeForOpenRootAndSubdirectory() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("project", isDirectory: true)
+        let child = root.appendingPathComponent("child", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        try git(["init", "-b", "main"], in: root)
+
+        let projects = await WorkspaceGit.openRepositoryRoots(for: [directory, root, child])
+        XCTAssertEqual(projects, [root.resolvingSymlinksInPath(): [root, child]])
+    }
+
     func testStatusAndLiteralPerFileDiffsRespectWorkspaceRoot() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

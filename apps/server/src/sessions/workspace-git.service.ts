@@ -70,7 +70,9 @@ export class WorkspaceGitService implements OnModuleDestroy {
     if (!client) throw new ServiceUnavailableException('Mac is offline');
     const access = this.access.get(client)?.get(workspaceId)?.access;
     const writes = action === 'pull' || action === 'push';
-    if (!access || (writes && access !== 'write')) throw new ForbiddenException('Git access is not allowed on this Mac');
+    if (!access) throw new ForbiddenException('Git project is not open on this Mac');
+    // Older Mac clients can still advertise read-only projects.
+    if (writes && access === 'read') throw new ForbiddenException('This Mac client only supports viewing this Git project');
     if (this.pending.size >= 32) throw new ServiceUnavailableException('Too many Git requests');
 
     const result = await new Promise<WorkspaceGitResultPayload>((resolve, reject) => {
@@ -92,8 +94,8 @@ export class WorkspaceGitService implements OnModuleDestroy {
     });
     switch (result.outcome) {
       case 'ok': return { outcome: 'ok', snapshot: result.snapshot, diff: result.diff };
-      case 'forbidden': throw new ForbiddenException('Git access is not allowed on this Mac');
-      case 'not_repository': throw new NotFoundException('The authorized directory must be a Git worktree root');
+      case 'forbidden': throw new ForbiddenException('The requested Git project or path is unavailable on this Mac');
+      case 'not_repository': throw new NotFoundException('Git worktree root is no longer available on this Mac');
       case 'busy': throw new ConflictException('Another Git operation is running in this repository');
       case 'target_changed': throw new ConflictException('Branch or upstream changed; refresh before retrying');
       case 'too_large': throw new BadRequestException('Git output exceeds the display limit');
@@ -111,7 +113,7 @@ export class WorkspaceGitService implements OnModuleDestroy {
       || request.workspaceId !== result.workspaceId
       || !this.registry.isRegisteredClient(client, envelope.deviceId)) return false;
     if ((request.action === 'status' || request.action === 'diff') && !this.access.get(client)?.has(request.workspaceId)) {
-      this.fail(result.requestId, new ForbiddenException('Git access is not allowed on this Mac'));
+      this.fail(result.requestId, new ForbiddenException('Git project is no longer open on this Mac'));
       return true;
     }
     if (result.outcome === 'ok' && (

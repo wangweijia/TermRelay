@@ -80,40 +80,8 @@ struct AppSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("Web Git 授权") {
-                Text("选择 Git 仓库根目录。不开放时只有本机可用；授权查看后，Web 能读取文件名和源码差异。仅为可信仓库开启 Pull / Push。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(appModel.remoteGitDirectories, id: \.path) { directory in
-                    Picker(selection: Binding(
-                        get: { appModel.gitAccess(for: directory) },
-                        set: { appModel.setGitAccess($0, for: directory) }
-                    )) {
-                        ForEach(WorkspaceGitAccess.allCases, id: \.self) { access in
-                            Text(access.title).tag(access)
-                        }
-                    } label: {
-                        Text(directory.path).lineLimit(1).truncationMode(.middle).help(directory.path)
-                    }
-                }
-                Button("添加 Git 目录…") { chooseGitDirectory() }
-            }
         }
         .formStyle(.grouped)
-    }
-
-    private func chooseGitDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.directoryURL = appModel.workingDirectory
-        panel.prompt = "允许查看"
-        if panel.runModal() == .OK, let url = panel.url {
-            let directory = url.standardizedFileURL.resolvingSymlinksInPath()
-            if appModel.gitAccess(for: directory) == .off {
-                appModel.setGitAccess(.read, for: directory)
-            }
-        }
     }
 
     private var aiSettings: some View {

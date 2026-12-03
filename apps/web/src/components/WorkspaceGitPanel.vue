@@ -139,7 +139,7 @@ onMounted(() => {
       <button type="button" :disabled="busy" @click="refresh">刷新</button>
       <small v-if="busy" role="status">正在 Mac 上运行…</small>
     </div>
-    <p v-if="!busy && !error && !workspaces.length">没有在线的已授权 Git 项目。请在 Mac 的「设置 → 工作区」授权 Git 仓库根目录。</p>
+    <p v-if="!busy && !error && !workspaces.length">暂无在线的 Git 项目。请在 Mac 上选择项目目录或打开项目会话，再刷新列表。</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="snapshot">

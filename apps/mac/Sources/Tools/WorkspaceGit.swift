@@ -1,18 +1,6 @@
 import Darwin
 import Foundation
 
-enum WorkspaceGitAccess: String, Codable, CaseIterable, Sendable {
-    case off, read, write
-
-    var title: String {
-        switch self {
-        case .off: "不开放"
-        case .read: "仅查看"
-        case .write: "查看及 Pull / Push"
-        }
-    }
-}
-
 struct WorkspaceGitTarget: Codable, Equatable, Sendable {
     let branch: String
     let remote: String
@@ -87,8 +75,8 @@ enum WorkspaceGitError: String, Error, LocalizedError, Codable, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .forbidden: "此目录未授权该 Git 操作。"
-        case .notRepository: "未找到 Git 仓库；远程授权目录必须是仓库根目录。"
+        case .forbidden: "该 Git 操作不适用于当前项目或路径。"
+        case .notRepository: "未找到 Git 仓库，或仓库根目录已变化。"
         case .busy: "仓库正在执行 Git 操作，请稍后刷新。"
         case .targetChanged: "分支或上游已变化，请刷新后重试。"
         case .tooLarge: "Git 输出超出显示限制，请在终端查看。"
@@ -102,6 +90,18 @@ actor WorkspaceGit {
     private var activeRoots: Set<String> = []
     private var jobs: [UUID: @Sendable () async -> Void] = [:]
     private var stopping = false
+
+    static func openRepositoryRoots(for directories: Set<URL>) async -> [URL: Set<URL>] {
+        await Task.detached(priority: .utility) {
+            var roots: [URL: Set<URL>] = [:]
+            for directory in directories {
+                if let root = try? repositoryRoot(directory, requireRoot: false) {
+                    roots[root, default: []].insert(directory)
+                }
+            }
+            return roots
+        }.value
+    }
 
     func run(_ action: WorkspaceGitAction, in directory: URL, requireRoot: Bool = false) async throws -> WorkspaceGitOutput {
         guard !stopping else { throw WorkspaceGitError.failed }

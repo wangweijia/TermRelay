@@ -129,9 +129,13 @@ struct IncomingRelayPacket: Decodable, Sendable {
 }
 
 struct RelayWorkspaceGitAccess: Encodable {
+    enum Availability: String, Encodable {
+        case off, write
+    }
+
     let workspaceId: String
     let displayName: String
-    let access: WorkspaceGitAccess
+    let access: Availability
 }
 
 struct RelayWorkspaceGitResult: Encodable {
