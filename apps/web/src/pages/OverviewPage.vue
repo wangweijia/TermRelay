@@ -19,7 +19,9 @@ const sidebarTab = ref<SidebarTab>('approvals');
 const agentView = ref<InstanceType<typeof StructuredAgentView> | null>(null);
 const sessionStatuses = {
   starting: '启动中',
-  running: '运行中',
+  busy: '任务运行中',
+  idle: '空闲',
+  terminal: '终端在线',
   stopping: '停止中',
   finished: '已结束',
   failed: '运行失败',
@@ -34,8 +36,14 @@ const sessionRows = computed(() => listedSessions.value.map(session => ({
   session,
   name: relay.sessionDisplayName(session),
   deviceName: deviceNames.value.get(session.deviceId) || '未知设备',
-  status: relay.sessionDisplayStatus(session),
+  status: sessionRowStatus(session),
 })));
+function sessionRowStatus(session: SessionRecord): keyof typeof sessionStatuses {
+  const status = relay.sessionDisplayStatus(session);
+  if (status !== 'running') return status;
+  if (session.runtimeMode === 'pty') return 'terminal';
+  return session.turnActive ? 'busy' : 'idle';
+}
 const todoSession = computed(() => {
   const session = relay.selectedSession;
   return session?.runtimeMode === 'acp' && session.origin !== 'external' ? session : undefined;
@@ -172,7 +180,9 @@ onBeforeUnmount(() => {
                 <strong :title="name">{{ name }}</strong>
                 <span class="session-status" :data-status="status">
                   <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path v-if="status === 'running'" d="m6 4 6 4-6 4z" fill="currentColor" />
+                    <path v-if="status === 'busy'" d="m6 4 6 4-6 4z" fill="currentColor" />
+                    <circle v-else-if="status === 'idle'" cx="8" cy="8" r="4" />
+                    <path v-else-if="status === 'terminal'" d="m4 5 3 3-3 3m5 0h3" />
                     <path v-else-if="status === 'starting' || status === 'stopping'" d="M8 3v5l3 2" />
                     <path v-else-if="status === 'finished'" d="m4 8 3 3 5-6" />
                     <path v-else-if="status === 'failed'" d="m5 5 6 6m0-6-6 6" />

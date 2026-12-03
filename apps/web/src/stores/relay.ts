@@ -143,7 +143,7 @@ export const useRelayStore = defineStore('relay', {
         ]);
         const previousSessions = this.sessions;
         const previousByID = new Map(previousSessions.map(session => [session.id, session]));
-        this.sessions = incoming.map(session => latestSessionTodo(session, previousByID.get(session.id)));
+        this.sessions = incoming.map(session => mergeSessionSnapshot(session, previousByID.get(session.id)));
         this.devices = devices;
         this.pendingApprovals = visiblePendingApprovals(approvals, this.sessions);
         const stillPending = new Set(this.pendingApprovals.map((item) => item.approvalId));
@@ -733,7 +733,7 @@ export const useRelayStore = defineStore('relay', {
       const index = this.sessions.findIndex((item) => item.id === session.id);
       if (index === -1) this.sessions.unshift(session);
       else {
-        this.sessions[index] = latestSessionTodo(session, this.sessions[index]);
+        this.sessions[index] = mergeSessionSnapshot(session, this.sessions[index]);
       }
       if (session.autoApproveEnabled || session.origin === 'external') {
         this.pendingApprovals = this.pendingApprovals.filter((item) => item.sessionId !== session.id);
@@ -866,9 +866,17 @@ function encodeBase64(data: Uint8Array): string {
   return window.btoa(binary);
 }
 
-function latestSessionTodo(incoming: SessionRecord, existing?: SessionRecord): SessionRecord {
-  const todo = existing?.todo;
-  return todo && (!incoming.todo || todo.revision > incoming.todo.revision) ? { ...incoming, todo } : incoming;
+function mergeSessionSnapshot(incoming: SessionRecord, existing?: SessionRecord): SessionRecord {
+  if (!existing) return incoming;
+  const { todo } = existing;
+  return {
+    ...incoming,
+    stateVersion: Math.max(incoming.stateVersion, existing.stateVersion),
+    turnActive: incoming.stateVersion >= existing.stateVersion
+      ? incoming.turnActive ?? existing.turnActive
+      : existing.turnActive,
+    todo: todo && (!incoming.todo || todo.revision > incoming.todo.revision) ? todo : incoming.todo,
+  };
 }
 
 function shortId(value: string): string {

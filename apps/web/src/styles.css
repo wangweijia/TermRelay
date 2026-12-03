@@ -160,6 +160,7 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 
 .session-item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   min-width: 0;
   gap: 6px;
@@ -178,9 +179,10 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 .session-title, .session-device { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .session-title { justify-content: space-between; color: #e8eef4; }
 .session-title strong, .session-device span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-title strong { flex: 1 1 auto; max-width: 100%; }
 .session-device { color: #a6b3bf; font-size: 11px; }
 .session-status { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 2px; color: #a6b3bf; font-size: 10px; white-space: nowrap; }
-.session-status[data-status="running"] { color: #72e0a5; }
+.session-status[data-status="busy"] { color: #72e0a5; }
 .session-status[data-status="starting"], .session-status[data-status="stopping"] { color: #e8af70; }
 .session-status[data-status="failed"] { color: #ff9a9f; }
 .session-status svg, .session-device svg { flex: 0 0 14px; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }

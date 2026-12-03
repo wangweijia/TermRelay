@@ -325,6 +325,7 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
       event: cloneEvent(result.event),
     };
     for (const listener of this.listeners) listener(notification);
+    if (result.session) this.publishState(result.session);
   }
 
   private publishState(session: SessionRecord): void {

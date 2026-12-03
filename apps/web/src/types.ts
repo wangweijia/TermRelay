@@ -9,6 +9,7 @@ export interface SessionRecord {
   runtimeMode: 'pty' | 'acp';
   status: 'starting' | 'running' | 'stopping' | 'finished' | 'failed';
   stateVersion: number;
+  turnActive?: boolean;
   autoApproveEnabled: boolean;
   autoApprovePolicy?: number;
   todo?: SessionTodoPayload;

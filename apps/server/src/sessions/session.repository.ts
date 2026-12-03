@@ -21,6 +21,7 @@ export interface SessionRecord {
   runtimeMode: SessionEntity['runtimeMode'];
   status: SessionStatus;
   stateVersion: number;
+  turnActive?: boolean;
   autoApproveEnabled: boolean;
   autoApprovePolicy?: number;
   todo?: SessionTodoPayload;
@@ -52,7 +53,7 @@ export interface PendingApprovalRecord {
 }
 
 export type SessionWriteResult =
-  | { status: 'accepted'; event: SessionEventRecord }
+  | { status: 'accepted'; event: SessionEventRecord; session?: SessionRecord }
   | { status: 'duplicate' }
   | { status: 'conflict'; detail: string; expectedSeq?: number }
   | { status: 'unknown_session' };
@@ -219,20 +220,22 @@ export class SessionRepository {
         expiresAt: new Date(Date.now() + (session.origin === 'external' ? 86400000 : type === 'tool.event'
           ? this.acpEventTtlMs : this.terminalEventTtlMs)),
       });
-      if (type === 'tool.event') {
-        await persistApprovalProjection(manager, sessionId, payload as ToolEventPayload);
-      }
+      const kind = type === 'tool.event' ? (payload as ToolEventPayload).kind : undefined;
+      if (type === 'tool.event') await persistApprovalProjection(manager, sessionId, payload as ToolEventPayload);
       await sessions.update(
         { id: sessionId },
         {
           stateVersion: String(seq),
-          ...(type === 'tool.event' && (payload as ToolEventPayload).kind === 'user.message'
-            ? { hasUserMessage: true }
-            : {}),
+          ...(kind === 'user.message' ? { hasUserMessage: true } : {}),
         },
       );
+      const turnActive = kind === 'turn.started' ? true
+        : kind === 'turn.completed' || kind === 'error' ? false : undefined;
       return {
         status: 'accepted',
+        ...(turnActive === undefined ? {} : {
+          session: { ...toSessionRecord(session), stateVersion: seq, updatedAt: createdAt.toISOString(), turnActive },
+        }),
         event: {
           seq,
           type,
@@ -245,11 +248,25 @@ export class SessionRepository {
 
   async list(): Promise<SessionRecord[]> {
     if (!this.dataSource) return [];
-    const sessions = await this.repository.find({
-      where: { deletedAt: IsNull() },
-      order: { updatedAt: 'DESC' },
-    });
-    return sessions.map(toSessionRecord);
+    const kind = "JSON_UNQUOTE(JSON_EXTRACT(event.payload, '$.kind'))";
+    const { entities, raw } = await this.repository.createQueryBuilder('session')
+      .addSelect(subquery => subquery
+        .select(kind)
+        .from(SessionEventEntity, 'event')
+        .where('event.sessionId = session.id')
+        .andWhere("session.runtimeMode = 'acp' AND session.status = 'running'")
+        .andWhere("event.type = 'tool.event'")
+        .andWhere(`${kind} IN ('turn.started', 'turn.completed', 'error')`)
+        .orderBy('event.seq', 'DESC')
+        .limit(1), 'latest_turn_event')
+      .where('session.deletedAt IS NULL')
+      .orderBy('session.updatedAt', 'DESC')
+      .getRawAndEntities<{ session_id: string; latest_turn_event: string | null }>();
+    const latestTurnEvents = new Map(raw.map(row => [row.session_id, row.latest_turn_event]));
+    return entities.map(session => ({
+      ...toSessionRecord(session),
+      ...(session.runtimeMode === 'acp' ? { turnActive: latestTurnEvents.get(session.id) === 'turn.started' } : {}),
+    }));
   }
 
   async listCopilotHistoryForDevice(
