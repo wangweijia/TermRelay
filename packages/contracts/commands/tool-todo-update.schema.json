@@ -20,12 +20,6 @@
         "id": { "type": "string", "format": "uuid" }
       },
       "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "required": ["action"],
-      "properties": { "action": { "const": "resume" } },
-      "additionalProperties": false
     }
   ]
 }

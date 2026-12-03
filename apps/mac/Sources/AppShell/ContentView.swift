@@ -496,7 +496,7 @@ private struct StructuredAgentSessionView: View {
                     }
                 }
                 if let error = session.attachmentError { Text(error).font(.caption).foregroundStyle(.red) }
-                if !session.todo.pending.isEmpty || session.todo.running != nil || session.todo.pauseReason != nil {
+                if !session.todo.pending.isEmpty || session.todo.running != nil {
                     todoList
                 }
                 HStack {
@@ -580,22 +580,14 @@ private struct StructuredAgentSessionView: View {
     }
 
     private var queueOccupied: Bool {
-        session.state != .ready || session.todo.running != nil || !session.todo.pending.isEmpty || session.todo.pauseReason != nil
+        session.state != .ready || session.todo.running != nil || !session.todo.pending.isEmpty
     }
 
     private var todoList: some View {
         let showCurrentTurn = [.running, .awaitingApproval, .awaitingUserInput].contains(session.state)
         let rowCount = session.todo.pending.count + (session.todo.running != nil || showCurrentTurn ? 1 : 0)
         return VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("待办 \(session.todo.pending.count)").font(.headline)
-                Spacer()
-                if let reason = session.todo.pauseReason {
-                    Text(reason.label).foregroundStyle(.secondary)
-                    Button(session.todo.pending.isEmpty ? "清除暂停" : "继续执行待办") { applyTodoUpdate(.resume) }
-                        .disabled(session.state != .ready)
-                }
-            }
+            Text("待办 \(session.todo.pending.count)").font(.headline)
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
                     if let running = session.todo.running {

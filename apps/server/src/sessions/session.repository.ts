@@ -330,7 +330,7 @@ export class SessionRepository {
   async updateTodo(deviceId: string, id: string, todo: SessionTodoPayload): Promise<SessionRecord | undefined> {
     if (!this.dataSource) return undefined;
     const result = await this.repository.createQueryBuilder().update()
-      .set({ todo })
+      .set({ todo: projectSessionTodo(todo) })
       .where('id = :id AND device_id = :deviceId AND deleted_at IS NULL', { id, deviceId })
       .andWhere("runtime_mode = 'acp' AND origin = 'local' AND status IN ('starting', 'running')")
       .andWhere("(todo IS NULL OR CAST(JSON_UNQUOTE(JSON_EXTRACT(todo, '$.revision')) AS UNSIGNED) < :revision)", { revision: todo.revision })
@@ -588,6 +588,10 @@ function sameEvent(
   return event.type === type && canonicalJson(event.payload) === canonicalJson(payload);
 }
 
+function projectSessionTodo({ revision, pending, running }: SessionTodoPayload): SessionTodoPayload {
+  return { revision, pending, ...(running === undefined ? {} : { running }) };
+}
+
 function toSessionRecord(session: SessionEntity): SessionRecord {
   return {
     id: session.id,
@@ -600,7 +604,7 @@ function toSessionRecord(session: SessionEntity): SessionRecord {
     stateVersion: Number(session.stateVersion),
     autoApproveEnabled: session.autoApprovePolicy == null && session.autoApproveEnabled,
     ...(session.autoApprovePolicy == null ? {} : { autoApprovePolicy: session.autoApprovePolicy }),
-    ...(session.todo == null ? {} : { todo: session.todo }),
+    ...(session.todo == null ? {} : { todo: projectSessionTodo(session.todo) }),
     origin: session.origin ?? 'local',
     projectId: session.projectId ?? null,
     aiResourceId: session.aiResourceId ?? null,

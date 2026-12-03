@@ -94,14 +94,12 @@ export interface WorkspaceGitResultPayload {
 
 export type ToolTodoUpdatePayload =
   | { action: 'add'; text: string }
-  | { action: 'remove'; id: string }
-  | { action: 'resume' };
+  | { action: 'remove'; id: string };
 export interface SessionTodoItem { id: string; text: string; }
 export interface SessionTodoPayload {
   revision: number;
   pending: SessionTodoItem[];
   running?: SessionTodoItem;
-  pauseReason?: 'failed' | 'interrupted' | 'unknown';
 }
 
 export interface ControllerConversationPayload { op: "sync" | "ready" | "history" | "requests" | "event" | "command" | "status" | "close"; sessionId: string; syncId?: string; beforeSeq?: number; seq?: number; offset?: number; commandId?: string; type?: string; data?: Record<string, unknown>; reviewToken?: string; }

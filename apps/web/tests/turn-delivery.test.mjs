@@ -88,6 +88,22 @@ function composer(relay) {
   return { app, state: app._instance.subTree.component.setupState, props };
 }
 
+test('an obsolete pause snapshot does not occupy an idle composer', async () => {
+  const { relay, sent } = store();
+  const todo = { revision: 1, pending: [], pauseReason: 'interrupted' };
+  relay.sessions[0].todo = todo;
+  const { app, state, props } = composer(relay);
+  try {
+    props.todo = todo;
+    await nextTick();
+    assert.equal(state.queueOccupied, false);
+    state.prompt = 'Start a new task';
+    state.submitTurn();
+    assert.equal(sent[0].type, 'tool.todo.update');
+    assert.deepEqual(sent[0].payload, { action: 'add', text: 'Start a new task' });
+  } finally { app.unmount(); }
+});
+
 test('composer clears the original text and attachments only after explicit confirmation', async () => {
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ supported: true }) });
   const { relay } = store();

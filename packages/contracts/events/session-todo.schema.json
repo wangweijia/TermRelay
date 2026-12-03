@@ -12,7 +12,11 @@
       "items": { "$ref": "#/$defs/item" }
     },
     "running": { "$ref": "#/$defs/item" },
-    "pauseReason": { "enum": ["failed", "interrupted", "unknown"] }
+    "pauseReason": {
+      "description": "Accepted from older devices during upgrades. Ignored by the server.",
+      "deprecated": true,
+      "enum": ["failed", "interrupted", "unknown"]
+    }
   },
   "additionalProperties": false,
   "$defs": {

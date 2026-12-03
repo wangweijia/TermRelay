@@ -145,7 +145,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
 
     var canStartDirectTurn: Bool {
         state == .ready && !awaitingTurnOutcome && !preparingAttachments && !configurationUpdating
-            && todo.pending.isEmpty && todo.running == nil && todo.pauseReason == nil
+            && todo.pending.isEmpty && todo.running == nil
     }
 
     func startTurn(_ text: String, attachmentIDs: [String] = [], idempotencyKey: UUID, images: [AgentImage] = []) async -> RemoteCommandResult {
@@ -167,9 +167,6 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
             let result = await send(.startTurn(TurnInput(text: text, images: images, attachments: attachments), idempotencyKey: idempotencyKey))
             if !result.succeeded, !isExternal, observedTurnID == nil {
                 awaitingTurnOutcome = false
-                if !todo.pending.isEmpty && todo.running == nil {
-                    updateTodoState { $0.pauseReason = .unknown }
-                }
             }
             attachmentError = result.message
             do { try await AttachmentStore.shared.release(sessionID: id, attachments: attachments, used: result.succeeded) }
@@ -200,11 +197,6 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
                 return .rejected("todo_missing", "任务已开始或已移除。")
             }
             updateTodoState { $0.pending.removeAll { $0.id == itemID } }
-        case .resume:
-            guard state == .ready, !awaitingTurnOutcome, todo.pauseReason != nil else {
-                return .rejected("todo_not_ready", "请等当前轮次结束后继续。")
-            }
-            updateTodoState { $0.pauseReason = nil }
         }
         dispatchTodoIfReady()
         return .completed
@@ -213,9 +205,6 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private func updateTodoState(_ update: (inout SessionTodo) -> Void) {
         var snapshot = todo
         update(&snapshot)
-        if snapshot.pending.isEmpty {
-            snapshot.pauseReason = nil
-        }
         snapshot.revision += 1
         todo = snapshot
         todoHandler(id, snapshot)
@@ -226,27 +215,23 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         case .turnStarted(let turnID):
             observedTurnID = turnID
             awaitingTurnOutcome = true
-        case .turnCompleted(let turnID, let status) where turnID == observedTurnID:
-            observedTurnID = nil
-            awaitingTurnOutcome = false
-            if todo.running != nil || (!todo.pending.isEmpty && status != .completed) {
-                updateTodoState {
-                    $0.running = nil
-                    if status != .completed { $0.pauseReason = status == .interrupted ? .interrupted : .failed }
-                }
-            }
-        case .failed where todo.running != nil || !todo.pending.isEmpty:
-            updateTodoState {
-                $0.running = nil
-                $0.pauseReason = .unknown
-            }
+        case .turnCompleted(let turnID, _) where awaitingTurnOutcome && (observedTurnID == nil || observedTurnID == turnID):
+            finishTodoTurn()
+        case .failed:
+            finishTodoTurn()
         default: break
         }
     }
 
+    private func finishTodoTurn() {
+        observedTurnID = nil
+        awaitingTurnOutcome = false
+        if todo.running != nil { updateTodoState { $0.running = nil } }
+    }
+
     private func dispatchTodoIfReady() {
         guard state == .ready, !awaitingTurnOutcome, !preparingAttachments, !configurationUpdating,
-              todo.running == nil, todo.pauseReason == nil, let next = todo.pending.first else { return }
+              todo.running == nil, let next = todo.pending.first else { return }
         updateTodoState {
             $0.pending.removeFirst()
             $0.running = next
@@ -255,10 +240,8 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
             guard let self, self.todo.running?.id == next.id else { return }
             let result = await self.startTurn(next.text, idempotencyKey: next.id)
             if !result.succeeded, self.todo.running?.id == next.id, self.observedTurnID == nil {
-                self.updateTodoState {
-                    $0.running = nil
-                    $0.pauseReason = result.errorCode == "agent_action_failed" ? .unknown : .failed
-                }
+                self.finishTodoTurn()
+                self.dispatchTodoIfReady()
             }
         }
     }

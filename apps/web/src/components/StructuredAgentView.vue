@@ -377,7 +377,7 @@ function itemLabel(kind: string): string {
 }
 function decisionLabel(value: Decision): string { return ({ allowOnce: '允许一次', allowSession: '本会话允许', allowPolicy: '允许并应用规则', deny: '拒绝', cancel: '取消' })[value]; }
 const queueOccupied = computed(() => turnActive.value || !!(
-  props.todo?.running || props.todo?.pending.length || props.todo?.pauseReason));
+  props.todo?.running || props.todo?.pending.length));
 const canSubmit = computed(() => props.interactive && !sending.value && !uploading.value
   && (!queueOccupied.value || (!!props.todo && !draftAttachments.value.length))
   && draftAttachments.value.every(item => item.state === 'ready')
@@ -495,17 +495,21 @@ function dismissApprovalOnOutsideClick(event: MouseEvent): void {
   if (details?.open && !event.composedPath().includes(details)) details.open = false;
 }
 function syncApprovalDismissal(): void {
-  if (approvalSettings.value?.open && approvalSettings.value.isConnected) {
-    document.addEventListener('click', dismissApprovalOnOutsideClick, true);
+  const details = approvalSettings.value;
+  if (details?.open && details.isConnected) {
+    details.ownerDocument.addEventListener('click', dismissApprovalOnOutsideClick, true);
   } else {
-    document.removeEventListener('click', dismissApprovalOnOutsideClick, true);
+    removeApprovalDismissal();
   }
+}
+function removeApprovalDismissal(): void {
+  approvalSettings.value?.ownerDocument.removeEventListener('click', dismissApprovalOnOutsideClick, true);
 }
 onDeactivated(() => {
   if (approvalSettings.value) approvalSettings.value.open = false;
-  document.removeEventListener('click', dismissApprovalOnOutsideClick, true);
+  removeApprovalDismissal();
 });
-onBeforeUnmount(() => document.removeEventListener('click', dismissApprovalOnOutsideClick, true));
+onBeforeUnmount(removeApprovalDismissal);
 
 function closeApprovalSettings(event: KeyboardEvent): void {
   const details = event.currentTarget as HTMLDetailsElement;
@@ -640,7 +644,7 @@ function submitAnswers(item: TimelineItem): void {
         </div>
       </div>
       <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
-      <SessionTodo v-if="!todoInSidebar && todo && (todo.running || todo.pending.length || todo.pauseReason)"
+      <SessionTodo v-if="!todoInSidebar && todo && (todo.running || todo.pending.length)"
         class="inline-todo" :todo="todo" :interactive="interactive" :turn-active="turnActive"
         @update-todo="emit('updateTodo', $event)" />
       <div v-if="attachmentsSupported" class="attachment-picker">

@@ -42,7 +42,7 @@ const todoSession = computed(() => {
 });
 const activeTodo = computed(() => {
   const todo = todoSession.value?.todo;
-  return todo && (todo.running || todo.pending.length || todo.pauseReason) ? todo : undefined;
+  return todo && (todo.running || todo.pending.length) ? todo : undefined;
 });
 const toastMessage = ref<string>();
 const sessionPendingDelete = ref<SessionRecord>();

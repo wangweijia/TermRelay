@@ -782,8 +782,6 @@ actor RemoteClient {
             case "remove":
                 guard let itemID = payload["id"]?.string.flatMap(UUID.init(uuidString:)) else { return nil }
                 update = .remove(itemID)
-            case "resume":
-                update = .resume
             default: return nil
             }
             return .updateTodo(commandId: commandId, sessionId: sessionId, update: update)
