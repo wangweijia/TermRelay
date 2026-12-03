@@ -7,6 +7,7 @@ import { isAgentMarkdown, localPreviewPath, renderAgentMarkdown } from '../agent
 import { approvalPresentation } from '../approval-presentation';
 import FilePreview from './FilePreview.vue';
 import ChatAttachmentCard from './ChatAttachmentCard.vue';
+import SessionTodo from './SessionTodo.vue';
 import { attachmentAccept, attachmentMetadata, transferAttachment, uploadAttachment } from '../attachments';
 import type { AttachmentMetadata, SessionTodoPayload, ToolTodoUpdatePayload } from '@termrelay/contracts';
 
@@ -42,6 +43,7 @@ const props = withDefaults(defineProps<{
   autoApprovePolicy?: number;
   autoApproveUpdating?: boolean;
   todo?: SessionTodoPayload;
+  todoInSidebar?: boolean;
 }>(), {
   turnReceipts: () => [],
   shortcutEnabled: true,
@@ -177,6 +179,7 @@ const customAnswers = reactive<Record<string, string>>({});
 const timeline = shallowRef<TimelineItem[]>([]);
 const timelineById = new Map<string, TimelineItem>();
 const turnActive = ref(false);
+defineExpose({ turnActive });
 const awaitingHuman = ref(false);
 const turnCompleted = ref(false);
 const turnCompletedWithAnswer = ref(false);
@@ -379,7 +382,6 @@ const canSubmit = computed(() => props.interactive && !sending.value && !uploadi
   && (!queueOccupied.value || (!!props.todo && !draftAttachments.value.length))
   && draftAttachments.value.every(item => item.state === 'ready')
   && (!!prompt.value.trim() || !!draftAttachments.value.length));
-const todoPauseLabel = { failed: '上一轮执行失败', interrupted: '上一轮已中断', unknown: '上一轮结果待核实' };
 function submitTurn(): void {
   if (!canSubmit.value) return;
   const value = prompt.value.trim();
@@ -487,6 +489,24 @@ const selectedApprovalCategories = computed(() => props.autoApprovePolicy === 8 
 const approvalPolicyLabel = computed(() =>
   approvalPresets.find(preset => preset.policy === props.autoApprovePolicy)?.label ?? '自定义');
 const answerErrors = reactive<Record<string, string>>({});
+const approvalSettings = ref<HTMLDetailsElement>();
+function dismissApprovalOnOutsideClick(event: MouseEvent): void {
+  const details = approvalSettings.value;
+  if (details?.open && !event.composedPath().includes(details)) details.open = false;
+}
+function syncApprovalDismissal(): void {
+  if (approvalSettings.value?.open && approvalSettings.value.isConnected) {
+    document.addEventListener('click', dismissApprovalOnOutsideClick, true);
+  } else {
+    document.removeEventListener('click', dismissApprovalOnOutsideClick, true);
+  }
+}
+onDeactivated(() => {
+  if (approvalSettings.value) approvalSettings.value.open = false;
+  document.removeEventListener('click', dismissApprovalOnOutsideClick, true);
+});
+onBeforeUnmount(() => document.removeEventListener('click', dismissApprovalOnOutsideClick, true));
+
 function closeApprovalSettings(event: KeyboardEvent): void {
   const details = event.currentTarget as HTMLDetailsElement;
   if (!details.open) return;
@@ -620,26 +640,9 @@ function submitAnswers(item: TimelineItem): void {
         </div>
       </div>
       <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
-      <section v-if="todo && (todo.running || todo.pending.length || todo.pauseReason)" class="session-todo" aria-label="会话待办">
-        <div class="session-todo-heading">
-          <strong>待办 {{ todo.pending.length }}</strong>
-          <template v-if="todo.pauseReason">
-            <span>{{ todoPauseLabel[todo.pauseReason] }}</span>
-            <button type="button" :disabled="!interactive || turnActive" @click="emit('updateTodo', { action: 'resume' })">{{ todo.pending.length ? '继续执行待办' : '清除暂停' }}</button>
-          </template>
-        </div>
-        <div v-if="todo.running" class="session-todo-running">
-          <span>{{ interactive ? '正在执行' : '执行状态待确认' }}</span><div>{{ todo.running.text }}</div>
-        </div>
-        <div v-else-if="turnActive" class="session-todo-running"><span>当前轮次进行中</span></div>
-        <ol v-if="todo.pending.length" class="session-todo-items">
-          <li v-for="(item, index) in todo.pending" :key="item.id">
-            <div :title="item.text">{{ item.text }}</div>
-            <button type="button" :aria-label="`删除待办 ${index + 1}`" :disabled="!interactive"
-              @click="emit('updateTodo', { action: 'remove', id: item.id })">删除</button>
-          </li>
-        </ol>
-      </section>
+      <SessionTodo v-if="!todoInSidebar && todo && (todo.running || todo.pending.length || todo.pauseReason)"
+        class="inline-todo" :todo="todo" :interactive="interactive" :turn-active="turnActive"
+        @update-todo="emit('updateTodo', $event)" />
       <div v-if="attachmentsSupported" class="attachment-picker">
         <input ref="fileInput" type="file" :accept="attachmentAccept" multiple hidden @change="chooseFiles">
         <button type="button" :disabled="!interactive || sending || draftAttachments.length >= 8" @click="fileInput?.click()">添加图片 / 文件</button>
@@ -648,7 +651,7 @@ function submitAnswers(item: TimelineItem): void {
       </div>
       <textarea v-model="prompt" rows="3" placeholder="发送消息给 Agent…" :disabled="!interactive || sending" @paste="pasteFiles" @keydown="handlePromptKeydown" />
       <div class="composer-actions">
-        <details class="auto-approve-settings" @keydown.esc="closeApprovalSettings">
+        <details ref="approvalSettings" class="auto-approve-settings" @toggle="syncApprovalDismissal" @keydown.esc="closeApprovalSettings">
           <summary><span>自动审批</span><strong>{{ approvalPolicyLabel }}</strong></summary>
           <div class="auto-approve-panel" :aria-busy="autoApproveUpdating">
             <h3>自动审批策略</h3>
@@ -693,15 +696,4 @@ function submitAnswers(item: TimelineItem): void {
 .draft-attachment { display: flex; align-items: center; gap: 6px; padding: 8px; border: 1px solid #485065; border-radius: 8px; max-width: 100%; overflow-wrap: anywhere; }
 .draft-attachment img { width: 56px; height: 48px; object-fit: contain; }
 .attachment-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
-.session-todo { display: grid; gap: 6px; min-width: 0; padding: 8px 10px; border: 1px solid #344251; border-radius: 7px; background: #121a22; color: #c8d2dc; font-size: 12px; }
-.session-todo-heading, .session-todo-running, .session-todo-items li { display: flex; align-items: center; gap: 8px; }
-.session-todo-heading { flex-wrap: wrap; }
-.session-todo-heading strong { margin-inline-end: auto; }
-.session-todo-heading span, .session-todo-running span { color: #9ba9b7; }
-.session-todo-running span { flex: 0 0 auto; }
-.session-todo-items { max-height: 110px; overflow-y: auto; margin: 0; padding-inline-start: 20px; }
-.session-todo-items li { display: list-item; padding-block: 4px; border-top: 1px solid #27313d; }
-.session-todo-items li > div { display: inline-block; width: calc(100% - 60px); vertical-align: middle; }
-.session-todo-items li > button { margin-inline-start: 8px; }
-.session-todo-running div, .session-todo-items li > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

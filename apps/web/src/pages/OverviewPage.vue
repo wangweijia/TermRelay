@@ -8,15 +8,42 @@ import SessionSourceSwitch from '../components/SessionSourceSwitch.vue';
 import SessionStartPanel from '../components/SessionStartPanel.vue';
 import WorkspaceGitPanel from '../components/WorkspaceGitPanel.vue';
 import FinishedSessionCleanup from '../components/FinishedSessionCleanup.vue';
+import SessionTodo from '../components/SessionTodo.vue';
 import { useWorkspaceSession } from '../router/useWorkspaceSession';
 import type { SessionRecord } from '../types';
 
 const { relay, openSession } = useWorkspaceSession();
 const originFilter = ref<'local' | 'external'>('local');
+type SidebarTab = 'approvals' | 'todo';
+const sidebarTab = ref<SidebarTab>('approvals');
+const agentView = ref<InstanceType<typeof StructuredAgentView> | null>(null);
+const sessionStatuses = {
+  starting: '启动中',
+  running: '运行中',
+  stopping: '停止中',
+  finished: '已结束',
+  failed: '运行失败',
+  offline: '设备未连接',
+};
 watch(() => relay.selectedSessionId, () => {
   if (relay.selectedSession) originFilter.value = relay.selectedSession.origin ?? 'local';
 });
 const listedSessions = computed(() => relay.sessions.filter(s => (s.origin ?? 'local') === originFilter.value));
+const deviceNames = computed(() => new Map(relay.devices.map(device => [device.id, device.name?.trim()])));
+const sessionRows = computed(() => listedSessions.value.map(session => ({
+  session,
+  name: relay.sessionDisplayName(session),
+  deviceName: deviceNames.value.get(session.deviceId) || '未知设备',
+  status: relay.sessionDisplayStatus(session),
+})));
+const todoSession = computed(() => {
+  const session = relay.selectedSession;
+  return session?.runtimeMode === 'acp' && session.origin !== 'external' ? session : undefined;
+});
+const activeTodo = computed(() => {
+  const todo = todoSession.value?.todo;
+  return todo && (todo.running || todo.pending.length || todo.pauseReason) ? todo : undefined;
+});
 const toastMessage = ref<string>();
 const sessionPendingDelete = ref<SessionRecord>();
 const purgeAssociatedData = ref(false);
@@ -36,6 +63,20 @@ const connectionLabel = computed(() => {
       return '连接已断开';
   }
 });
+
+function navigateSidebarTabs(event: KeyboardEvent): void {
+  let next: SidebarTab;
+  switch (event.key) {
+    case 'Home': next = 'approvals'; break;
+    case 'End': next = 'todo'; break;
+    case 'ArrowLeft':
+    case 'ArrowRight': next = sidebarTab.value === 'approvals' ? 'todo' : 'approvals'; break;
+    default: return;
+  }
+  event.preventDefault();
+  sidebarTab.value = next;
+  (event.currentTarget as HTMLElement).querySelector<HTMLElement>(`#sidebar-tab-${next}`)?.focus();
+}
 
 function requestDelete(session: SessionRecord): void {
   sessionPendingDelete.value = session;
@@ -116,7 +157,7 @@ onBeforeUnmount(() => {
         <FinishedSessionCleanup :sessions="listedSessions" :scope="originFilter === 'external' ? '项目调用' : '手动会话'" />
         <div v-if="listedSessions.length" class="session-list">
           <div
-            v-for="session in listedSessions"
+            v-for="{ session, name, deviceName, status } in sessionRows"
             :key="session.id"
             class="session-row"
           >
@@ -124,23 +165,33 @@ onBeforeUnmount(() => {
               type="button"
               class="session-item"
               :class="{ active: session.id === relay.selectedSessionId }"
+              :aria-current="session.id === relay.selectedSessionId ? 'true' : undefined"
               @click="openSession(session.id)"
             >
               <span class="session-title">
-                <strong>{{ relay.sessionDisplayName(session) }}</strong>
-                <small :data-status="relay.sessionDisplayStatus(session)">
-                  {{ relay.sessionDisplayStatus(session) }}
-                </small>
+                <strong :title="name">{{ name }}</strong>
+                <span class="session-status" :data-status="status">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path v-if="status === 'running'" d="m6 4 6 4-6 4z" fill="currentColor" />
+                    <path v-else-if="status === 'starting' || status === 'stopping'" d="M8 3v5l3 2" />
+                    <path v-else-if="status === 'finished'" d="m4 8 3 3 5-6" />
+                    <path v-else-if="status === 'failed'" d="m5 5 6 6m0-6-6 6" />
+                    <path v-else d="M4 8h8" />
+                  </svg>
+                  {{ sessionStatuses[status] }}
+                </span>
+              </span>
+              <span class="session-device">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="8" rx="1" /><path d="M8 11v3m-2.5 0h5" /></svg>
+                <span :title="deviceName">{{ deviceName }}</span>
               </span>
               <span v-if="session.origin === 'external'" class="session-project-meta"><span class="session-project-tag">{{ session.projectId }}</span><span>API 对话</span></span>
-              <span>{{ session.workspaceId }}</span>
-              <code>{{ session.id }}</code>
             </button>
             <button
               v-if="session.status === 'finished' || session.status === 'failed'"
               type="button"
               class="session-delete"
-              :aria-label="`删除会话 ${session.id}`"
+              :aria-label="`删除会话 ${name}`"
               title="删除此会话"
               @click="requestDelete(session)"
             >删除</button>
@@ -197,6 +248,7 @@ onBeforeUnmount(() => {
         <KeepAlive :max="12">
           <StructuredAgentView
             v-if="!relay.loadingHistory && relay.selectedSession?.runtimeMode === 'acp'"
+            ref="agentView"
             :key="relay.selectedSession.id"
             :session-id="relay.selectedSession.id"
             :events="relay.selectedEvents"
@@ -206,7 +258,7 @@ onBeforeUnmount(() => {
             :has-older="relay.hasOlderBySession[relay.selectedSession.id] ?? false"
             :loading-older="relay.loadingOlderHistory"
             :todo="relay.selectedSession.todo"
-            @update-todo="relay.updateTodo"
+            todo-in-sidebar
             :auto-approve-policy="relay.selectedSession.autoApprovePolicy ?? (relay.selectedSession.autoApproveEnabled ? 8 : 0)"
             :auto-approve-updating="relay.updatingAutoApprove[relay.selectedSession.id] ?? false"
             :turn-receipts="relay.selectedTurnReceipts" :check-turn-status="() => relay.reconcileTurnCommands(true)" :send-turn="relay.startToolTurn"
@@ -221,14 +273,40 @@ onBeforeUnmount(() => {
         <div v-if="!relay.loadingHistory && !relay.selectedSession" class="terminal-placeholder">选择一个会话查看内容</div>
         <small v-if="relay.commandStatus" class="command-status">{{ relay.commandStatus }}</small>
       </section>
-      <ApprovalInbox
-        :approvals="relay.visiblePendingApprovals"
-        :settings="relay.notificationSettings"
-        :is-interactive="isSessionInteractive"
-        :resolving="relay.resolvingApprovals"
-        @resolve="relay.resolveApprovalFromInbox"
-        @toggle-notifications="relay.setApprovalNotifications"
-      />
+      <aside class="workbench-sidebar" aria-label="任务面板">
+        <div class="workbench-tabs" role="tablist" aria-label="任务面板" @keydown="navigateSidebarTabs">
+          <button id="sidebar-tab-approvals" type="button" role="tab" aria-controls="sidebar-approvals"
+            :aria-selected="sidebarTab === 'approvals'" :tabindex="sidebarTab === 'approvals' ? 0 : -1"
+            @click="sidebarTab = 'approvals'">待审批 <span>{{ relay.visiblePendingApprovals.length }}</span></button>
+          <button id="sidebar-tab-todo" type="button" role="tab" aria-controls="sidebar-todo"
+            :aria-selected="sidebarTab === 'todo'" :tabindex="sidebarTab === 'todo' ? 0 : -1"
+            @click="sidebarTab = 'todo'">待办 <span>{{ activeTodo?.pending.length ?? 0 }}</span></button>
+        </div>
+        <div v-show="sidebarTab === 'approvals'" id="sidebar-approvals" class="workbench-tab-panel"
+          role="tabpanel" aria-labelledby="sidebar-tab-approvals" tabindex="0">
+          <ApprovalInbox
+            show-in-tab
+            :approvals="relay.visiblePendingApprovals"
+            :settings="relay.notificationSettings"
+            :is-interactive="isSessionInteractive"
+            :resolving="relay.resolvingApprovals"
+            @resolve="relay.resolveApprovalFromInbox"
+            @toggle-notifications="relay.setApprovalNotifications"
+          />
+        </div>
+        <div v-show="sidebarTab === 'todo'" id="sidebar-todo" class="workbench-tab-panel workbench-todo"
+          role="tabpanel" aria-labelledby="sidebar-tab-todo" tabindex="0">
+          <div v-if="todoSession" class="workbench-todo-title">
+            <small>当前会话</small>
+            <strong>{{ relay.sessionDisplayName(todoSession) }}</strong>
+          </div>
+          <SessionTodo v-if="activeTodo" :todo="activeTodo" :interactive="relay.selectedSessionInteractive && agentView !== null"
+            :turn-active="agentView?.turnActive ?? false" @update-todo="relay.updateTodo" />
+          <div v-else class="inbox-empty">
+            {{ !relay.selectedSession ? '选择会话查看待办' : todoSession?.todo ? '当前没有待办任务' : '此会话不支持待办' }}
+          </div>
+        </div>
+      </aside>
     </section>
 
     <WorkspaceGitPanel v-if="gitOpen" :workspace-id="relay.selectedSession?.workspaceId"

@@ -7,6 +7,7 @@ const props = defineProps<{
   settings: NotificationSettings;
   isInteractive: (sessionId: string) => boolean;
   resolving: Record<string, boolean>;
+  showInTab?: boolean;
 }>();
 const emit = defineEmits<{
   resolve: [sessionId: string, approvalId: string, turnId: string, decision: Decision];
@@ -27,9 +28,9 @@ function handleResolve(item: PendingApprovalRecord, decision: Decision): void {
 <template>
   <aside class="approval-inbox">
     <div class="approval-inbox-heading">
-      <div><small>APPROVALS</small><strong>待审批 {{ approvals.length }}</strong></div>
+      <div v-if="!showInTab"><small>APPROVALS</small><strong>待审批 {{ approvals.length }}</strong></div>
       <label class="notification-toggle" :title="settings.configured ? '审批到达时推送到手机' : 'Server 未配置 Bark 地址'">
-        <input type="checkbox" :checked="settings.enabled" :disabled="!settings.configured" @change="emit('toggleNotifications', ($event.target as HTMLInputElement).checked)">
+        <input type="checkbox" aria-label="手机通知" :checked="settings.enabled" :disabled="!settings.configured" @change="emit('toggleNotifications', ($event.target as HTMLInputElement).checked)">
         <span>手机通知</span>
       </label>
     </div>

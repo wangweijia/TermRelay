@@ -783,10 +783,10 @@ export const useRelayStore = defineStore('relay', {
       );
     },
 
-    sessionDisplayStatus(session: SessionRecord): string {
+    sessionDisplayStatus(session: SessionRecord): SessionRecord['status'] | 'offline' {
       if (
         ['starting', 'running', 'stopping'].includes(session.status) &&
-        !this.isSessionInteractive(session)
+        !this.devices.some((device) => device.id === session.deviceId && device.status === 'connected')
       ) {
         return 'offline';
       }
