@@ -8,6 +8,7 @@ actor RemoteClient {
     typealias QuickActionHandler = @Sendable (QuickActionCommand) async -> Void
     typealias QuickActionInputHandler = @Sendable (QuickActionInputRequest) async -> QuickActionInputResult
     typealias FilePreviewWorkspaceHandler = @Sendable (UUID, String) async -> URL?
+    typealias WorkspaceGitHandler = @Sendable (WorkspaceGitRequest) async -> Result<WorkspaceGitOutput, WorkspaceGitError>
     typealias AIHandler = @Sendable (String, JSONValue) async -> Void
     typealias SessionStartHandler = @Sendable (RemoteSessionStart) async -> RemoteCommandResult
 
@@ -20,6 +21,7 @@ actor RemoteClient {
     private let quickActionInputHandler: QuickActionInputHandler
     private let filePreviewWorkspaceHandler: FilePreviewWorkspaceHandler
     private let attachmentWorkspaceHandler: FilePreviewWorkspaceHandler
+    private let workspaceGitHandler: WorkspaceGitHandler
     private let aiHandler: AIHandler
     private let sessionStartHandler: SessionStartHandler
     private var sessionStarts: [UUID: (RemoteSessionStart, Task<RemoteCommandResult, Never>)] = [:]
@@ -62,6 +64,7 @@ actor RemoteClient {
         quickActionInputHandler: @escaping QuickActionInputHandler = { _ in .rejected("Mac App 不可用") },
         filePreviewWorkspaceHandler: @escaping FilePreviewWorkspaceHandler = { _, _ in nil },
         attachmentWorkspaceHandler: @escaping FilePreviewWorkspaceHandler = { _, _ in nil },
+        workspaceGitHandler: @escaping WorkspaceGitHandler = { _ in .failure(.forbidden) },
         aiHandler: @escaping AIHandler = { _, _ in },
         sessionStartHandler: @escaping SessionStartHandler = { _ in .rejected("unavailable", "Remote creation is unavailable") },
         outboxDirectory: URL? = nil
@@ -75,6 +78,7 @@ actor RemoteClient {
         self.quickActionInputHandler = quickActionInputHandler
         self.filePreviewWorkspaceHandler = filePreviewWorkspaceHandler
         self.attachmentWorkspaceHandler = attachmentWorkspaceHandler
+        self.workspaceGitHandler = workspaceGitHandler
         self.aiHandler = aiHandler
         self.sessionStartHandler = sessionStartHandler
         outbox = RelayOutboxStore(deviceID: deviceID, directory: outboxDirectory)
@@ -312,6 +316,12 @@ actor RemoteClient {
         )
     }
 
+    func publishWorkspaceGit(id: String, directory: URL, access: WorkspaceGitAccess) async {
+        await send(type: "workspace.git.access", payload: RelayWorkspaceGitAccess(
+            workspaceId: id, displayName: String(directory.lastPathComponent.prefix(128)), access: access
+        ))
+    }
+
     func publishSession(
         id: UUID,
         workspaceId: String,
@@ -518,6 +528,18 @@ actor RemoteClient {
             }
             return
         }
+        if registered, envelope.type == "workspace.git.request" {
+            guard envelope.deviceId == deviceID.uuidString.lowercased(),
+                  envelope.sessionId == nil, envelope.commandId == nil,
+                  let data = try? JSONEncoder().encode(envelope.payload),
+                  let request = try? JSONDecoder().decode(WorkspaceGitRequest.self, from: data),
+                  UUID(uuidString: request.requestId) != nil else { return }
+            let currentGeneration = generation
+            Task { [weak self] in
+                await self?.handleWorkspaceGit(request, generation: currentGeneration)
+            }
+            return
+        }
         if registered, envelope.type == "file.preview.request" {
             if let request = decodeFilePreviewRequest(envelope) {
                 let currentGeneration = generation
@@ -624,9 +646,26 @@ actor RemoteClient {
         } else {
             result = FilePreviewResult(requestId: request.requestID, status: .forbidden)
         }
+
         guard generation == expectedGeneration else { return }
         _ = await send(type: "file.preview.result",
                        sessionId: request.sessionID.uuidString.lowercased(), payload: result)
+    }
+
+    private func handleWorkspaceGit(_ request: WorkspaceGitRequest, generation expectedGeneration: Int) async {
+        guard generation == expectedGeneration else { return }
+        let response = await workspaceGitHandler(request)
+        guard generation == expectedGeneration else { return }
+        let payload: RelayWorkspaceGitResult
+        switch response {
+        case .success(let value):
+            payload = RelayWorkspaceGitResult(requestId: request.requestId, workspaceId: request.workspaceId,
+                                             outcome: "ok", snapshot: value.snapshot, diff: value.diff)
+        case .failure(let error):
+            payload = RelayWorkspaceGitResult(requestId: request.requestId, workspaceId: request.workspaceId,
+                                             outcome: error.rawValue, snapshot: nil, diff: nil)
+        }
+        await send(type: "workspace.git.result", payload: payload)
     }
 
     func decodeQuickActionCommand(_ envelope: IncomingRelayEnvelope) -> QuickActionCommand? {

@@ -1,0 +1,127 @@
+import Foundation
+import XCTest
+@testable import TermRelay
+
+@MainActor
+final class WorkspaceGitTests: XCTestCase {
+    func testStatusAndLiteralPerFileDiffsRespectWorkspaceRoot() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try git(["init", "-b", "main"], in: directory)
+        let path = ":(glob)one file\n.txt"
+        let file = directory.appendingPathComponent(path)
+        let other = directory.appendingPathComponent("other.txt")
+        try write("base\n", to: file)
+        try write("other base\n", to: other)
+        try git(["add", "--all"], in: directory)
+        try commit(in: directory)
+        try write("staged\n", to: file)
+        try git(["--literal-pathspecs", "add", "--", path], in: directory)
+        try write("working\n", to: file)
+        try write("other private change\n", to: other)
+        let child = directory.appendingPathComponent("child")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        try write("untracked\n", to: child.appendingPathComponent("new.txt"))
+
+        let service = WorkspaceGit()
+        let status = try await service.run(.status, in: directory, requireRoot: true)
+        let snapshot = try XCTUnwrap(status.snapshot)
+        XCTAssertEqual(snapshot.branch, "main")
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: snapshot.files.map { ($0.path, $0.code) }),
+                       [path: "MM", "other.txt": ".M", "child/new.txt": "??"])
+        let staged = try await service.run(.diff(path, staged: true), in: directory, requireRoot: true).diff
+        let unstaged = try await service.run(.diff(path, staged: false), in: directory, requireRoot: true).diff
+        XCTAssertTrue(staged?.contains("+staged\n") == true)
+        XCTAssertTrue(unstaged?.contains("+working\n") == true)
+        XCTAssertFalse(unstaged?.contains("other private change") == true)
+        await expect(.notRepository) { _ = try await service.run(.status, in: child, requireRoot: true) }
+        await expect(.forbidden) { _ = try await service.run(.diff("../other.txt", staged: false), in: directory) }
+        try write(String(repeating: "a", count: 132_000), to: file)
+        await expect(.tooLarge) { _ = try await service.run(.diff(path, staged: false), in: directory) }
+    }
+
+    func testSyncUsesConfirmedUpstreamAndDoesNotForceDivergedBranches() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let remote = directory.appendingPathComponent("remote.git")
+        let local = directory.appendingPathComponent("local")
+        let peer = directory.appendingPathComponent("peer")
+        try git(["init", "--bare", "-b", "main", remote.path], in: directory)
+        try git(["clone", remote.path, local.path], in: directory)
+        try commit(in: local)
+        try git(["push", "-u", "origin", "main"], in: local)
+        try git(["clone", remote.path, peer.path], in: directory)
+        let service = WorkspaceGit()
+        let initial = try await service.run(.status, in: local, requireRoot: true)
+        let target = try XCTUnwrap(initial.snapshot?.target)
+        XCTAssertEqual(target, WorkspaceGitTarget(branch: "refs/heads/main", remote: "origin", ref: "refs/heads/main"))
+        try commit(in: peer, message: "peer change")
+        try git(["push"], in: peer)
+        _ = try await service.run(.pull(target), in: local, requireRoot: true)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: local), try git(["rev-parse", "HEAD"], in: peer))
+
+        try commit(in: local, message: "local change")
+        let wrong = WorkspaceGitTarget(branch: target.branch, remote: target.remote, ref: "refs/heads/other")
+        await expect(.targetChanged) { _ = try await service.run(.push(wrong), in: local, requireRoot: true) }
+        _ = try await service.run(.push(target), in: local, requireRoot: true)
+        let localHead = try git(["rev-parse", "HEAD"], in: local)
+        XCTAssertEqual(try git(["rev-parse", "refs/heads/main"], in: remote), localHead)
+
+        try commit(in: peer, message: "diverged peer")
+        try git(["push", "--force"], in: peer)
+        let remoteHead = try git(["rev-parse", "HEAD"], in: peer)
+        await expect(.failed) { _ = try await service.run(.pull(target), in: local, requireRoot: true) }
+        await expect(.failed) { _ = try await service.run(.push(target), in: local, requireRoot: true) }
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: local), localHead)
+        XCTAssertEqual(try git(["rev-parse", "refs/heads/main"], in: remote), remoteHead)
+    }
+
+    private func expect(_ expected: WorkspaceGitError, _ operation: () async throws -> Void) async {
+        do {
+            try await operation()
+            XCTFail("Expected \(expected)")
+        } catch {
+            XCTAssertEqual(error as? WorkspaceGitError, expected)
+        }
+    }
+
+    private func makeDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termrelay-git-tests-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        return url
+    }
+
+    private func write(_ value: String, to url: URL) throws {
+        try value.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func commit(in directory: URL, message: String = "fixture") throws {
+        try git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false",
+                 "commit", "--allow-empty", "-m", message], in: directory)
+    }
+
+    @discardableResult
+    private func git(_ args: [String], in directory: URL) throws -> String {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.currentDirectoryURL = directory
+        process.arguments = ["-c", "core.hooksPath=/dev/null"] + args
+        process.environment = [
+            "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+            "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
+        ]
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain: "Git fixture", code: Int(process.terminationStatus),
+                          userInfo: [NSLocalizedDescriptionKey: text])
+        }
+        return text
+    }
+}

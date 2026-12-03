@@ -128,6 +128,20 @@ struct IncomingRelayPacket: Decodable, Sendable {
     let data: IncomingRelayEnvelope
 }
 
+struct RelayWorkspaceGitAccess: Encodable {
+    let workspaceId: String
+    let displayName: String
+    let access: WorkspaceGitAccess
+}
+
+struct RelayWorkspaceGitResult: Encodable {
+    let requestId: String
+    let workspaceId: String
+    let outcome: String
+    let snapshot: WorkspaceGitSnapshot?
+    let diff: String?
+}
+
 struct IncomingRelayEnvelope: Decodable, Sendable {
     let type: String
     let protocolVersion: String

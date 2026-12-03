@@ -34,6 +34,8 @@ final class AppModel: ObservableObject {
     }
     @Published var sessionName = ""
     @Published private(set) var remoteWorkspaceIDs: Set<String> = []
+    @Published private(set) var remoteGitAccess: [String: String] = [:]
+    let workspaceGit = WorkspaceGit()
     @Published var aiServiceEnabled: Bool {
         didSet {
             defaults.set(aiServiceEnabled,forKey:"aiServiceEnabled")
@@ -104,6 +106,7 @@ final class AppModel: ObservableObject {
         self.pairingClient = pairingClient
         self.quickActionStore = quickActionStore
         remoteWorkspaceIDs = Set(defaults.stringArray(forKey: "remoteWorkspaceIDs") ?? [])
+        remoteGitAccess = defaults.dictionary(forKey: "remoteGitAccess") as? [String: String] ?? [:]
         aiServiceEnabled = defaults.bool(forKey:"aiServiceEnabled")
         aiWorkingDirectory = defaults.string(forKey:"aiWorkingDirectory") ?? ""
         do {
@@ -139,6 +142,7 @@ final class AppModel: ObservableObject {
                     else if state == .connected { self.errorMessage = nil }
                     if state == .connected {
                         Task { await self.aiRuntime.connected(); await self.publishAICapabilities() }
+                        Task { await self.publishRemoteGitWorkspaces() }
                         self.syncRemoteState()
                         self.publishQuickActions()
                         Task { await self.refreshCopilotHistory() }
@@ -179,6 +183,9 @@ final class AppModel: ObservableObject {
             },
             attachmentWorkspaceHandler: { [weak self] sessionID, workspaceID in
                 await self?.attachmentWorkspace(sessionID: sessionID, workspaceID: workspaceID)
+            },
+            workspaceGitHandler: { [weak self] request in
+                await self?.handleWorkspaceGit(request) ?? .failure(.forbidden)
             },
             aiHandler: { [weak self] type,payload in
                 guard let self else { return }
@@ -934,6 +941,7 @@ final class AppModel: ObservableObject {
     }
 
     func terminateAllSessions() async {
+        await workspaceGit.stop()
         await previewSharing.stop()
         await aiRuntime.disconnected()
         let hadQuickRuns = quickActionRunner.hasRunningProcesses
@@ -1083,6 +1091,50 @@ final class AppModel: ObservableObject {
         if enabled { remoteWorkspaceIDs.insert(id) } else { remoteWorkspaceIDs.remove(id) }
         defaults.set(Array(remoteWorkspaceIDs), forKey: "remoteWorkspaceIDs")
         Task { await publishWorkspace(directory) }
+    }
+
+    var remoteGitDirectories: [URL] {
+        let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
+        return identifiers.keys.filter { path in
+            identifiers[path].flatMap { remoteGitAccess[$0] } != nil
+        }.sorted().map { URL(fileURLWithPath: $0) }
+    }
+
+    func gitAccess(for directory: URL) -> WorkspaceGitAccess {
+        let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
+        return identifiers[directory.path].flatMap { remoteGitAccess[$0] }.flatMap(WorkspaceGitAccess.init(rawValue:)) ?? .off
+    }
+
+    func setGitAccess(_ access: WorkspaceGitAccess, for directory: URL) {
+        let id = workspaceID(for: directory)
+        remoteGitAccess[id] = access == .off ? nil : access.rawValue
+        defaults.set(remoteGitAccess, forKey: "remoteGitAccess")
+        Task { await publishGitWorkspace(directory) }
+    }
+
+    private func publishRemoteGitWorkspaces() async {
+        for directory in remoteGitDirectories { await publishGitWorkspace(directory) }
+    }
+
+    private func publishGitWorkspace(_ directory: URL) async {
+        await remoteClient?.publishWorkspaceGit(id: workspaceID(for: directory), directory: directory,
+                                               access: gitAccess(for: directory))
+    }
+
+    private func handleWorkspaceGit(_ request: WorkspaceGitRequest) async -> Result<WorkspaceGitOutput, WorkspaceGitError> {
+        let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
+        guard let path = identifiers.first(where: { $0.value == request.workspaceId })?.key,
+              let access = remoteGitAccess[request.workspaceId].flatMap(WorkspaceGitAccess.init(rawValue:)),
+              access != .off, !request.action.writes || access == .write else { return .failure(.forbidden) }
+        do {
+            let result = try await workspaceGit.run(request.action, in: URL(fileURLWithPath: path), requireRoot: true)
+            guard request.action.writes || remoteGitAccess[request.workspaceId] != nil else { return .failure(.forbidden) }
+            return .success(result)
+        } catch let error as WorkspaceGitError {
+            return .failure(error)
+        } catch {
+            return .failure(.failed)
+        }
     }
 
     private func remoteLaunchOptions(for directory: URL) -> [RelayLaunchOption] {

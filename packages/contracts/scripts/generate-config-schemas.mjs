@@ -67,8 +67,32 @@ const filePreviewSchemas = [
   ['attachmentResultSchema', 'events/attachment-result'],
   ['filePreviewRequestSchema', 'commands/file-preview-request'],
   ['filePreviewResultSchema', 'events/file-preview-result'],
+  ['workspaceGitAccessSchema', 'events/workspace-git-access'],
+  ['workspaceGitRequestSchema', 'commands/workspace-git-request'],
+  ['workspaceGitResultSchema', 'events/workspace-git-result'],
 ];
-const filePreviewTypes = `export type ToolTodoUpdatePayload =
+const filePreviewTypes = `export type WorkspaceGitAccess = 'off' | 'read' | 'write';
+export interface WorkspaceGitAccessPayload {
+  workspaceId: string; displayName: string; access: WorkspaceGitAccess;
+}
+export interface WorkspaceGitTarget { branch: string; remote: string; ref: string; }
+export type WorkspaceGitAction =
+  | { action: 'status' }
+  | { action: 'diff'; path: string; staged: boolean }
+  | { action: 'pull' | 'push'; target: WorkspaceGitTarget };
+export type WorkspaceGitRequestPayload = WorkspaceGitAction & { requestId: string; workspaceId: string };
+export interface WorkspaceGitFile { path: string; code: string; }
+export interface WorkspaceGitSnapshot {
+  branch: string; upstream?: string; ahead?: number; behind?: number; target?: WorkspaceGitTarget;
+  files: WorkspaceGitFile[]; truncated: boolean;
+}
+export interface WorkspaceGitResultPayload {
+  requestId: string; workspaceId: string;
+  outcome: 'ok' | 'forbidden' | 'not_repository' | 'busy' | 'target_changed' | 'too_large' | 'timeout' | 'failed';
+  snapshot?: WorkspaceGitSnapshot; diff?: string;
+}
+
+export type ToolTodoUpdatePayload =
   | { action: 'add'; text: string }
   | { action: 'remove'; id: string }
   | { action: 'resume' };

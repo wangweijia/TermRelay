@@ -1803,6 +1803,27 @@ export const shortcutRunInputAckSchema = {
   "additionalProperties": false
 } as const;
 
+export type WorkspaceGitAccess = 'off' | 'read' | 'write';
+export interface WorkspaceGitAccessPayload {
+  workspaceId: string; displayName: string; access: WorkspaceGitAccess;
+}
+export interface WorkspaceGitTarget { branch: string; remote: string; ref: string; }
+export type WorkspaceGitAction =
+  | { action: 'status' }
+  | { action: 'diff'; path: string; staged: boolean }
+  | { action: 'pull' | 'push'; target: WorkspaceGitTarget };
+export type WorkspaceGitRequestPayload = WorkspaceGitAction & { requestId: string; workspaceId: string };
+export interface WorkspaceGitFile { path: string; code: string; }
+export interface WorkspaceGitSnapshot {
+  branch: string; upstream?: string; ahead?: number; behind?: number; target?: WorkspaceGitTarget;
+  files: WorkspaceGitFile[]; truncated: boolean;
+}
+export interface WorkspaceGitResultPayload {
+  requestId: string; workspaceId: string;
+  outcome: 'ok' | 'forbidden' | 'not_repository' | 'busy' | 'target_changed' | 'too_large' | 'timeout' | 'failed';
+  snapshot?: WorkspaceGitSnapshot; diff?: string;
+}
+
 export type ToolTodoUpdatePayload =
   | { action: 'add'; text: string }
   | { action: 'remove'; id: string }
@@ -3558,5 +3579,305 @@ export const filePreviewResultSchema = {
     }
   },
   "additionalProperties": false
+} as const;
+
+export const workspaceGitAccessSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/workspace-git-access.schema.json",
+  "type": "object",
+  "required": [
+    "workspaceId",
+    "displayName",
+    "access"
+  ],
+  "properties": {
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "access": {
+      "enum": [
+        "off",
+        "read",
+        "write"
+      ]
+    }
+  },
+  "additionalProperties": false
+} as const;
+
+export const workspaceGitRequestSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/workspace-git-request.schema.json",
+  "type": "object",
+  "required": [
+    "requestId",
+    "workspaceId",
+    "action"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "action": {
+      "enum": [
+        "status",
+        "diff",
+        "pull",
+        "push"
+      ]
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!\\.{1,2}(?:/|$))[^/\\u0000]+(?:/(?!\\.{1,2}(?:/|$))[^/\\u0000]+)*$"
+    },
+    "staged": {
+      "type": "boolean"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "branch",
+        "remote",
+        "ref"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "remote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "diff"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "path": true,
+          "staged": true
+        },
+        "required": [
+          "path",
+          "staged"
+        ]
+      },
+      "else": {
+        "properties": {
+          "path": false,
+          "staged": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "pull",
+              "push"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target": true
+        },
+        "required": [
+          "target"
+        ]
+      },
+      "else": {
+        "properties": {
+          "target": false
+        }
+      }
+    }
+  ]
+} as const;
+
+export const workspaceGitResultSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/workspace-git-result.schema.json",
+  "type": "object",
+  "required": [
+    "requestId",
+    "workspaceId",
+    "outcome"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "outcome": {
+      "enum": [
+        "ok",
+        "forbidden",
+        "not_repository",
+        "busy",
+        "target_changed",
+        "too_large",
+        "timeout",
+        "failed"
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "required": [
+        "branch",
+        "files",
+        "truncated"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "upstream": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "ahead": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "behind": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "branch",
+            "remote",
+            "ref"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "remote": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "additionalProperties": false
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 250,
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "code"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "code": {
+                "type": "string",
+                "pattern": "^(?:[.MTADRCU]{2}|\\?\\?)$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "diff": {
+      "type": "string",
+      "maxLength": 131072
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "properties": {
+            "snapshot": false
+          }
+        },
+        {
+          "properties": {
+            "diff": false
+          }
+        }
+      ]
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "not": {
+              "const": "ok"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "snapshot": false,
+          "diff": false
+        }
+      }
+    }
+  ]
 } as const;
 export * from "./ai.js";

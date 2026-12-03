@@ -11,6 +11,7 @@
 - 远程使用终端，输入命令、查看输出。
 - 与 Codex、GitHub Copilot CLI、DeepSeek DSH 对话。
 - 在 Mac 和 Web / 手机的聊天中添加图片、PDF、TXT、Markdown 文件；详见[聊天附件](docs/CHAT_ATTACHMENTS.md)。
+- 在 Mac、Web 和手机查看项目 Git 状态及逐文件 Diff，或执行简单的 Pull / Push。
 - 在手机上处理 AI 的审批和提问，可选开启 iPhone 推送。
 
 主要支持 Mac；[Linux 版本](apps/linux/README.md)还在完善中，目前支持 Shell 和 Codex。
@@ -50,6 +51,8 @@ swift run --package-path apps/mac TermRelay
 留空使用授权目录本身；子目录必须已存在，不能使用绝对路径、`.`、`..`，也不能通过符号链接越出授权目录。Mac 和 Linux 都在执行设备上校验目录，不会自动创建文件夹。
 
 手机页面是 `/mobile`。在外网使用前，请按下面的部署文档配置访问保护，**不要把本地开发服务直接暴露到公网**。
+
+**项目 Git**：点窗口或页面顶部的「Git」。Mac 本机可选择目录，不需要连接服务端。Web／手机不需要先开会话，但 Mac 必须在线，并在「设置 → 工作区 → Web Git 授权」选择可信仓库的根目录，设置「仅查看」或「查看及 Pull / Push」。授权查看会向 Web 返回文件名与所选源码 Diff；未跟踪文件只列名。Pull 只允许快进；Push 只推当前分支到已配置的上游，不强制。没配置上游、需要交互认证或出现冲突时，请改用本机终端。分支领先／落后基于上次 Fetch，不是远端实时状态。
 
 ## 详细说明
 

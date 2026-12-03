@@ -6,6 +6,7 @@ import ApprovalInbox from '../components/ApprovalInbox.vue';
 import ShortcutPanel from '../components/ShortcutPanel.vue';
 import SessionSourceSwitch from '../components/SessionSourceSwitch.vue';
 import SessionStartPanel from '../components/SessionStartPanel.vue';
+import WorkspaceGitPanel from '../components/WorkspaceGitPanel.vue';
 import FinishedSessionCleanup from '../components/FinishedSessionCleanup.vue';
 import { useRelayStore } from '../stores/relay';
 import type { SessionRecord } from '../types';
@@ -19,6 +20,7 @@ const purgeAssociatedData = ref(false);
 const deletingSession = ref(false);
 const shortcutsOpen = ref(false);
 const sessionStartOpen = ref(false);
+const gitOpen = ref(false);
 let toastTimer: number | undefined;
 
 const connectionLabel = computed(() => {
@@ -83,6 +85,7 @@ onBeforeUnmount(() => {
   <main class="console-page">
     <Teleport to="#app-header-actions" defer>
       <button type="button" @click="sessionStartOpen = true">新建会话</button>
+      <button type="button" @click="gitOpen = true">Git</button>
       <button type="button" @click="shortcutsOpen = true">快捷任务</button>
       <div class="connection-pill" :data-state="relay.connectionState" role="status">
         <span />{{ connectionLabel }}
@@ -227,6 +230,8 @@ onBeforeUnmount(() => {
       />
     </section>
 
+    <WorkspaceGitPanel v-if="gitOpen" :workspace-id="relay.selectedSession?.workspaceId"
+      :device-id="relay.selectedSession?.deviceId" @close="gitOpen = false" />
     <div v-if="sessionStartOpen" class="modal-backdrop" role="presentation" @click.self="sessionStartOpen = false">
       <div class="shortcut-dialog" role="dialog" aria-modal="true" aria-label="远程创建会话">
         <button type="button" class="shortcut-close" aria-label="关闭" @click="sessionStartOpen = false">×</button>

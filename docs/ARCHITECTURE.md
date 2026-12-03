@@ -99,6 +99,13 @@ Mac 进程退出导致原会话结束时，旧队列保留在服务端会话记�
 `AppSettingsView` 是应用级设置入口，包含连接、工作区、AI 服务和工具凭据；
 本地新建会话仍以 ACP 启动智能体，Shell 使用 PTY，远程创建保留 Codex PTY 选项。
 
+项目 Git 独立于会话。Mac 本机与 Web／手机复用同一个 Git CLI 执行层；
+Web 通过 Server 转发 `workspace.git.request` / `workspace.git.result`，只提交设备、工作区 ID 和固定操作。
+Mac 按 Git 仓库根目录单独授权，默认关闭，区分查看和同步，不依赖远程创建会话授权。
+服务端仅在设备连接期间保留授权目录的显示名与权限，Diff 按文件请求（上限 128 KiB），不缓存、不进数据库或会话日志。
+Mac 对同一工作树串行执行面板操作；同步时重新核对分支和上游，只做快进 Pull 或非强制 Push。
+Git 远端地址、原始错误与凭据留在本机；不支持交互式认证，应先在终端配置凭据助手或 SSH。
+
 Mac 普通 ACP 会话提供实验性的“共享预览与对话”原生面板。
 `PreviewSharingController` 负责启动与停止所属 Node helper、校验固定会话 / 设备 / 工作区绑定，
 并通过仅 loopback 的管理 API 展示反馈、自动派发排队任务及同步执行状态；会话结束与 App 退出时联动关闭。

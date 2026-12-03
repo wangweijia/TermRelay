@@ -6,6 +6,7 @@ import TerminalView from '../components/TerminalView.vue';
 import ShortcutPanel from '../components/ShortcutPanel.vue';
 import SessionSourceSwitch from '../components/SessionSourceSwitch.vue';
 import SessionStartPanel from '../components/SessionStartPanel.vue';
+import WorkspaceGitPanel from '../components/WorkspaceGitPanel.vue';
 import FinishedSessionCleanup from '../components/FinishedSessionCleanup.vue';
 import { useRelayStore } from '../stores/relay';
 import type { SessionRecord } from '../types';
@@ -16,6 +17,7 @@ const originFilter = ref<'local' | 'external'>('local');
 const listedSessions = computed(() => relay.sessions.filter(s => (s.origin ?? 'local') === originFilter.value));
 const activeTab = ref<MobileTab>('sessions');
 const sessionStartOpen = ref(false);
+const gitOpen = ref(false);
 const toast = ref<string>();
 let toastTimer: number | undefined;
 let previousViewport: string | null = null;
@@ -64,6 +66,7 @@ async function removeSession(session: SessionRecord, purge: boolean): Promise<vo
     <header class="mobile-topbar">
       <div><strong>TermRelay</strong><small>{{ activeTab === 'sessions' ? '会话' : activeTab === 'workspace' ? '工作区' : activeTab === 'approvals' ? '审批中心' : '快捷任务' }}</small></div>
       <span class="mobile-connection" :data-state="relay.connectionState">{{ connectionText }}</span>
+      <button type="button" @click="gitOpen = true">Git</button>
       <RouterLink class="mobile-settings-link" to="/settings?from=mobile">配置</RouterLink>
     </header>
 
@@ -109,6 +112,8 @@ async function removeSession(session: SessionRecord, purge: boolean): Promise<vo
       <ShortcutPanel :active="activeTab === 'shortcuts'" />
     </section>
 
+    <WorkspaceGitPanel v-if="gitOpen" :workspace-id="relay.selectedSession?.workspaceId"
+      :device-id="relay.selectedSession?.deviceId" @close="gitOpen = false" />
     <div v-if="sessionStartOpen" class="modal-backdrop" role="presentation" @click.self="sessionStartOpen = false">
       <div class="shortcut-dialog" role="dialog" aria-modal="true" aria-label="远程创建会话">
         <button type="button" class="shortcut-close" aria-label="关闭" @click="sessionStartOpen = false">×</button>

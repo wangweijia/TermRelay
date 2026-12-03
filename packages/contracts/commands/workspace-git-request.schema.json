@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/workspace-git-request.schema.json",
+  "type": "object",
+  "required": ["requestId", "workspaceId", "action"],
+  "properties": {
+    "requestId": { "type": "string", "format": "uuid" },
+    "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "action": { "enum": ["status", "diff", "pull", "push"] },
+    "path": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^(?!\\.{1,2}(?:/|$))[^/\\u0000]+(?:/(?!\\.{1,2}(?:/|$))[^/\\u0000]+)*$" },
+    "staged": { "type": "boolean" },
+    "target": {
+      "type": "object",
+      "required": ["branch", "remote", "ref"],
+      "properties": {
+        "branch": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "remote": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "ref": { "type": "string", "minLength": 1, "maxLength": 1024 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    { "if": { "properties": { "action": { "const": "diff" } } }, "then": { "properties": { "path": true, "staged": true }, "required": ["path", "staged"] }, "else": { "properties": { "path": false, "staged": false } } },
+    { "if": { "properties": { "action": { "enum": ["pull", "push"] } } }, "then": { "properties": { "target": true }, "required": ["target"] }, "else": { "properties": { "target": false } } }
+  ]
+}

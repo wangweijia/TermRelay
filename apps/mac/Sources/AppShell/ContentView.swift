@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var sidebarTab: SessionSidebarTab = .active
     @State private var isPresentingNewSession = false
     @State private var isPresentingQuickActions = false
+    @State private var isPresentingGit = false
     @State private var sessionPendingClose: ManagedSession?
     @State private var historyPendingDelete: CopilotHistorySession?
     @State private var purgeHistoryData = false
@@ -38,6 +39,11 @@ struct ContentView: View {
                 .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: 900, minHeight: 600)
+        .toolbar {
+            Button { isPresentingGit = true } label: {
+                Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+        }
         .overlay(alignment: .topTrailing) {
             ApprovalToastCenter(selectedSessionID: $selectedSessionID)
                 .padding(.top, 12)
@@ -60,6 +66,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $isPresentingQuickActions) {
             QuickActionManageView()
+                .environmentObject(appModel)
+        }
+        .sheet(isPresented: $isPresentingGit) {
+            WorkspaceGitView(directory: selectedSession?.directory ?? appModel.workingDirectory)
                 .environmentObject(appModel)
         }
         .sheet(item: $historyPendingDelete) { archive in

@@ -1,4 +1,8 @@
 import { attachmentResultSchema, type AttachmentResultPayload } from '@termrelay/contracts';
+import {
+  workspaceGitAccessSchema, workspaceGitResultSchema,
+  type WorkspaceGitAccessPayload, type WorkspaceGitResultPayload,
+} from '@termrelay/contracts';
 import { Injectable } from '@nestjs/common';
 import type {
   CommandAckPayload,
@@ -65,7 +69,9 @@ export type ValidClientMessage =
   | { type: 'shortcut.run.update'; envelope: Envelope<ShortcutRunUpdatePayload> }
   | { type: 'shortcut.run.input.ack'; envelope: Envelope<ShortcutRunInputAckPayload> }
   | { type: 'attachment.result'; envelope: Envelope<AttachmentResultPayload> }
-  | { type: 'file.preview.result'; envelope: Envelope<FilePreviewResultPayload> };
+  | { type: 'file.preview.result'; envelope: Envelope<FilePreviewResultPayload> }
+  | { type: 'workspace.git.access'; envelope: Envelope<WorkspaceGitAccessPayload> }
+  | { type: 'workspace.git.result'; envelope: Envelope<WorkspaceGitResultPayload> };
 
 export type ProtocolValidationResult = SchemaValidationResult<ValidClientMessage>;
 
@@ -99,6 +105,8 @@ export class ProtocolValidator {
     'shortcut.run.input.ack': shortcutRunInputAckSchema,
     'attachment.result': attachmentResultSchema,
     'file.preview.result': filePreviewResultSchema,
+    'workspace.git.access': workspaceGitAccessSchema,
+    'workspace.git.result': workspaceGitResultSchema,
   });
 
   validate(input: unknown): ProtocolValidationResult {
@@ -116,6 +124,10 @@ export class ProtocolValidator {
     } else if ((envelope.type === 'file.preview.result' || envelope.type === 'attachment.result')) {
       if (!envelope.sessionId || envelope.seq !== undefined || envelope.commandId !== undefined) {
         return invalidContext(envelope, 'file.preview.result requires sessionId and must not include seq or commandId.');
+      }
+    } else if (envelope.type === 'workspace.git.access' || envelope.type === 'workspace.git.result') {
+      if (envelope.sessionId !== undefined || envelope.seq !== undefined || envelope.commandId !== undefined) {
+        return invalidContext(envelope, `${envelope.type} must not include sessionId, seq, or commandId.`);
       }
     } else if (envelope.type === 'shortcut.catalog' || envelope.type === 'shortcut.run.update'
       || envelope.type === 'shortcut.run.input.ack') {
