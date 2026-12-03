@@ -31,13 +31,34 @@ watch(() => relay.selectedSessionId, () => {
   if (relay.selectedSession) originFilter.value = relay.selectedSession.origin ?? 'local';
 });
 const listedSessions = computed(() => relay.sessions.filter(s => (s.origin ?? 'local') === originFilter.value));
-const deviceNames = computed(() => new Map(relay.devices.map(device => [device.id, device.name?.trim()])));
-const sessionRows = computed(() => listedSessions.value.map(session => ({
-  session,
-  name: relay.sessionDisplayName(session),
-  deviceName: deviceNames.value.get(session.deviceId) || '未知设备',
-  status: sessionRowStatus(session),
-})));
+type SessionRow = { session: SessionRecord; name: string; status: keyof typeof sessionStatuses };
+type DeviceSessionGroup = { id: string; name: string; rows: SessionRow[]; busyCount: number };
+const collapsedDevices = ref(new Set<string>());
+const sessionGroups = computed(() => {
+  const names = new Map(relay.devices.map(device => [device.id, device.name?.trim()]));
+  const groups = new Map<string, DeviceSessionGroup>();
+  for (const session of listedSessions.value) {
+    const id = session.deviceId;
+    let group = groups.get(id);
+    if (!group) {
+      group = { id, name: names.get(id) || '未知设备', rows: [], busyCount: 0 };
+      groups.set(id, group);
+    }
+    const status = sessionRowStatus(session);
+    group.rows.push({ session, name: relay.sessionDisplayName(session), status });
+    if (status === 'busy') group.busyCount += 1;
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+});
+
+watch([() => relay.selectedSessionId, () => relay.selectedSession?.deviceId], ([, deviceId]) => {
+  if (deviceId) collapsedDevices.value.delete(deviceId);
+});
+
+function toggleDevice(deviceId: string): void {
+  if (!collapsedDevices.value.delete(deviceId)) collapsedDevices.value.add(deviceId);
+}
+
 function sessionRowStatus(session: SessionRecord): keyof typeof sessionStatuses {
   const status = relay.sessionDisplayStatus(session);
   if (status !== 'running') return status;
@@ -163,48 +184,66 @@ onBeforeUnmount(() => {
 
         <SessionSourceSwitch v-model="originFilter" :manual-count="relay.sessions.filter(s => s.origin !== 'external').length" :project-count="relay.sessions.filter(s => s.origin === 'external').length" />
         <FinishedSessionCleanup :sessions="listedSessions" :scope="originFilter === 'external' ? '项目调用' : '手动会话'" />
-        <div v-if="listedSessions.length" class="session-list">
-          <div
-            v-for="{ session, name, deviceName, status } in sessionRows"
-            :key="session.id"
-            class="session-row"
-          >
+        <div v-if="sessionGroups.length" class="session-list">
+          <div v-for="group in sessionGroups" :key="group.id" class="session-device-group">
             <button
               type="button"
-              class="session-item"
-              :class="{ active: session.id === relay.selectedSessionId }"
-              :aria-current="session.id === relay.selectedSessionId ? 'true' : undefined"
-              @click="openSession(session.id)"
+              class="session-device-toggle"
+              :aria-expanded="!collapsedDevices.has(group.id)"
+              :aria-controls="`session-device-${encodeURIComponent(group.id)}`"
+              :aria-label="`${group.name}，${group.rows.length} 个会话${collapsedDevices.has(group.id) && group.busyCount ? `，${group.busyCount} 个任务运行中` : ''}`"
+              @click="toggleDevice(group.id)"
             >
-              <span class="session-title">
-                <strong :title="name">{{ name }}</strong>
-                <span class="session-status" :data-status="status">
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path v-if="status === 'busy'" d="m6 4 6 4-6 4z" fill="currentColor" />
-                    <circle v-else-if="status === 'idle'" cx="8" cy="8" r="4" />
-                    <path v-else-if="status === 'terminal'" d="m4 5 3 3-3 3m5 0h3" />
-                    <path v-else-if="status === 'starting' || status === 'stopping'" d="M8 3v5l3 2" />
-                    <path v-else-if="status === 'finished'" d="m4 8 3 3 5-6" />
-                    <path v-else-if="status === 'failed'" d="m5 5 6 6m0-6-6 6" />
-                    <path v-else d="M4 8h8" />
-                  </svg>
-                  {{ sessionStatuses[status] }}
-                </span>
+              <svg class="session-device-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="8" rx="1" /><path d="M8 11v3m-2.5 0h5" /></svg>
+              <span class="session-device-name" :title="group.name">{{ group.name }}</span>
+              <span v-if="collapsedDevices.has(group.id) && group.busyCount" class="session-device-busy"
+                :title="`${group.busyCount} 个任务运行中`">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 6 4-6 4z" fill="currentColor" /></svg>
+                {{ group.busyCount }}
               </span>
-              <span class="session-device">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="8" rx="1" /><path d="M8 11v3m-2.5 0h5" /></svg>
-                <span :title="deviceName">{{ deviceName }}</span>
-              </span>
-              <span v-if="session.origin === 'external'" class="session-project-meta"><span class="session-project-tag">{{ session.projectId }}</span><span>API 对话</span></span>
+              <span class="session-device-count">{{ group.rows.length }}</span>
             </button>
-            <button
-              v-if="session.status === 'finished' || session.status === 'failed'"
-              type="button"
-              class="session-delete"
-              :aria-label="`删除会话 ${name}`"
-              title="删除此会话"
-              @click="requestDelete(session)"
-            >删除</button>
+            <div :id="`session-device-${encodeURIComponent(group.id)}`" v-show="!collapsedDevices.has(group.id)" class="session-device-sessions">
+              <div
+                v-for="{ session, name, status } in group.rows"
+                :key="session.id"
+                class="session-row"
+              >
+                <button
+                  type="button"
+                  class="session-item"
+                  :class="{ active: session.id === relay.selectedSessionId }"
+                  :aria-current="session.id === relay.selectedSessionId ? 'true' : undefined"
+                  @click="openSession(session.id)"
+                >
+                  <span class="session-title">
+                    <strong :title="name">{{ name }}</strong>
+                    <span class="session-status" :data-status="status">
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path v-if="status === 'busy'" d="m6 4 6 4-6 4z" fill="currentColor" />
+                        <circle v-else-if="status === 'idle'" cx="8" cy="8" r="4" />
+                        <path v-else-if="status === 'terminal'" d="m4 5 3 3-3 3m5 0h3" />
+                        <path v-else-if="status === 'starting' || status === 'stopping'" d="M8 3v5l3 2" />
+                        <path v-else-if="status === 'finished'" d="m4 8 3 3 5-6" />
+                        <path v-else-if="status === 'failed'" d="m5 5 6 6m0-6-6 6" />
+                        <path v-else d="M4 8h8" />
+                      </svg>
+                      {{ sessionStatuses[status] }}
+                    </span>
+                  </span>
+                  <span v-if="session.origin === 'external'" class="session-project-meta"><span class="session-project-tag">{{ session.projectId }}</span><span>API 对话</span></span>
+                </button>
+                <button
+                  v-if="session.status === 'finished' || session.status === 'failed'"
+                  type="button"
+                  class="session-delete"
+                  :aria-label="`删除会话 ${name}`"
+                  title="删除此会话"
+                  @click="requestDelete(session)"
+                >删除</button>
+              </div>
+            </div>
           </div>
         </div>
         <div v-else class="empty-state">
