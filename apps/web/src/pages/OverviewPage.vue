@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import TerminalView from '../components/TerminalView.vue';
 import StructuredAgentView from '../components/StructuredAgentView.vue';
 import ApprovalInbox from '../components/ApprovalInbox.vue';
@@ -8,11 +8,14 @@ import SessionSourceSwitch from '../components/SessionSourceSwitch.vue';
 import SessionStartPanel from '../components/SessionStartPanel.vue';
 import WorkspaceGitPanel from '../components/WorkspaceGitPanel.vue';
 import FinishedSessionCleanup from '../components/FinishedSessionCleanup.vue';
-import { useRelayStore } from '../stores/relay';
+import { useWorkspaceSession } from '../router/useWorkspaceSession';
 import type { SessionRecord } from '../types';
 
-const relay = useRelayStore();
+const { relay, openSession } = useWorkspaceSession();
 const originFilter = ref<'local' | 'external'>('local');
+watch(() => relay.selectedSessionId, () => {
+  if (relay.selectedSession) originFilter.value = relay.selectedSession.origin ?? 'local';
+});
 const listedSessions = computed(() => relay.sessions.filter(s => (s.origin ?? 'local') === originFilter.value));
 const toastMessage = ref<string>();
 const sessionPendingDelete = ref<SessionRecord>();
@@ -74,10 +77,8 @@ watch(
   },
 );
 
-onMounted(() => void relay.initialize());
 onBeforeUnmount(() => {
   if (toastTimer !== undefined) window.clearTimeout(toastTimer);
-  relay.stop();
 });
 </script>
 
@@ -123,7 +124,7 @@ onBeforeUnmount(() => {
               type="button"
               class="session-item"
               :class="{ active: session.id === relay.selectedSessionId }"
-              @click="relay.selectSession(session.id)"
+              @click="openSession(session.id)"
             >
               <span class="session-title">
                 <strong>{{ relay.sessionDisplayName(session) }}</strong>
@@ -235,7 +236,7 @@ onBeforeUnmount(() => {
     <div v-if="sessionStartOpen" class="modal-backdrop" role="presentation" @click.self="sessionStartOpen = false">
       <div class="shortcut-dialog" role="dialog" aria-modal="true" aria-label="远程创建会话">
         <button type="button" class="shortcut-close" aria-label="关闭" @click="sessionStartOpen = false">×</button>
-        <SessionStartPanel @created="sessionStartOpen = false; originFilter = 'local'" />
+        <SessionStartPanel @created="sessionStartOpen = false; openSession($event)" />
       </div>
     </div>
 

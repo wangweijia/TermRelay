@@ -625,7 +625,7 @@ function submitAnswers(item: TimelineItem): void {
           <strong>待办 {{ todo.pending.length }}</strong>
           <template v-if="todo.pauseReason">
             <span>{{ todoPauseLabel[todo.pauseReason] }}</span>
-            <button type="button" :disabled="!interactive || turnActive" @click="emit('updateTodo', { action: 'resume' })">继续执行</button>
+            <button type="button" :disabled="!interactive || turnActive" @click="emit('updateTodo', { action: 'resume' })">{{ todo.pending.length ? '继续执行待办' : '清除暂停' }}</button>
           </template>
         </div>
         <div v-if="todo.running" class="session-todo-running">

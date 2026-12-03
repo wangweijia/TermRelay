@@ -592,7 +592,7 @@ private struct StructuredAgentSessionView: View {
                 Spacer()
                 if let reason = session.todo.pauseReason {
                     Text(reason.label).foregroundStyle(.secondary)
-                    Button("继续执行") { applyTodoUpdate(.resume) }
+                    Button(session.todo.pending.isEmpty ? "清除暂停" : "继续执行待办") { applyTodoUpdate(.resume) }
                         .disabled(session.state != .ready)
                 }
             }

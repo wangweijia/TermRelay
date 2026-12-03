@@ -211,6 +211,9 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private func updateTodoState(_ update: (inout SessionTodo) -> Void) {
         var snapshot = todo
         update(&snapshot)
+        if snapshot.pending.isEmpty {
+            snapshot.pauseReason = nil
+        }
         snapshot.revision += 1
         todo = snapshot
         todoHandler(id, snapshot)

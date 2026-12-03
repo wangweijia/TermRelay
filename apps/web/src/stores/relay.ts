@@ -6,9 +6,7 @@ import { visiblePendingApprovals } from '../approval-inbox';
 import { createUuid } from '../uuid';
 import {
   deleteSessionCache,
-  loadSelectedSessionCache,
   loadSessionCache,
-  saveSelectedSession,
   saveSessionCache,
 } from '../cache/relay-cache';
 import type {
@@ -56,6 +54,7 @@ export const useRelayStore = defineStore('relay', {
     historyAccessOrder: [] as string[],
     connectionState: 'disconnected' as ConnectionState,
     loadingSessions: false,
+    sessionsLoaded: false,
     loadingHistory: false,
     loadingOlderHistory: false,
     error: undefined as string | undefined,
@@ -99,24 +98,8 @@ export const useRelayStore = defineStore('relay', {
       window.addEventListener('focus', this.checkForegroundTurns);
       document.addEventListener('visibilitychange', this.checkForegroundTurns);
       try { this.turnReceipts = restoreTurnReceipts(localStorage.getItem(TURN_RECEIPTS_KEY)); } catch { /* Storage is optional. */ }
-      try {
-        const cached = await loadSelectedSessionCache();
-        if (cached) {
-          this.selectedSessionId = cached.sessionId;
-          if (cached.session) this.sessions = [cached.session];
-          this.eventsBySession[cached.sessionId] = cached.events;
-          this.hasOlderBySession[cached.sessionId] = (cached.events[0]?.seq ?? 0) > 0;
-          this.lastSeqBySession[cached.sessionId] = cached.lastSeq;
-          this.touchHistory(cached.sessionId);
-        }
-      } catch {
-        // IndexedDB is an optional fast path; private browsing or browser policy may disable it.
-      }
       await this.refreshSessions();
       await this.loadNotificationSettings();
-      if (!this.selectedSessionId && this.sessions[0]) {
-        await this.selectSession(this.sessions[0].id);
-      }
       this.connect();
       this.scheduleRefresh();
     },
@@ -134,6 +117,8 @@ export const useRelayStore = defineStore('relay', {
       this.socket?.close(1000, 'page closed');
       this.socket = undefined;
       this.connectionState = 'disconnected';
+      this.sessionsLoaded = false;
+      this.clearSessionSelection();
     },
 
     async refreshSessions(): Promise<void> {
@@ -151,14 +136,16 @@ export const useRelayStore = defineStore('relay', {
           throw new Error(`设备列表请求失败 (${devicesResponse.status})`);
         }
         if (!approvalsResponse.ok) throw new Error(`审批列表请求失败 (${approvalsResponse.status})`);
-        const incoming = await sessionsResponse.json() as SessionRecord[];
+        const [incoming, devices, approvals] = await Promise.all([
+          sessionsResponse.json() as Promise<SessionRecord[]>,
+          devicesResponse.json() as Promise<DeviceRecord[]>,
+          approvalsResponse.json() as Promise<PendingApprovalRecord[]>,
+        ]);
         const previousSessions = this.sessions;
         const previousByID = new Map(previousSessions.map(session => [session.id, session]));
         this.sessions = incoming.map(session => latestSessionTodo(session, previousByID.get(session.id)));
-        this.devices = (await devicesResponse.json()) as DeviceRecord[];
-        this.pendingApprovals = visiblePendingApprovals(
-          (await approvalsResponse.json()) as PendingApprovalRecord[], this.sessions,
-        );
+        this.devices = devices;
+        this.pendingApprovals = visiblePendingApprovals(approvals, this.sessions);
         const stillPending = new Set(this.pendingApprovals.map((item) => item.approvalId));
         for (const approvalId of Object.keys(this.resolvingApprovals)) {
           if (!stillPending.has(approvalId)) delete this.resolvingApprovals[approvalId];
@@ -170,11 +157,7 @@ export const useRelayStore = defineStore('relay', {
           ...(this.selectedSessionId ? [this.selectedSessionId] : []),
         ].filter((id) => !remaining.has(id)));
         if (this.selectedSessionId && removed.has(this.selectedSessionId)) {
-          const previous = previousSessions.find((item) => item.id === this.selectedSessionId);
-          if (previous) this.sendSubscription('session.unsubscribe', previous, {});
-          this.selectedSessionId = undefined;
-          this.selectionVersion += 1;
-          this.loadingHistory = false;
+          this.clearSessionSelection(previousByID.get(this.selectedSessionId));
         }
         for (const id of removed) {
           delete this.eventsBySession[id];
@@ -188,14 +171,21 @@ export const useRelayStore = defineStore('relay', {
         this.removeSessionTurnReceipts(new Set(Object.values(this.turnReceipts)
           .map(record => record.sessionId).filter(id => !remaining.has(id))));
         this.error = undefined;
-        if (!this.selectedSessionId && this.sessions[0]) {
-          await this.selectSession(this.sessions[0].id);
-        }
+        this.sessionsLoaded = !this.stopped;
       } catch (error: unknown) {
         this.error = describeError(error);
       } finally {
         this.loadingSessions = false;
       }
+    },
+
+    clearSessionSelection(previous?: SessionRecord): void {
+      if (!this.selectedSessionId) return;
+      const session = previous ?? this.selectedSession;
+      if (session) this.sendSubscription('session.unsubscribe', session, {});
+      this.selectedSessionId = undefined;
+      this.selectionVersion += 1;
+      this.loadingHistory = false;
     },
 
     async selectSession(sessionId: string): Promise<void> {
@@ -217,7 +207,6 @@ export const useRelayStore = defineStore('relay', {
       this.selectedSessionId = sessionId;
       this.touchHistory(sessionId);
       this.evictInactiveHistories();
-      void saveSelectedSession(sessionId).catch(() => undefined);
       const version = ++this.selectionVersion;
       if (hasInMemoryHistory) {
         this.loadingHistory = false;
@@ -288,7 +277,7 @@ export const useRelayStore = defineStore('relay', {
       }
     },
 
-    async deleteSession(sessionId: string, purge: boolean, selectNext = true): Promise<boolean> {
+    async deleteSession(sessionId: string, purge: boolean): Promise<boolean> {
       const session = this.sessions.find((item) => item.id === sessionId);
       if (!session || !['finished', 'failed'].includes(session.status)) {
         this.error = '只能删除已经结束的会话。';
@@ -304,12 +293,7 @@ export const useRelayStore = defineStore('relay', {
           throw new Error(await responseError(response, '删除会话失败'));
         }
 
-        if (this.selectedSessionId === sessionId) {
-          this.sendSubscription('session.unsubscribe', session, {});
-          this.selectedSessionId = undefined;
-          this.selectionVersion += 1;
-          this.loadingHistory = false;
-        }
+        if (this.selectedSessionId === sessionId) this.clearSessionSelection(session);
         this.sessions = this.sessions.filter((item) => item.id !== sessionId);
         this.removeSessionTurnReceipts(new Set([sessionId]));
         delete this.eventsBySession[sessionId];
@@ -322,9 +306,6 @@ export const useRelayStore = defineStore('relay', {
         this.commandStatus = undefined;
         this.error = undefined;
 
-        if (selectNext && !this.selectedSessionId && this.sessions[0]) {
-          await this.selectSession(this.sessions[0].id);
-        }
         return true;
       } catch (error: unknown) {
         this.error = describeError(error);

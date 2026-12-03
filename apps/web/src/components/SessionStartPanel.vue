@@ -64,7 +64,6 @@ async function applyResult(value: Result): Promise<void> {
   result.value = value;
   if (value.status === 'completed') {
     await relay.refreshSessions();
-    await relay.selectSession(value.id);
     window.localStorage.removeItem(storageKey);
     pending.value = undefined;
     emit('created', value.id);
