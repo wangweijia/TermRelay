@@ -69,6 +69,13 @@ final class WorkspaceGitTests: XCTestCase {
         XCTAssertEqual(target, WorkspaceGitTarget(branch: "refs/heads/main", remote: "origin", ref: "refs/heads/main"))
         try commit(in: peer, message: "peer change")
         try git(["push"], in: peer)
+        try git(["push", "origin", "HEAD:refs/heads/new-remote-branch"], in: peer)
+        let overview = try await service.run(.overview(fetch: true), in: local, requireRoot: true).snapshot
+        XCTAssertEqual(overview?.fetchState, "updated")
+        XCTAssertEqual(overview?.behind, 1)
+        XCTAssertEqual(overview?.remotes, ["origin"])
+        XCTAssertEqual(overview?.localBranches, ["main"])
+        XCTAssertEqual(overview?.remoteBranches, ["origin/main", "origin/new-remote-branch"])
         _ = try await service.run(.pull(target), in: local, requireRoot: true)
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: local), try git(["rev-parse", "HEAD"], in: peer))
 
@@ -86,6 +93,43 @@ final class WorkspaceGitTests: XCTestCase {
         await expect(.failed) { _ = try await service.run(.push(target), in: local, requireRoot: true) }
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: local), localHead)
         XCTAssertEqual(try git(["rev-parse", "refs/heads/main"], in: remote), remoteHead)
+    }
+
+    func testStagesAndCommitsOnlyTheReviewedIndex() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try git(["init", "-b", "main"], in: directory)
+        try git(["config", "user.name", "Test"], in: directory)
+        try git(["config", "user.email", "test@example.invalid"], in: directory)
+        try git(["config", "commit.gpgSign", "false"], in: directory)
+        try git(["config", "core.hooksPath", "/dev/null"], in: directory)
+        let file = directory.appendingPathComponent("first.txt")
+        try write("original staged content\n", to: file)
+        try write("untracked\n", to: directory.appendingPathComponent("second.txt"))
+        let service = WorkspaceGit()
+
+        _ = try await service.run(.stage("first.txt"), in: directory)
+        _ = try await service.run(.unstage("first.txt"), in: directory)
+        XCTAssertEqual(try git(["status", "--porcelain"], in: directory), "?? first.txt\n?? second.txt\n")
+        _ = try await service.run(.stage("first.txt"), in: directory)
+        let initial = try await service.run(.overview(fetch: true), in: directory).snapshot
+        XCTAssertEqual(initial?.fetchState, "no_remotes")
+        let staleToken = try XCTUnwrap(initial?.commitToken)
+
+        try write("reviewed staged content\n", to: file)
+        _ = try await service.run(.stage("first.txt"), in: directory)
+        await expect(.stagedChangesChanged) {
+            _ = try await service.run(.commit("stale commit", token: staleToken), in: directory)
+        }
+        let updated = try await service.run(.overview(fetch: false), in: directory).snapshot
+        let token = try XCTUnwrap(updated?.commitToken)
+        let diff = try await service.run(.diff("first.txt", staged: true), in: directory).diff
+        XCTAssertTrue(diff?.contains("+reviewed staged content") == true)
+
+        try write("unstaged content\n", to: file)
+        _ = try await service.run(.commit("Commit reviewed changes", token: token), in: directory)
+        XCTAssertEqual(try git(["show", "HEAD:first.txt"], in: directory), "reviewed staged content\n")
+        XCTAssertEqual(try git(["status", "--porcelain"], in: directory), " M first.txt\n?? second.txt\n")
     }
 
     private func expect(_ expected: WorkspaceGitError, _ operation: () async throws -> Void) async {

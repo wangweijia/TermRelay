@@ -1809,18 +1809,23 @@ export interface WorkspaceGitAccessPayload {
 }
 export interface WorkspaceGitTarget { branch: string; remote: string; ref: string; }
 export type WorkspaceGitAction =
-  | { action: 'status' }
+  | { action: 'status'; fetch?: boolean }
   | { action: 'diff'; path: string; staged: boolean }
+  | { action: 'stage' | 'unstage'; path: string }
+  | { action: 'commit'; message: string; commitToken: string }
   | { action: 'pull' | 'push'; target: WorkspaceGitTarget };
 export type WorkspaceGitRequestPayload = WorkspaceGitAction & { requestId: string; workspaceId: string };
 export interface WorkspaceGitFile { path: string; code: string; }
 export interface WorkspaceGitSnapshot {
   branch: string; upstream?: string; ahead?: number; behind?: number; target?: WorkspaceGitTarget;
+  fetchState?: 'updated' | 'failed' | 'no_remotes';
+  remotes?: string[]; localBranches?: string[]; remoteBranches?: string[]; branchesTruncated?: boolean;
+  commitToken?: string;
   files: WorkspaceGitFile[]; truncated: boolean;
 }
 export interface WorkspaceGitResultPayload {
   requestId: string; workspaceId: string;
-  outcome: 'ok' | 'forbidden' | 'not_repository' | 'busy' | 'target_changed' | 'too_large' | 'timeout' | 'failed';
+  outcome: 'ok' | 'forbidden' | 'not_repository' | 'busy' | 'target_changed' | 'staged_changes_changed' | 'too_large' | 'timeout' | 'failed';
   snapshot?: WorkspaceGitSnapshot; diff?: string;
 }
 
@@ -3623,9 +3628,15 @@ export const workspaceGitRequestSchema = {
       "enum": [
         "status",
         "diff",
+        "stage",
+        "unstage",
+        "commit",
         "pull",
         "push"
       ]
+    },
+    "fetch": {
+      "type": "boolean"
     },
     "path": {
       "type": "string",
@@ -3635,6 +3646,16 @@ export const workspaceGitRequestSchema = {
     },
     "staged": {
       "type": "boolean"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?![\\s\\S]*\\u0000)[\\s\\S]*\\S[\\s\\S]*$"
+    },
+    "commitToken": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     },
     "target": {
       "type": "object",
@@ -3669,24 +3690,88 @@ export const workspaceGitRequestSchema = {
       "if": {
         "properties": {
           "action": {
+            "enum": [
+              "diff",
+              "stage",
+              "unstage"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "path": true
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "else": {
+        "properties": {
+          "path": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
             "const": "diff"
           }
         }
       },
       "then": {
         "properties": {
-          "path": true,
           "staged": true
         },
         "required": [
-          "path",
           "staged"
         ]
       },
       "else": {
         "properties": {
-          "path": false,
           "staged": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "not": {
+              "const": "status"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fetch": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "commit"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "message": true,
+          "commitToken": true
+        },
+        "required": [
+          "message",
+          "commitToken"
+        ]
+      },
+      "else": {
+        "properties": {
+          "message": false,
+          "commitToken": false
         }
       }
     },
@@ -3744,6 +3829,7 @@ export const workspaceGitResultSchema = {
         "not_repository",
         "busy",
         "target_changed",
+        "staged_changes_changed",
         "too_large",
         "timeout",
         "failed"
@@ -3772,6 +3858,29 @@ export const workspaceGitResultSchema = {
         "behind": {
           "type": "integer",
           "minimum": 0
+        },
+        "fetchState": {
+          "enum": [
+            "updated",
+            "failed",
+            "no_remotes"
+          ]
+        },
+        "remotes": {
+          "$ref": "#/$defs/names"
+        },
+        "localBranches": {
+          "$ref": "#/$defs/names"
+        },
+        "remoteBranches": {
+          "$ref": "#/$defs/names"
+        },
+        "branchesTruncated": {
+          "type": "boolean"
+        },
+        "commitToken": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "target": {
           "type": "object",
@@ -3834,6 +3943,17 @@ export const workspaceGitResultSchema = {
     }
   },
   "additionalProperties": false,
+  "$defs": {
+    "names": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    }
+  },
   "allOf": [
     {
       "anyOf": [

@@ -92,3 +92,28 @@ test('a Mac can publish an open project for Git sync and remove it when closed',
   assert.deepEqual(service.list(), []);
   await assert.rejects(service.run('mac', 'project', push), { status: 403 });
 });
+
+test('forwards fetch status and staged commits using typed actions', async () => {
+  const { service, client, sent, publish } = setup();
+  publish('write');
+  const token = 'a'.repeat(64);
+  const status = service.run('mac', 'project', { action: 'status', fetch: true });
+  assert.equal(sent[0]?.payload.action === 'status' && sent[0].payload.fetch, true);
+  const snapshot = {
+    branch: 'main', files: [], truncated: false, fetchState: 'updated' as const,
+    remotes: ['origin'], localBranches: ['main'], remoteBranches: ['origin/main'], commitToken: token,
+  };
+  assert.equal(service.accept(client, envelope('workspace.git.result', {
+    requestId: sent[0]!.payload.requestId, workspaceId: 'project', outcome: 'ok', snapshot,
+  })), true);
+  assert.deepEqual((await status).snapshot, snapshot);
+
+  await assert.rejects(service.run('mac', 'project', { action: 'commit', message: '  ', commitToken: token }), { status: 400 });
+  await assert.rejects(service.run('mac', 'project', { action: 'stage', path: '../other' }), { status: 400 });
+  const commit = service.run('mac', 'project', { action: 'commit', message: 'Commit staged changes', commitToken: token });
+  assert.equal(sent[1]?.payload.action, 'commit');
+  assert.equal(service.accept(client, envelope('workspace.git.result', {
+    requestId: sent[1]!.payload.requestId, workspaceId: 'project', outcome: 'staged_changes_changed',
+  })), true);
+  await assert.rejects(commit, { status: 409 });
+});

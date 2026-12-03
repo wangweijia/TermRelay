@@ -6,7 +6,7 @@
   "properties": {
     "requestId": { "type": "string", "format": "uuid" },
     "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "outcome": { "enum": ["ok", "forbidden", "not_repository", "busy", "target_changed", "too_large", "timeout", "failed"] },
+    "outcome": { "enum": ["ok", "forbidden", "not_repository", "busy", "target_changed", "staged_changes_changed", "too_large", "timeout", "failed"] },
     "snapshot": {
       "type": "object",
       "required": ["branch", "files", "truncated"],
@@ -15,6 +15,12 @@
         "upstream": { "type": "string", "maxLength": 2048 },
         "ahead": { "type": "integer", "minimum": 0 },
         "behind": { "type": "integer", "minimum": 0 },
+        "fetchState": { "enum": ["updated", "failed", "no_remotes"] },
+        "remotes": { "$ref": "#/$defs/names" },
+        "localBranches": { "$ref": "#/$defs/names" },
+        "remoteBranches": { "$ref": "#/$defs/names" },
+        "branchesTruncated": { "type": "boolean" },
+        "commitToken": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "target": {
           "type": "object",
           "required": ["branch", "remote", "ref"],
@@ -45,6 +51,13 @@
     "diff": { "type": "string", "maxLength": 131072 }
   },
   "additionalProperties": false,
+  "$defs": {
+    "names": {
+      "type": "array",
+      "maxItems": 100,
+      "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+    }
+  },
   "allOf": [
     { "anyOf": [{ "properties": { "snapshot": false } }, { "properties": { "diff": false } }] },
     { "if": { "properties": { "outcome": { "not": { "const": "ok" } } } }, "then": { "properties": { "snapshot": false, "diff": false } } }

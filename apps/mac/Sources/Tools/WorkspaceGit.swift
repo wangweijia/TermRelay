@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -24,6 +25,12 @@ struct WorkspaceGitSnapshot: Codable, Sendable {
     var ahead: Int?
     var behind: Int?
     var target: WorkspaceGitTarget?
+    var fetchState: String?
+    var remotes: [String]?
+    var localBranches: [String]?
+    var remoteBranches: [String]?
+    var branchesTruncated: Bool?
+    var commitToken: String?
     var files: [WorkspaceGitFile] = []
     var truncated = false
 }
@@ -38,24 +45,36 @@ struct WorkspaceGitRequest: Decodable, Sendable {
         requestId = try fields.decode(String.self, forKey: .requestId)
         workspaceId = try fields.decode(String.self, forKey: .workspaceId)
         switch try fields.decode(String.self, forKey: .action) {
-        case "status": action = .status
+        case "status":
+            if let fetch = try fields.decodeIfPresent(Bool.self, forKey: .fetch) { action = .overview(fetch: fetch) }
+            else { action = .status }
         case "diff": action = .diff(try fields.decode(String.self, forKey: .path),
                                     staged: try fields.decode(Bool.self, forKey: .staged))
+        case "stage": action = .stage(try fields.decode(String.self, forKey: .path))
+        case "unstage": action = .unstage(try fields.decode(String.self, forKey: .path))
+        case "commit": action = .commit(
+            try fields.decode(String.self, forKey: .message),
+            token: try fields.decode(String.self, forKey: .commitToken)
+        )
         case "pull": action = .pull(try fields.decode(WorkspaceGitTarget.self, forKey: .target))
         case "push": action = .push(try fields.decode(WorkspaceGitTarget.self, forKey: .target))
         default: throw WorkspaceGitError.failed
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case requestId, workspaceId, action, path, staged, target }
+    private enum CodingKeys: String, CodingKey {
+        case requestId, workspaceId, action, fetch, path, staged, target, message, commitToken
+    }
 }
 
 enum WorkspaceGitAction: Sendable {
-    case status, diff(String, staged: Bool), pull(WorkspaceGitTarget), push(WorkspaceGitTarget)
+    case status, overview(fetch: Bool), diff(String, staged: Bool)
+    case stage(String), unstage(String), commit(String, token: String)
+    case pull(WorkspaceGitTarget), push(WorkspaceGitTarget)
 
     var writes: Bool {
         switch self {
-        case .pull, .push: true
+        case .stage, .unstage, .commit, .pull, .push: true
         default: false
         }
     }
@@ -71,6 +90,7 @@ enum WorkspaceGitError: String, Error, LocalizedError, Codable, Sendable {
     case forbidden, busy, timeout, failed
     case notRepository = "not_repository"
     case targetChanged = "target_changed"
+    case stagedChangesChanged = "staged_changes_changed"
     case tooLarge = "too_large"
 
     var errorDescription: String? {
@@ -79,6 +99,7 @@ enum WorkspaceGitError: String, Error, LocalizedError, Codable, Sendable {
         case .notRepository: "未找到 Git 仓库，或仓库根目录已变化。"
         case .busy: "仓库正在执行 Git 操作，请稍后刷新。"
         case .targetChanged: "分支或上游已变化，请刷新后重试。"
+        case .stagedChangesChanged: "分支或暂存内容已变化，请刷新并重新确认提交。"
         case .tooLarge: "Git 输出超出显示限制，请在终端查看。"
         case .timeout: "Git 操作超时，请先刷新状态再重试。"
         case .failed: "Git 操作失败。请在终端检查 Git、认证或分支状态。"
@@ -158,20 +179,26 @@ actor WorkspaceGit {
     private static func execute(_ action: WorkspaceGitAction, root: URL) throws -> WorkspaceGitOutput {
         do {
             switch action {
-            case .status:
-                let data = try GitProcess.run(
-                    ["status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--no-renames",
-                     "--untracked-files=all", "--ignore-submodules=dirty"], in: root, limit: 512 * 1024
-                )
-                var snapshot = parseStatus(data)
+            case .status, .overview:
+                var fetchState: String?
+                if case .overview(fetch: true) = action {
+                    fetchState = try fetchRemotes(in: root)
+                }
+                var snapshot = try status(in: root)
                 if snapshot.upstream != nil { snapshot.target = try target(in: root) }
+                if case .overview = action {
+                    snapshot.fetchState = fetchState
+                    snapshot.remotes = try remoteNames(in: root)
+                    let local = try branchNames(prefix: "refs/heads/", in: root)
+                    let remote = try branchNames(prefix: "refs/remotes/", in: root)
+                    snapshot.localBranches = local.names
+                    snapshot.remoteBranches = remote.names
+                    snapshot.branchesTruncated = local.truncated || remote.truncated
+                    snapshot.commitToken = try stagedToken(in: root)
+                }
                 return WorkspaceGitOutput(snapshot: snapshot, root: root)
             case .diff(let path, let staged):
-                guard path.utf8.count <= 4096, !path.contains("\0"),
-                      path.split(separator: "/", omittingEmptySubsequences: false)
-                        .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
-                    throw WorkspaceGitError.forbidden
-                }
+                try validatePath(path)
                 let data = try GitProcess.run(
                     ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--submodule=short",
                      "--ignore-submodules=dirty"] + (staged ? ["--cached"] : []) + ["--", path],
@@ -180,6 +207,24 @@ actor WorkspaceGit {
                 let diff = String(decoding: data, as: UTF8.self)
                 guard diff.utf8.count <= 128 * 1024 else { throw WorkspaceGitError.tooLarge }
                 return WorkspaceGitOutput(diff: diff)
+            case .stage(let path), .unstage(let path):
+                try validatePath(path)
+                guard let file = try status(in: root, path: path).files.first(where: { $0.path == path }),
+                      !file.conflicted else { throw WorkspaceGitError.stagedChangesChanged }
+                if case .stage = action {
+                    _ = try GitProcess.run(["add", "--", path], in: root)
+                } else {
+                    _ = try GitProcess.run(["reset", "--quiet", "--", path], in: root)
+                }
+                return WorkspaceGitOutput()
+            case .commit(let message, let token):
+                guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !message.contains("\0"), message.unicodeScalars.count <= 4096 else {
+                    throw WorkspaceGitError.forbidden
+                }
+                guard try stagedToken(in: root) == token else { throw WorkspaceGitError.stagedChangesChanged }
+                _ = try GitProcess.run(["commit", "-m", message], in: root, seconds: 25)
+                return WorkspaceGitOutput()
             case .pull(let expected), .push(let expected):
                 guard let actual = try target(in: root), actual == expected else {
                     throw WorkspaceGitError.targetChanged
@@ -198,6 +243,69 @@ actor WorkspaceGit {
         } catch is GitProcess.Exit {
             throw WorkspaceGitError.failed
         }
+    }
+
+    private static func validatePath(_ path: String) throws {
+        guard path.utf8.count <= 4096, !path.contains("\0"),
+              path.split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw WorkspaceGitError.forbidden
+        }
+    }
+
+    private static func status(in root: URL, path: String? = nil) throws -> WorkspaceGitSnapshot {
+        let args = ["status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--no-renames",
+                    "--untracked-files=all", "--ignore-submodules=dirty"]
+        return try parseStatus(GitProcess.run(args + (path.map { ["--", $0] } ?? []), in: root, limit: 512 * 1024))
+    }
+
+    private static func fetchRemotes(in root: URL) throws -> String {
+        guard try !GitProcess.run(["remote"], in: root, limit: 128 * 1024).isEmpty else { return "no_remotes" }
+        do {
+            _ = try GitProcess.run(["fetch", "--all", "--prune", "--no-prune-tags", "--no-recurse-submodules", "--no-auto-maintenance"],
+                                   in: root, limit: 128 * 1024, seconds: 25)
+            return "updated"
+        } catch {
+            try Task.checkCancellation()
+            return "failed"
+        }
+    }
+
+    private static func remoteNames(in root: URL) throws -> [String] {
+        try GitProcess.run(["remote"], in: root, limit: 128 * 1024).split(separator: 10)
+            .compactMap { $0.count <= 512 ? String(data: $0, encoding: .utf8) : nil }
+            .prefix(100).map { $0 }
+    }
+
+    private static func branchNames(prefix: String, in root: URL) throws -> (names: [String], truncated: Bool) {
+        let data = try GitProcess.run(["for-each-ref", "--count=101", "--format=%(refname)%00%(symref)", prefix],
+                                      in: root, limit: 512 * 1024)
+        let rows = data.split(separator: 10)
+        let names = rows.compactMap { row -> String? in
+            let fields = row.split(separator: 0, omittingEmptySubsequences: false)
+            guard fields.count == 2, fields[1].isEmpty, let ref = String(data: fields[0], encoding: .utf8),
+                  ref.hasPrefix(prefix) else { return nil }
+            let name = String(ref.dropFirst(prefix.count))
+            return name.utf8.count <= 512 ? name : nil
+        }
+        return (Array(names.prefix(100)), rows.count == 101)
+    }
+
+    private static func stagedToken(in root: URL) throws -> String? {
+        let status = try GitProcess.run(
+            ["diff", "--cached", "--raw", "--no-abbrev", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
+             "--ignore-submodules=none"], in: root, limit: 512 * 1024
+        )
+        guard !status.isEmpty else { return nil }
+        let branch: Data
+        do {
+            branch = try GitProcess.run(["symbolic-ref", "--quiet", "HEAD"], in: root)
+        } catch GitProcess.Exit.nonzero(1) { return nil }
+        let head: Data
+        do {
+            head = try GitProcess.run(["rev-parse", "--verify", "--quiet", "HEAD"], in: root)
+        } catch GitProcess.Exit.nonzero(1) { head = Data() }
+        return SHA256.hash(data: branch + head + status).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func target(in root: URL) throws -> WorkspaceGitTarget? {

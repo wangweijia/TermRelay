@@ -65,11 +65,13 @@ export class WorkspaceGitService implements OnModuleDestroy {
     };
     const validated = this.validator.validate(envelope);
     if (!validated.ok) throw new BadRequestException(validated.detail);
-    const { action } = validated.message.envelope.payload;
+    const payload = validated.message.envelope.payload;
+    const { action } = payload;
     const client = this.registry.getClient(deviceId);
     if (!client) throw new ServiceUnavailableException('Mac is offline');
     const access = this.access.get(client)?.get(workspaceId)?.access;
-    const writes = action === 'pull' || action === 'push';
+    const writes = action !== 'status' && action !== 'diff';
+    const longerOperation = writes || (payload.action === 'status' && payload.fetch);
     if (!access) throw new ForbiddenException('Git project is not open on this Mac');
     // Older Mac clients can still advertise read-only projects.
     if (writes && access === 'read') throw new ForbiddenException('This Mac client only supports viewing this Git project');
@@ -81,7 +83,7 @@ export class WorkspaceGitService implements OnModuleDestroy {
         reject(new GatewayTimeoutException(writes
           ? 'Mac did not confirm the Git operation; refresh before retrying'
           : 'Mac did not respond to the Git request'));
-      }, writes ? 55_000 : 35_000);
+      }, longerOperation ? 55_000 : 35_000);
       timer.unref();
       this.pending.set(requestId, { client, deviceId, workspaceId, action, resolve, reject, timer });
       try {
@@ -98,10 +100,11 @@ export class WorkspaceGitService implements OnModuleDestroy {
       case 'not_repository': throw new NotFoundException('Git worktree root is no longer available on this Mac');
       case 'busy': throw new ConflictException('Another Git operation is running in this repository');
       case 'target_changed': throw new ConflictException('Branch or upstream changed; refresh before retrying');
+      case 'staged_changes_changed': throw new ConflictException('Branch or staged changes changed; refresh before retrying');
       case 'too_large': throw new BadRequestException('Git output exceeds the display limit');
       case 'timeout': throw new GatewayTimeoutException('Git timed out; refresh before retrying');
       case 'failed': throw new BadGatewayException(writes
-        ? 'Git failed on the Mac. Check authentication or branch state in the terminal.'
+        ? 'Git failed on the Mac. Check the index, Git configuration or authentication in the terminal.'
         : 'Git failed on the Mac. Check the repository and Git installation.');
     }
   }
