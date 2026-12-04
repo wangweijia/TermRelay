@@ -132,6 +132,33 @@ final class WorkspaceGitTests: XCTestCase {
         XCTAssertEqual(try git(["status", "--porcelain"], in: directory), " M first.txt\n?? second.txt\n")
     }
 
+    func testStageAllStagesAddedModifiedAndDeletedFilesWithoutCommitting() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try git(["init", "-b", "main"], in: directory)
+        let modified = directory.appendingPathComponent("modified.txt")
+        let deleted = directory.appendingPathComponent("deleted.txt")
+        try write("before\n", to: modified)
+        try write("before\n", to: deleted)
+        try write("*.ignored\n", to: directory.appendingPathComponent(".gitignore"))
+        try git(["add", "--all"], in: directory)
+        try commit(in: directory)
+        let head = try git(["rev-parse", "HEAD"], in: directory)
+        try write("after\n", to: modified)
+        try FileManager.default.removeItem(at: deleted)
+        try write("new\n", to: directory.appendingPathComponent("added.txt"))
+        try write("ignored\n", to: directory.appendingPathComponent("local.ignored"))
+
+        let service = WorkspaceGit()
+        _ = try await service.run(.stageAll, in: directory, requireRoot: true)
+        let result = try await service.run(.overview(fetch: false, stageAll: true), in: directory)
+        let snapshot = try XCTUnwrap(result.snapshot)
+        XCTAssertEqual(snapshot.stageAll, true)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: snapshot.files.map { ($0.path, $0.code) }),
+                       ["added.txt": "A.", "modified.txt": "M.", "deleted.txt": "D."])
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: directory), head)
+    }
+
     private func expect(_ expected: WorkspaceGitError, _ operation: () async throws -> Void) async {
         do {
             try await operation()

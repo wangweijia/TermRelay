@@ -28,6 +28,9 @@ const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 const key = (item: Workspace) => JSON.stringify([item.deviceId, item.workspaceId]);
 const supportsChanges = computed(() => workspace.value?.access === 'write' && snapshot.value?.remotes !== undefined);
 const hasConflicts = computed(() => snapshot.value?.files.some(file => conflicts.has(file.code)));
+const canStageAll = computed(() => !hasConflicts.value && !!(
+  snapshot.value?.truncated || snapshot.value?.files.some(file => file.code[1] !== '.')
+));
 
 async function request<T>(url: string, action?: WorkspaceGitAction): Promise<T> {
   const response = await fetch(url, {
@@ -79,7 +82,7 @@ function clearStatus() {
 async function readStatus(fetch = false) {
   fetching.value = fetch;
   try {
-    snapshot.value = (await run({ action: 'status', fetch })).snapshot;
+    snapshot.value = (await run({ action: 'status', fetch, stageAll: true })).snapshot;
     if (fetch) fetchState.value = snapshot.value?.fetchState;
   } finally {
     fetching.value = false;
@@ -131,10 +134,11 @@ function sync() {
   });
 }
 
-function changeStaging(action: 'stage' | 'unstage', path: string) {
+function changeStaging(action: Extract<WorkspaceGitAction, { action: 'stage' | 'unstage' | 'stage_all' }>) {
   if (!supportsChanges.value) return;
+  if (action.action === 'stage_all' && (!snapshot.value?.stageAll || !canStageAll.value)) return;
   return perform(async () => {
-    await run({ action, path });
+    await run(action);
     diff.value = undefined;
     await readStatus();
   });
@@ -210,7 +214,11 @@ onMounted(() => {
         <button type="button" :disabled="busy" @click="sync">确认 {{ confirmation === 'pull' ? 'Pull' : 'Push' }}</button>
         <button type="button" @click="confirmation = undefined">取消</button>
       </div>
-      <h3>工作区状态</h3>
+      <div class="git-status-heading">
+        <h3>工作区状态</h3>
+        <button v-if="supportsChanges && snapshot.stageAll" type="button" :disabled="busy || !canStageAll"
+          @click="changeStaging({ action: 'stage_all' })">全部暂存</button>
+      </div>
       <p v-if="!snapshot.files.length && !snapshot.truncated">没有本地变更。</p>
       <ul v-if="snapshot.files.length" class="git-files">
         <li v-for="file in snapshot.files" :key="file.path">
@@ -224,9 +232,9 @@ onMounted(() => {
           </template>
           <template v-if="supportsChanges && !conflicts.has(file.code)">
             <button v-if="file.code === '??' || file.code[1] !== '.'" type="button" :disabled="busy"
-              @click="changeStaging('stage', file.path)">暂存</button>
+              @click="changeStaging({ action: 'stage', path: file.path })">暂存</button>
             <button v-if="file.code !== '??' && file.code[0] !== '.'" type="button" :disabled="busy"
-              @click="changeStaging('unstage', file.path)">取消暂存</button>
+              @click="changeStaging({ action: 'unstage', path: file.path })">取消暂存</button>
           </template>
         </li>
       </ul>
@@ -260,6 +268,7 @@ header { justify-content: space-between; margin-bottom: 12px; }
 .git-commit { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 .git-commit label { display: grid; gap: 5px; flex: 1 1 220px; }
 .git-commit textarea { resize: vertical; }
+.git-status-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .git-confirm { padding: 8px; border: 1px solid; border-radius: 6px; }
 .git-files { padding: 0; margin: 8px 0; max-height: 30dvh; overflow: auto; }
 li { padding: 5px 0; }

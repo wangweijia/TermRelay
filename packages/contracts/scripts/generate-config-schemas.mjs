@@ -77,9 +77,10 @@ export interface WorkspaceGitAccessPayload {
 }
 export interface WorkspaceGitTarget { branch: string; remote: string; ref: string; }
 export type WorkspaceGitAction =
-  | { action: 'status'; fetch?: boolean }
+  | { action: 'status'; fetch?: boolean; stageAll?: true }
   | { action: 'diff'; path: string; staged: boolean }
   | { action: 'stage' | 'unstage'; path: string }
+  | { action: 'stage_all' }
   | { action: 'commit'; message: string; commitToken: string }
   | { action: 'pull' | 'push'; target: WorkspaceGitTarget };
 export type WorkspaceGitRequestPayload = WorkspaceGitAction & { requestId: string; workspaceId: string };
@@ -87,6 +88,7 @@ export interface WorkspaceGitFile { path: string; code: string; }
 export interface WorkspaceGitSnapshot {
   branch: string; upstream?: string; ahead?: number; behind?: number; target?: WorkspaceGitTarget;
   fetchState?: 'updated' | 'failed' | 'no_remotes';
+  stageAll?: true;
   remotes?: string[]; localBranches?: string[]; remoteBranches?: string[]; branchesTruncated?: boolean;
   commitToken?: string;
   files: WorkspaceGitFile[]; truncated: boolean;

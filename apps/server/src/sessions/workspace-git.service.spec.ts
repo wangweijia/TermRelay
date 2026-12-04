@@ -117,3 +117,18 @@ test('forwards fetch status and staged commits using typed actions', async () =>
   })), true);
   await assert.rejects(commit, { status: 409 });
 });
+
+test('relays bulk staging as a single workspace write', async () => {
+  const { service, client, sent, publish } = setup();
+  publish('read');
+  await assert.rejects(service.run('mac', 'project', { action: 'stage_all' }), { status: 403 });
+  publish('write');
+  await assert.rejects(service.run('mac', 'project', { action: 'stage_all', path: 'file.txt' }), { status: 400 });
+  const staged = service.run('mac', 'project', { action: 'stage_all' });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.payload.action, 'stage_all');
+  assert.equal(service.accept(client, envelope('workspace.git.result', {
+    requestId: sent[0]!.payload.requestId, workspaceId: 'project', outcome: 'ok',
+  })), true);
+  assert.equal((await staged).outcome, 'ok');
+});

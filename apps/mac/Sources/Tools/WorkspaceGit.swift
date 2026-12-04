@@ -26,6 +26,7 @@ struct WorkspaceGitSnapshot: Codable, Sendable {
     var behind: Int?
     var target: WorkspaceGitTarget?
     var fetchState: String?
+    var stageAll: Bool?
     var remotes: [String]?
     var localBranches: [String]?
     var remoteBranches: [String]?
@@ -46,11 +47,13 @@ struct WorkspaceGitRequest: Decodable, Sendable {
         workspaceId = try fields.decode(String.self, forKey: .workspaceId)
         switch try fields.decode(String.self, forKey: .action) {
         case "status":
-            if let fetch = try fields.decodeIfPresent(Bool.self, forKey: .fetch) { action = .overview(fetch: fetch) }
-            else { action = .status }
+            let fetch = try fields.decodeIfPresent(Bool.self, forKey: .fetch)
+            let stageAll = try fields.decodeIfPresent(Bool.self, forKey: .stageAll) == true
+            action = fetch != nil || stageAll ? .overview(fetch: fetch ?? false, stageAll: stageAll) : .status
         case "diff": action = .diff(try fields.decode(String.self, forKey: .path),
                                     staged: try fields.decode(Bool.self, forKey: .staged))
         case "stage": action = .stage(try fields.decode(String.self, forKey: .path))
+        case "stage_all": action = .stageAll
         case "unstage": action = .unstage(try fields.decode(String.self, forKey: .path))
         case "commit": action = .commit(
             try fields.decode(String.self, forKey: .message),
@@ -63,18 +66,18 @@ struct WorkspaceGitRequest: Decodable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case requestId, workspaceId, action, fetch, path, staged, target, message, commitToken
+        case requestId, workspaceId, action, fetch, stageAll, path, staged, target, message, commitToken
     }
 }
 
 enum WorkspaceGitAction: Sendable {
-    case status, overview(fetch: Bool), diff(String, staged: Bool)
-    case stage(String), unstage(String), commit(String, token: String)
+    case status, overview(fetch: Bool, stageAll: Bool = false), diff(String, staged: Bool)
+    case stage(String), stageAll, unstage(String), commit(String, token: String)
     case pull(WorkspaceGitTarget), push(WorkspaceGitTarget)
 
     var writes: Bool {
         switch self {
-        case .stage, .unstage, .commit, .pull, .push: true
+        case .stage, .stageAll, .unstage, .commit, .pull, .push: true
         default: false
         }
     }
@@ -181,12 +184,13 @@ actor WorkspaceGit {
             switch action {
             case .status, .overview:
                 var fetchState: String?
-                if case .overview(fetch: true) = action {
+                if case .overview(fetch: true, stageAll: _) = action {
                     fetchState = try fetchRemotes(in: root)
                 }
                 var snapshot = try status(in: root)
                 if snapshot.upstream != nil { snapshot.target = try target(in: root) }
-                if case .overview = action {
+                if case .overview(_, let stageAll) = action {
+                    snapshot.stageAll = stageAll ? true : nil
                     snapshot.fetchState = fetchState
                     snapshot.remotes = try remoteNames(in: root)
                     let local = try branchNames(prefix: "refs/heads/", in: root)
@@ -216,6 +220,12 @@ actor WorkspaceGit {
                 } else {
                     _ = try GitProcess.run(["reset", "--quiet", "--", path], in: root)
                 }
+                return WorkspaceGitOutput()
+            case .stageAll:
+                guard try GitProcess.run(["ls-files", "--unmerged", "-z"], in: root).isEmpty else {
+                    throw WorkspaceGitError.stagedChangesChanged
+                }
+                _ = try GitProcess.run(["add", "--all"], in: root, seconds: 25)
                 return WorkspaceGitOutput()
             case .commit(let message, let token):
                 guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

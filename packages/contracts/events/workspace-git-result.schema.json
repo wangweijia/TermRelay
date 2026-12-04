@@ -16,6 +16,7 @@
         "ahead": { "type": "integer", "minimum": 0 },
         "behind": { "type": "integer", "minimum": 0 },
         "fetchState": { "enum": ["updated", "failed", "no_remotes"] },
+        "stageAll": { "const": true },
         "remotes": { "$ref": "#/$defs/names" },
         "localBranches": { "$ref": "#/$defs/names" },
         "remoteBranches": { "$ref": "#/$defs/names" },

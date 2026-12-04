@@ -6,8 +6,9 @@
   "properties": {
     "requestId": { "type": "string", "format": "uuid" },
     "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "action": { "enum": ["status", "diff", "stage", "unstage", "commit", "pull", "push"] },
+    "action": { "enum": ["status", "diff", "stage", "stage_all", "unstage", "commit", "pull", "push"] },
     "fetch": { "type": "boolean" },
+    "stageAll": { "const": true },
     "path": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^(?!\\.{1,2}(?:/|$))[^/\\u0000]+(?:/(?!\\.{1,2}(?:/|$))[^/\\u0000]+)*$" },
     "staged": { "type": "boolean" },
     "message": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^(?![\\s\\S]*\\u0000)[\\s\\S]*\\S[\\s\\S]*$" },
@@ -27,7 +28,7 @@
   "allOf": [
     { "if": { "properties": { "action": { "enum": ["diff", "stage", "unstage"] } } }, "then": { "properties": { "path": true }, "required": ["path"] }, "else": { "properties": { "path": false } } },
     { "if": { "properties": { "action": { "const": "diff" } } }, "then": { "properties": { "staged": true }, "required": ["staged"] }, "else": { "properties": { "staged": false } } },
-    { "if": { "properties": { "action": { "not": { "const": "status" } } } }, "then": { "properties": { "fetch": false } } },
+    { "if": { "properties": { "action": { "not": { "const": "status" } } } }, "then": { "properties": { "fetch": false, "stageAll": false } } },
     { "if": { "properties": { "action": { "const": "commit" } } }, "then": { "properties": { "message": true, "commitToken": true }, "required": ["message", "commitToken"] }, "else": { "properties": { "message": false, "commitToken": false } } },
     { "if": { "properties": { "action": { "enum": ["pull", "push"] } } }, "then": { "properties": { "target": true }, "required": ["target"] }, "else": { "properties": { "target": false } } }
   ]
