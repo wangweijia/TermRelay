@@ -20,7 +20,7 @@ struct SessionSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("终端")
+                Text("会话")
                     .font(.headline)
                 Spacer()
                 Button(action: shortcutAction) {
@@ -216,7 +216,7 @@ private struct SessionSidebarRow: View {
             SessionSidebarRowContent(
                 session: session,
                 title: session.displayName,
-                state: session.state
+                status: .terminal(session.state)
             )
         }
     }
@@ -230,8 +230,9 @@ private struct StructuredSessionSidebarRow: View {
         SessionSidebarRowContent(
             session: session,
             title: session.displayName,
-            state: activeSession.state.sidebarState,
-            stateLabel: session.projectID != nil && activeSession.state == .ready ? "等待下一轮":nil
+            status: session.projectID != nil && activeSession.state == .ready
+                ? SessionDisplayStatus(label: "等待下一轮", color: .secondary)
+                : .agent(activeSession.state)
         )
     }
 }
@@ -244,35 +245,23 @@ private struct ActiveSessionSidebarRow: View {
         SessionSidebarRowContent(
             session: session,
             title: session.displayName,
-            state: activeSession.state
+            status: .terminal(activeSession.state)
         )
-    }
-}
-
-private extension StructuredSessionState {
-    var sidebarState: SessionState {
-        switch self {
-        case .created, .starting: .starting
-        case .ready, .running, .awaitingApproval, .awaitingUserInput, .interrupting, .degraded: .running
-        case .finished: .finished
-        case .failed: .failed
-        }
     }
 }
 
 private struct SessionSidebarRowContent: View {
     let session: ManagedSession
     let title: String
-    let state: SessionState
-    var stateLabel: String? = nil
+    let status: SessionDisplayStatus
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: BuiltInTool(rawValue: session.toolID)?.iconName ?? "terminal")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(isRunning ? Color.accentColor : .secondary)
+                .foregroundStyle(status.color)
                 .frame(width: 24, height: 24)
-                .background(isRunning ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.1))
+                .background(status.color.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
 
             VStack(alignment: .leading, spacing: 3) {
@@ -282,36 +271,28 @@ private struct SessionSidebarRowContent: View {
                 if let project = session.projectID {
                     Text("\(project) · 对话")
                         .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(stateColor)
+                        .fill(status.color)
                         .frame(width: 6, height: 6)
                     Text(toolName)
                     Text("·")
-                    Text(stateLabel ?? state.rawValue)
+                    Text(status.label)
+                        .fixedSize()
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
         }
         .padding(.vertical, 3)
         .help(session.projectID != nil ? "项目调用：\(session.displayName)" : session.directory.path)
     }
 
-    private var isRunning: Bool { state == .running }
-
     private var toolName: String {
         BuiltInTool(rawValue: session.toolID)?.displayName ?? session.toolID
-    }
-
-    private var stateColor: Color {
-        switch state {
-        case .running: .green
-        case .starting, .stopping: .orange
-        case .finished: .secondary
-        case .failed: .red
-        }
     }
 }
 

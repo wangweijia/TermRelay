@@ -179,8 +179,12 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         }
     }
 
+    var canUpdateTodo: Bool {
+        !isExternal && [.ready, .running, .awaitingApproval, .awaitingUserInput].contains(state)
+    }
+
     func updateTodo(_ update: TodoUpdate, commandID: UUID = UUID()) -> RemoteCommandResult {
-        guard !isExternal, [.ready, .running, .awaitingApproval, .awaitingUserInput].contains(state) else {
+        guard canUpdateTodo else {
             return .rejected("todo_unavailable", "当前会话无法修改待办。")
         }
         switch update {

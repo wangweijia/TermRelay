@@ -7,12 +7,17 @@ struct ContentView: View {
     @State private var sidebarTab: SessionSidebarTab = .active
     @State private var isPresentingNewSession = false
     @State private var isPresentingQuickActions = false
-    @State private var isPresentingGit = false
+    @State private var gitTarget: GitTarget?
     @State private var sessionPendingClose: ManagedSession?
     @State private var historyPendingDelete: CopilotHistorySession?
     @State private var purgeHistoryData = false
     @State private var isDeletingHistory = false
     @State private var historyDeleteError: String?
+
+    private struct GitTarget: Identifiable {
+        let directory: URL
+        var id: URL { directory }
+    }
 
     var body: some View {
         HSplitView {
@@ -40,13 +45,17 @@ struct ContentView: View {
         }
         .frame(minWidth: 900, minHeight: 600)
         .toolbar {
-            Button { isPresentingGit = true } label: {
-                Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
+            if selectedTerminalSession == nil && selectedStructuredSession == nil {
+                Button {
+                    gitTarget = GitTarget(directory: selectedSession?.directory ?? appModel.workingDirectory)
+                } label: {
+                    Label("项目 Git", systemImage: "point.3.connected.trianglepath.dotted")
+                }
             }
         }
         .overlay(alignment: .topTrailing) {
             ApprovalToastCenter(selectedSessionID: $selectedSessionID)
-                .padding(.top, 12)
+                .padding(.top, sessionHeaderHeight + 8)
                 .padding(.trailing, 16)
         }
         .sheet(isPresented: $isPresentingNewSession) {
@@ -68,8 +77,8 @@ struct ContentView: View {
             QuickActionManageView()
                 .environmentObject(appModel)
         }
-        .sheet(isPresented: $isPresentingGit) {
-            WorkspaceGitView(directory: selectedSession?.directory ?? appModel.workingDirectory)
+        .sheet(item: $gitTarget) { target in
+            WorkspaceGitView(directory: target.directory)
                 .environmentObject(appModel)
         }
         .sheet(item: $historyPendingDelete) { archive in
@@ -156,12 +165,14 @@ struct ContentView: View {
         if let session = selectedTerminalSession {
             ActiveSessionView(
                 session: session,
-                displayName: selectedSession?.displayName ?? session.title
+                displayName: selectedSession?.displayName ?? session.title,
+                openGit: { gitTarget = GitTarget(directory: session.directory) }
             )
         } else if let session = selectedStructuredSession {
             StructuredAgentSessionView(
                 session: session,
-                displayName: selectedSession?.displayName ?? "Agent"
+                displayName: selectedSession?.displayName ?? "Agent",
+                openGit: { gitTarget = GitTarget(directory: session.directory) }
             )
         } else if let id = selectedSessionID, let archive = appModel.projectArchive(id: id) {
             CopilotHistoryView(archive: archive, isProject: true) { false }
@@ -385,29 +396,29 @@ private struct StructuredAgentSessionView: View {
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject var session: LocalStructuredAgentSession
     let displayName: String
+    let openGit: () -> Void
     @State private var configurationError: String?
     @State private var textInteraction = AgentTextInteraction()
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(displayName).font(.headline)
-                    Text(session.directory.path).font(.caption).foregroundStyle(.secondary)
+            SessionHeader(
+                title: displayName, directory: session.directory.path, mode: "ACP", status: .agent(session.state)
+            ) {
+                if !session.isExternal {
+                    SessionTodoButton(session: session)
+                        .id(session.id)
                 }
-                Spacer()
-                Label("ACP \(session.state.rawValue)", systemImage: "sparkles")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                Button(action: openGit) {
+                    Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
+                }
                 if !session.isExternal {
                     PreviewSharingButton(sharing: appModel.previewSharing, session: session, displayName: displayName)
+                        .labelStyle(.iconOnly)
                 }
                 Button("停止", role: .destructive) { appModel.stopLocalTerminal(id: session.id) }
                     .disabled([.finished, .failed].contains(session.state))
             }
-            .padding()
-            .background(Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .bottom) { Divider() }
 
             if let failure = session.failureMessage {
                 Label(failure, systemImage: "xmark.octagon")
@@ -496,36 +507,36 @@ private struct StructuredAgentSessionView: View {
                     }
                 }
                 if let error = session.attachmentError { Text(error).font(.caption).foregroundStyle(.red) }
-                if !session.todo.pending.isEmpty || session.todo.running != nil {
-                    todoList
+                if session.isExternal {
+                    Label("由项目 API 提交消息", systemImage: "link")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    AttachmentTextEditor(text: $session.promptDraft, disabled: false,
+                        onFiles: { urls in Task { await session.addAttachments(urls) } },
+                        onImage: { data in Task { await session.pasteImage(data) } },
+                        onKey: { event in
+                            guard event.keyCode == 36 || event.keyCode == 76 else { return false }
+                            var modifiers: EventModifiers = []
+                            if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
+                            if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
+                            if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
+                            if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
+                            guard appModel.acpSendShortcut.matches(modifiers) else { return false }
+                            submitPrompt(); return true
+                        })
+                        .font(.body)
+                        .frame(minHeight: 56, maxHeight: 110)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator) }
+                        .accessibilityLabel("会话输入")
+                        .dropDestination(for: URL.self) { urls, _ in
+                            guard !session.isExternal, !session.preparingAttachments else { return false }
+                            Task { await session.addAttachments(urls) }
+                            return true
+                        }
                 }
-                HStack {
-                    Button("添加图片 / 文件") { chooseAttachments() }
-                        .disabled(session.isExternal || session.preparingAttachments || session.draftAttachments.count >= 8)
-                    Text(session.preparingAttachments ? "正在处理附件…" : "支持粘贴图片、拖入文件；每条最多 8 个，单文件 20 MiB")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                AttachmentTextEditor(text: $session.promptDraft, disabled: session.isExternal,
-                    onFiles: { urls in Task { await session.addAttachments(urls) } },
-                    onImage: { data in Task { await session.pasteImage(data) } },
-                    onKey: { event in
-                        guard event.keyCode == 36 || event.keyCode == 76 else { return false }
-                        var modifiers: EventModifiers = []
-                        if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
-                        if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
-                        if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
-                        if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-                        guard appModel.acpSendShortcut.matches(modifiers) else { return false }
-                        submitPrompt(); return true
-                    })
-                    .font(.body)
-                    .frame(minHeight: 56, maxHeight: 110)
-                    .overlay { RoundedRectangle(cornerRadius: 6).stroke(.separator) }
-                    .dropDestination(for: URL.self) { urls, _ in
-                        guard !session.isExternal, !session.preparingAttachments else { return false }
-                        Task { await session.addAttachments(urls) }
-                        return true
-                    }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
                         composerSettings
@@ -538,23 +549,27 @@ private struct StructuredAgentSessionView: View {
                     }
                 }
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .background(Color(nsColor: .windowBackgroundColor))
             .overlay(alignment: .top) { Divider() }
         }
     }
 
     private var composerSettings: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if !session.isExternal {
+                Button(action: chooseAttachments) {
+                    Label(session.preparingAttachments ? "处理附件…" : "附件", systemImage: "paperclip")
+                }
+                .disabled(session.preparingAttachments || session.draftAttachments.count >= 8)
+                .help("可粘贴图片或拖入文件。每条消息最多 8 个附件，单文件 20 MiB。")
                 AutoApprovalSettingsButton(policy: session.autoApprovePolicy) { policy in
                     appModel.setAutoApprove(sessionID: session.id, policy: policy)
                 }
             }
-            Text("发送快捷键：\(appModel.acpSendShortcut.displayName)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
+        .controlSize(.small)
         .fixedSize(horizontal: true, vertical: false)
     }
 
@@ -565,65 +580,27 @@ private struct StructuredAgentSessionView: View {
                 .tint(.orange)
                 .disabled(![.running, .awaitingApproval, .awaitingUserInput].contains(session.state))
                 .help("取消本次发送后正在执行的任务；不会关闭会话，也不能从中断处继续")
-            Button(queueOccupied ? "加入待办" : "发送并执行") { submitPrompt() }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canSend)
+            if !session.isExternal {
+                Button(queueOccupied ? "加入待办" : "发送并执行") { submitPrompt() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSend)
+                    .help(session.draftAttachments.isEmpty || !queueOccupied
+                        ? "发送快捷键 \(appModel.acpSendShortcut.displayName)"
+                        : "带附件的消息可在会话空闲后发送")
+            }
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
     private var canSend: Bool {
-        !session.isExternal && (!session.promptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !session.draftAttachments.isEmpty)
-            && [.ready, .running, .awaitingApproval, .awaitingUserInput].contains(session.state)
+        session.canUpdateTodo
+            && (!session.promptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !session.draftAttachments.isEmpty)
             && !session.preparingAttachments
             && (session.draftAttachments.isEmpty || !queueOccupied)
     }
 
     private var queueOccupied: Bool {
         session.state != .ready || session.todo.running != nil || !session.todo.pending.isEmpty
-    }
-
-    private var todoList: some View {
-        let showCurrentTurn = [.running, .awaitingApproval, .awaitingUserInput].contains(session.state)
-        let rowCount = session.todo.pending.count + (session.todo.running != nil || showCurrentTurn ? 1 : 0)
-        return VStack(alignment: .leading, spacing: 7) {
-            Text("待办 \(session.todo.pending.count)").font(.headline)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
-                    if let running = session.todo.running {
-                        Label(running.text, systemImage: "play.circle")
-                            .lineLimit(2)
-                            .help("正在执行")
-                    } else if showCurrentTurn {
-                        Label("当前轮次进行中", systemImage: "play.circle")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(session.todo.pending.enumerated()), id: \.element.id) { index, item in
-                        HStack {
-                            Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                            Text(item.text).lineLimit(2)
-                            Spacer()
-                            Button { applyTodoUpdate(.remove(item.id)) } label: {
-                                Image(systemName: "trash")
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("删除待办 \(index + 1)")
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(104, CGFloat(rowCount) * 36))
-        }
-        .font(.caption)
-        .padding(8)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func applyTodoUpdate(_ update: TodoUpdate) {
-        session.attachmentError = session.updateTodo(update).message
     }
 
     private var visibleTimeline: [AgentTimelineItem] {
@@ -655,8 +632,9 @@ private struct StructuredAgentSessionView: View {
         let text = session.promptDraft
         let attachments = session.draftAttachments
         if attachments.isEmpty {
-            applyTodoUpdate(.add(text))
-            if session.attachmentError == nil { session.promptDraft = "" }
+            let result = session.updateTodo(.add(text))
+            session.attachmentError = result.message
+            if result.succeeded { session.promptDraft = "" }
             return
         }
         Task {
@@ -1196,76 +1174,44 @@ private struct ActiveSessionView: View {
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject var session: LocalTerminalSession
     let displayName: String
+    let openGit: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            SessionToolbar(session: session, displayName: displayName)
+            SessionHeader(
+                title: displayName, directory: session.currentDirectory, mode: "PTY", status: .terminal(session.state)
+            ) {
+                Button(action: openGit) {
+                    Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                Button {
+                    session.sendInterrupt()
+                } label: {
+                    Label("中断", systemImage: "stop.circle")
+                }
+                .disabled(session.state != .running)
+                .help("向当前终端发送 Ctrl-C")
 
-            LocalTerminalPane(
-                session: session,
-                connectionState: appModel.connectionState
-            )
+                Button(role: .destructive) {
+                    appModel.stopLocalTerminal(id: session.id)
+                } label: {
+                    Label("停止", systemImage: "xmark.circle")
+                }
+                .disabled(session.state != .running)
+
+                if session.tool == .shell {
+                    Button { session.runVisualProbe() } label: {
+                        Label("终端显示探针", systemImage: "testtube.2")
+                    }
+                    .labelStyle(.iconOnly)
+                    .help("输出 ANSI、TrueColor、中文、Emoji 和 PTY 尺寸探针")
+                }
+            }
+
+            LocalTerminalPane(session: session, connectionState: appModel.connectionState)
                 .padding(14)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-    }
-}
-
-private struct SessionToolbar: View {
-    @EnvironmentObject private var appModel: AppModel
-    @ObservedObject var session: LocalTerminalSession
-    let displayName: String
-
-    var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(displayName)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(session.currentDirectory)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(session.currentDirectory)
-            }
-
-            Spacer(minLength: 16)
-
-            Button {
-                session.sendInterrupt()
-            } label: {
-                Label("中断", systemImage: "stop.circle")
-            }
-            .disabled(session.state != .running)
-            .help("向当前终端发送 Ctrl-C")
-
-            Button(role: .destructive) {
-                appModel.stopLocalTerminal(id: session.id)
-            } label: {
-                Label("停止", systemImage: "xmark.circle")
-            }
-            .disabled(session.state != .running)
-
-            if session.tool == .shell {
-                Button {
-                    session.runVisualProbe()
-                } label: {
-                    Image(systemName: "testtube.2")
-                }
-                .help("输出 ANSI、TrueColor、中文、Emoji 和 PTY 尺寸探针")
-            }
-
-            SettingsLink {
-                Image(systemName: "gearshape")
-            }
-            .help("设置")
-        }
-        .buttonStyle(.bordered)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .overlay(alignment: .bottom) { Divider() }
     }
 }
 
@@ -1284,7 +1230,6 @@ private struct LocalTerminalPane: View {
                 }
 
             HStack(spacing: 12) {
-                Label("PTY \(session.state.rawValue)", systemImage: "terminal")
                 Spacer()
                 Text("\(session.probeSnapshot.totalBytes) B")
                 Text("\(session.probeSnapshot.batchCount) batches")
