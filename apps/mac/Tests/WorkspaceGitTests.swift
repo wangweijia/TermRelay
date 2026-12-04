@@ -16,6 +16,21 @@ final class WorkspaceGitTests: XCTestCase {
         XCTAssertEqual(projects, [root.resolvingSymlinksInPath(): [root, child]])
     }
 
+    func testSessionDirectoryStaysBoundToItsDiscoveredWorktree() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try git(["init", "-b", "main"], in: directory)
+        let child = directory.appendingPathComponent("child", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        let root = directory.resolvingSymlinksInPath()
+        let service = WorkspaceGit()
+        let snapshot = try await service.run(.status, in: child, expectedRoot: root).snapshot
+        XCTAssertEqual(snapshot?.branch, "main")
+
+        try git(["init", "-b", "nested"], in: child)
+        await expect(.notRepository) { _ = try await service.run(.status, in: child, expectedRoot: root) }
+    }
+
     func testStatusAndLiteralPerFileDiffsRespectWorkspaceRoot() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

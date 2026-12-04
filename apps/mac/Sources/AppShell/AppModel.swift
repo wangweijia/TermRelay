@@ -44,6 +44,8 @@ final class AppModel: ObservableObject {
     private var hasSelectedWorkingDirectory = false
     private var openGitDirectories: Set<URL> = []
     private var openGitProjects: [String: (root: URL, directories: Set<URL>)] = [:]
+    private var openGitSessionDirectories: [String: URL] = [:]
+    private var openGitSessionProjects: [String: (root: URL, directory: URL)] = [:]
     private var gitCatalogRevision = 0
     private var refreshingGitCatalog = false
     let workspaceGit = WorkspaceGit()
@@ -1104,11 +1106,14 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshOpenGitProjects(force: Bool = false) {
-        let sessionDirectories = sessions.filter { $0.projectID == nil }.map(\.directory)
-        let selectedDirectories = hasSelectedWorkingDirectory ? [workingDirectory] : []
-        let directories = Set((sessionDirectories + selectedDirectories).map(\.standardizedFileURL))
-        guard force || directories != openGitDirectories else { return }
+        let sessionDirectories = Dictionary(uniqueKeysWithValues: sessions.filter { $0.projectID == nil }.map {
+            ($0.id.uuidString.lowercased(), $0.directory.standardizedFileURL)
+        })
+        let selectedDirectories = hasSelectedWorkingDirectory ? [workingDirectory.standardizedFileURL] : []
+        let directories = Set(sessionDirectories.values).union(selectedDirectories)
+        guard force || directories != openGitDirectories || sessionDirectories != openGitSessionDirectories else { return }
         openGitDirectories = directories
+        openGitSessionDirectories = sessionDirectories
         gitCatalogRevision += 1
         guard connectionState == .connected, !refreshingGitCatalog else { return }
         refreshingGitCatalog = true
@@ -1125,15 +1130,32 @@ final class AppModel: ObservableObject {
             openGitProjects = Dictionary(uniqueKeysWithValues: roots.map { root, directories in
                 (workspaceID(for: root), (root: root, directories: directories))
             })
-            await remoteClient?.publishGitWorkspaces(openGitProjects.mapValues(\.root))
+            var rootByDirectory: [URL: URL] = [:]
+            for (root, directories) in roots {
+                for directory in directories { rootByDirectory[directory] = root }
+            }
+            // The session ID identifies its actual launch directory, including remote subdirectory launches.
+            openGitSessionProjects = openGitSessionDirectories.compactMapValues { directory in
+                rootByDirectory[directory].map { (root: $0, directory: directory) }
+            }
+            let catalog = openGitProjects.mapValues(\.root).merging(openGitSessionProjects.mapValues(\.root)) { root, _ in root }
+            await remoteClient?.publishGitWorkspaces(catalog)
             if revision == gitCatalogRevision { return }
         }
     }
 
     private func handleWorkspaceGit(_ request: WorkspaceGitRequest) async -> Result<WorkspaceGitOutput, WorkspaceGitError> {
-        guard let project = openGitProjects[request.workspaceId],
-              !project.directories.isDisjoint(with: openGitDirectories) else { return .failure(.forbidden) }
         do {
+            if let project = openGitSessionProjects[request.workspaceId] {
+                guard openGitSessionDirectories[request.workspaceId] == project.directory else { return .failure(.forbidden) }
+                let result = try await workspaceGit.run(request.action, in: project.directory, expectedRoot: project.root)
+                guard request.action.writes || openGitSessionDirectories[request.workspaceId] == project.directory
+                else { return .failure(.forbidden) }
+                return .success(result)
+            }
+
+            guard let project = openGitProjects[request.workspaceId],
+                  !project.directories.isDisjoint(with: openGitDirectories) else { return .failure(.forbidden) }
             let result = try await workspaceGit.run(request.action, in: project.root, requireRoot: true)
             guard request.action.writes || !project.directories.isDisjoint(with: openGitDirectories)
             else { return .failure(.forbidden) }

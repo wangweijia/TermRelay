@@ -127,7 +127,9 @@ actor WorkspaceGit {
         }.value
     }
 
-    func run(_ action: WorkspaceGitAction, in directory: URL, requireRoot: Bool = false) async throws -> WorkspaceGitOutput {
+    func run(
+        _ action: WorkspaceGitAction, in directory: URL, requireRoot: Bool = false, expectedRoot: URL? = nil
+    ) async throws -> WorkspaceGitOutput {
         guard !stopping else { throw WorkspaceGitError.failed }
         guard jobs.count < 4 else { throw WorkspaceGitError.busy }
         let id = UUID()
@@ -137,12 +139,14 @@ actor WorkspaceGit {
         }
         track(resolving, id: id)
         let root = try await resolving.value
+        if let expectedRoot, root.path != expectedRoot.path { throw WorkspaceGitError.notRepository }
         guard !stopping else { throw WorkspaceGitError.failed }
         guard activeRoots.insert(root.path).inserted else { throw WorkspaceGitError.busy }
         defer { activeRoots.remove(root.path) }
         let operation = Task.detached(priority: .utility) {
-            // Recheck the root before running any operation in case the worktree changed.
-            _ = try Self.repositoryRoot(root, requireRoot: true)
+            // Recheck the worktree binding before running any operation.
+            let currentRoot = try Self.repositoryRoot(expectedRoot == nil ? root : directory, requireRoot: expectedRoot == nil)
+            guard currentRoot.path == root.path else { throw WorkspaceGitError.notRepository }
             return try Self.execute(action, root: root)
         }
         track(operation, id: id)

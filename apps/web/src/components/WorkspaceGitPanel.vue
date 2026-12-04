@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import type {
   WorkspaceGitAccessPayload, WorkspaceGitAction, WorkspaceGitResultPayload, WorkspaceGitSnapshot,
 } from '@termrelay/contracts';
 
 type Workspace = WorkspaceGitAccessPayload & { deviceId: string; deviceName: string };
-const props = defineProps<{ workspaceId?: string; deviceId?: string }>();
+const props = defineProps<{ sessionId: string; deviceId: string }>();
 const emit = defineEmits<{ close: [] }>();
-const dialog = ref<HTMLDialogElement>();
-const workspaces = ref<Workspace[]>([]);
-const selection = ref('');
+const body = ref<HTMLElement>();
+const refreshButton = ref<HTMLButtonElement>();
+const diffBack = ref<HTMLButtonElement>();
+const lifetime = new AbortController();
+const workspace = ref<Workspace>();
 const snapshot = ref<WorkspaceGitSnapshot>();
 const diff = ref<string>();
 const diffTitle = ref('');
@@ -20,12 +22,12 @@ const fetching = ref(false);
 const fetchState = ref<WorkspaceGitSnapshot['fetchState']>();
 const commitMessage = ref('');
 const confirmation = ref<'pull' | 'push'>();
-const workspace = computed(() => workspaces.value.find(item => key(item) === selection.value));
+let listScrollTop = 0;
+let diffTrigger: HTMLElement | undefined;
 const target = computed(() => snapshot.value?.target);
 const destination = computed(() => target.value ? `${target.value.remote}/${target.value.ref.slice('refs/heads/'.length)}` : '');
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 
-const key = (item: Workspace) => JSON.stringify([item.deviceId, item.workspaceId]);
 const supportsChanges = computed(() => workspace.value?.access === 'write' && snapshot.value?.remotes !== undefined);
 const hasConflicts = computed(() => snapshot.value?.files.some(file => conflicts.has(file.code)));
 const canStageAll = computed(() => !hasConflicts.value && !!(
@@ -35,7 +37,7 @@ const canStageAll = computed(() => !hasConflicts.value && !!(
 async function request<T>(url: string, action?: WorkspaceGitAction): Promise<T> {
   const response = await fetch(url, {
     cache: 'no-store',
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(60_000)]),
     ...(action && {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-TermRelay-Git': '1' },
@@ -50,10 +52,8 @@ async function request<T>(url: string, action?: WorkspaceGitAction): Promise<T> 
 }
 
 function run(action: WorkspaceGitAction) {
-  const item = workspace.value;
-  if (!item) throw new Error('请选择项目');
   return request<WorkspaceGitResultPayload>(
-    `/api/workspace-git/${encodeURIComponent(item.deviceId)}/${encodeURIComponent(item.workspaceId)}`, action,
+    `/api/workspace-git/${encodeURIComponent(props.deviceId)}/${encodeURIComponent(props.sessionId)}`, action,
   );
 }
 
@@ -65,6 +65,8 @@ async function perform(operation: () => Promise<void>) {
   try {
     await operation();
   } catch (issue) {
+    if (lifetime.signal.aborted) return;
+    if (body.value) body.value.scrollTop = 0;
     error.value = issue instanceof DOMException && issue.name === 'TimeoutError'
       ? '请求超时，请先刷新状态再重试。'
       : issue instanceof Error ? issue.message : 'Git 请求失败';
@@ -92,34 +94,31 @@ async function readStatus(fetch = false) {
 function refresh() {
   return perform(async () => {
     clearStatus();
-    const items = await request<Workspace[]>('/api/workspace-git');
-    const active = workspace.value;
-    workspaces.value = items;
-    const next = items.find(item => active && key(item) === key(active))
-      ?? items.find(item => item.workspaceId === props.workspaceId && item.deviceId === props.deviceId)
-      ?? items[0];
-    const nextKey = next ? key(next) : '';
-    if (nextKey !== selection.value) commitMessage.value = '';
-    selection.value = nextKey;
-    if (next) await readStatus(true);
-  });
-}
-
-function selectWorkspace() {
-  return perform(async () => {
-    clearStatus();
-    commitMessage.value = '';
     fetchState.value = undefined;
+    workspace.value = undefined;
+    const items = await request<Workspace[]>('/api/workspace-git');
+    workspace.value = items.find(item => item.workspaceId === props.sessionId && item.deviceId === props.deviceId);
     if (workspace.value) await readStatus(true);
   });
 }
 
-function showDiff(path: string, staged: boolean) {
+function showDiff(event: MouseEvent, path: string, staged: boolean) {
   return perform(async () => {
-    diff.value = undefined;
+    listScrollTop = body.value?.scrollTop ?? 0;
+    diffTrigger = event.currentTarget as HTMLElement;
     diffTitle.value = `${staged ? '已暂存' : '未暂存'} · ${path}`;
     diff.value = (await run({ action: 'diff', path, staged })).diff;
+    await nextTick();
+    if (body.value) body.value.scrollTop = 0;
+    diffBack.value?.focus();
   });
+}
+
+async function closeDiff() {
+  diff.value = undefined;
+  await nextTick();
+  if (body.value) body.value.scrollTop = listScrollTop;
+  diffTrigger?.focus({ preventScroll: true });
 }
 
 function sync() {
@@ -158,122 +157,191 @@ function commit() {
 }
 
 onMounted(() => {
-  dialog.value?.showModal();
+  refreshButton.value?.focus();
   void refresh();
 });
+onBeforeUnmount(() => lifetime.abort());
 </script>
 
 <template>
-  <dialog ref="dialog" class="git-dialog" aria-label="项目 Git" @cancel.prevent="!busy && emit('close')">
-    <header>
-      <strong>项目 Git</strong>
-      <button type="button" :disabled="busy" @click="emit('close')">关闭</button>
+  <section class="git-panel" aria-label="会话 Git" @keydown.esc.stop="diff !== undefined ? closeDiff() : emit('close')">
+    <header class="git-toolbar">
+      <button v-if="diff !== undefined" ref="diffBack" type="button" @click="closeDiff">← 返回变更</button>
+      <div v-else class="git-repository">
+        <strong>{{ workspace?.displayName ?? 'Git' }}</strong>
+        <small v-if="workspace">{{ workspace.deviceName }}</small>
+      </div>
+      <button v-if="diff === undefined" ref="refreshButton" type="button" :aria-disabled="busy" @click="refresh">刷新（Fetch）</button>
     </header>
-    <div class="git-controls">
-      <label v-if="workspaces.length">项目
-        <select v-model="selection" :disabled="busy" @change="selectWorkspace">
-          <option v-for="item in workspaces" :key="key(item)" :value="key(item)">
-            {{ item.displayName }} · {{ item.deviceName }}
-          </option>
-        </select>
-      </label>
-      <button type="button" :disabled="busy" @click="refresh">刷新（Fetch）</button>
-      <small v-if="busy" role="status">{{ fetching ? '正在刷新远端…' : '正在 Mac 上运行…' }}</small>
+    <div ref="body" class="git-body" tabindex="0" aria-label="Git 内容">
+      <small v-if="busy" class="git-feedback" role="status">{{ fetching ? '正在刷新远端…' : '正在读取或更新 Git…' }}</small>
+      <p v-if="!busy && !error && !workspace" class="git-empty">此会话的 Git 仓库不可用。请确认项目使用 Git，且会话所在的 Mac 在线并已打开此项目。</p>
+      <p v-if="notice" class="git-feedback" role="status">{{ notice }}</p>
+      <p v-if="error" class="git-feedback" role="alert">{{ error }}</p>
+      <section v-if="diff !== undefined" class="git-diff">
+        <h3>{{ diffTitle }}</h3>
+        <pre>{{ diff || '没有文本差异。' }}</pre>
+      </section>
+      <div v-if="snapshot" v-show="diff === undefined" class="git-overview">
+        <p v-if="fetchState === 'failed'" role="status">Fetch 失败，以下远端信息来自本机上次同步。</p>
+        <p v-else-if="fetchState === 'no_remotes'">此仓库尚未配置远端。</p>
+        <p v-else-if="snapshot.remotes === undefined">更新 Mac 客户端后即可使用自动 Fetch 和网页提交。</p>
+        <div class="git-controls">
+          <strong class="git-branch">{{ snapshot.branch || '未知分支' }}</strong>
+          <span v-if="snapshot.upstream">→ {{ snapshot.upstream }}</span>
+          <small v-if="snapshot.ahead !== undefined && snapshot.behind !== undefined">
+            领先 {{ snapshot.ahead }} · 落后 {{ snapshot.behind }}
+          </small>
+          <template v-if="workspace?.access === 'write'">
+            <button type="button" :disabled="busy || !target" @click="confirmation = 'pull'">Pull</button>
+            <button type="button" :disabled="busy || !target" @click="confirmation = 'push'">Push</button>
+          </template>
+          <small v-else>仅查看</small>
+        </div>
+        <small v-if="workspace?.access === 'write' && !target">没有可用上游；请在终端配置后刷新。</small>
+        <details v-if="snapshot.localBranches || snapshot.remoteBranches" class="git-branches">
+          <summary>本地与远端分支</summary>
+          <dl>
+            <dt>远端</dt><dd>{{ snapshot.remotes?.join('、') || '无' }}</dd>
+            <dt>本地分支</dt><dd>{{ snapshot.localBranches?.join('、') || '无' }}</dd>
+            <dt>远端分支</dt><dd>{{ snapshot.remoteBranches?.join('、') || '无' }}</dd>
+          </dl>
+          <small v-if="snapshot.branchesTruncated">部分分支未显示。</small>
+        </details>
+        <div v-if="confirmation" class="git-controls git-confirm">
+          <span>{{ confirmation === 'pull' ? `${destination} → ${snapshot.branch}（仅快进）` : `${snapshot.branch} → ${destination}（不强制推送）` }}</span>
+          <button type="button" :disabled="busy" @click="sync">确认 {{ confirmation === 'pull' ? 'Pull' : 'Push' }}</button>
+          <button type="button" @click="confirmation = undefined">取消</button>
+        </div>
+        <div class="git-status-heading">
+          <h3>工作区状态</h3>
+          <button v-if="supportsChanges && snapshot.stageAll" type="button" :disabled="busy || !canStageAll"
+            @click="changeStaging({ action: 'stage_all' })">全部暂存</button>
+        </div>
+        <p v-if="!snapshot.files.length && !snapshot.truncated" class="git-empty">没有本地变更。</p>
+        <ul v-if="snapshot.files.length" class="git-files">
+          <li v-for="file in snapshot.files" :key="file.path">
+            <code>{{ file.code }}</code>
+            <span :title="file.path">{{ file.path }}</span>
+            <div class="git-file-actions">
+              <small v-if="file.code === '??'">未跟踪</small>
+              <small v-else-if="conflicts.has(file.code)">冲突 · 请在终端处理</small>
+              <template v-else>
+                <button v-if="file.code[0] !== '.'" type="button" :disabled="busy" @click="showDiff($event, file.path, true)">暂存 Diff</button>
+                <button v-if="file.code[1] !== '.'" type="button" :disabled="busy" @click="showDiff($event, file.path, false)">未暂存 Diff</button>
+              </template>
+              <template v-if="supportsChanges && !conflicts.has(file.code)">
+                <button v-if="file.code === '??' || file.code[1] !== '.'" type="button" :disabled="busy"
+                  @click="changeStaging({ action: 'stage', path: file.path })">暂存</button>
+                <button v-if="file.code !== '??' && file.code[0] !== '.'" type="button" :disabled="busy"
+                  @click="changeStaging({ action: 'unstage', path: file.path })">取消暂存</button>
+              </template>
+            </div>
+          </li>
+        </ul>
+        <small v-if="snapshot.truncated">部分文件未显示。</small>
+        <form v-if="supportsChanges && (snapshot.files.length || snapshot.commitToken)" class="git-commit" @submit.prevent="commit">
+          <label>
+            提交说明
+            <textarea v-model="commitMessage" :disabled="busy" maxlength="4096" rows="2" required />
+          </label>
+          <button type="submit" :disabled="busy || !snapshot.commitToken || hasConflicts || !commitMessage.trim()">提交已暂存变更</button>
+        </form>
+      </div>
     </div>
-    <p v-if="!busy && !error && !workspaces.length">暂无在线的 Git 项目。请在 Mac 上选择项目目录或打开项目会话，再刷新列表。</p>
-    <p v-if="notice" role="status">{{ notice }}</p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <template v-if="snapshot">
-      <p v-if="fetchState === 'failed'" role="status">Fetch 失败，以下远端信息来自本机上次同步。</p>
-      <p v-else-if="fetchState === 'no_remotes'">此仓库尚未配置远端。</p>
-      <p v-else-if="snapshot.remotes === undefined">更新 Mac 客户端后即可使用自动 Fetch 和网页提交。</p>
-      <div class="git-controls">
-        <strong>{{ snapshot.branch || '未知分支' }}</strong>
-        <span v-if="snapshot.upstream">→ {{ snapshot.upstream }}</span>
-        <small v-if="snapshot.ahead !== undefined && snapshot.behind !== undefined">
-          领先 {{ snapshot.ahead }} · 落后 {{ snapshot.behind }}
-        </small>
-        <template v-if="workspace?.access === 'write'">
-          <button type="button" :disabled="busy || !target" @click="confirmation = 'pull'">Pull</button>
-          <button type="button" :disabled="busy || !target" @click="confirmation = 'push'">Push</button>
-        </template>
-        <small v-else>仅查看</small>
-      </div>
-      <small v-if="workspace?.access === 'write' && !target">没有可用上游；请在终端配置后刷新。</small>
-      <details v-if="snapshot.localBranches || snapshot.remoteBranches" class="git-branches">
-        <summary>本地与远端分支</summary>
-        <dl>
-          <dt>远端</dt><dd>{{ snapshot.remotes?.join('、') || '无' }}</dd>
-          <dt>本地分支</dt><dd>{{ snapshot.localBranches?.join('、') || '无' }}</dd>
-          <dt>远端分支</dt><dd>{{ snapshot.remoteBranches?.join('、') || '无' }}</dd>
-        </dl>
-        <small v-if="snapshot.branchesTruncated">部分分支未显示。</small>
-      </details>
-      <div v-if="confirmation" class="git-controls git-confirm">
-        <span>{{ confirmation === 'pull' ? `${destination} → ${snapshot.branch}（仅快进）` : `${snapshot.branch} → ${destination}（不强制推送）` }}</span>
-        <button type="button" :disabled="busy" @click="sync">确认 {{ confirmation === 'pull' ? 'Pull' : 'Push' }}</button>
-        <button type="button" @click="confirmation = undefined">取消</button>
-      </div>
-      <div class="git-status-heading">
-        <h3>工作区状态</h3>
-        <button v-if="supportsChanges && snapshot.stageAll" type="button" :disabled="busy || !canStageAll"
-          @click="changeStaging({ action: 'stage_all' })">全部暂存</button>
-      </div>
-      <p v-if="!snapshot.files.length && !snapshot.truncated">没有本地变更。</p>
-      <ul v-if="snapshot.files.length" class="git-files">
-        <li v-for="file in snapshot.files" :key="file.path">
-          <code>{{ file.code }}</code>
-          <span :title="file.path">{{ file.path }}</span>
-          <small v-if="file.code === '??'">未跟踪</small>
-          <small v-else-if="conflicts.has(file.code)">冲突 · 请在终端处理</small>
-          <template v-else>
-            <button v-if="file.code[0] !== '.'" type="button" :disabled="busy" @click="showDiff(file.path, true)">暂存 Diff</button>
-            <button v-if="file.code[1] !== '.'" type="button" :disabled="busy" @click="showDiff(file.path, false)">未暂存 Diff</button>
-          </template>
-          <template v-if="supportsChanges && !conflicts.has(file.code)">
-            <button v-if="file.code === '??' || file.code[1] !== '.'" type="button" :disabled="busy"
-              @click="changeStaging({ action: 'stage', path: file.path })">暂存</button>
-            <button v-if="file.code !== '??' && file.code[0] !== '.'" type="button" :disabled="busy"
-              @click="changeStaging({ action: 'unstage', path: file.path })">取消暂存</button>
-          </template>
-        </li>
-      </ul>
-      <small v-if="snapshot.truncated">部分文件未显示。</small>
-      <form v-if="supportsChanges && (snapshot.files.length || snapshot.commitToken)" class="git-commit" @submit.prevent="commit">
-        <label>
-          提交说明
-          <textarea v-model="commitMessage" :disabled="busy" maxlength="4096" rows="2" required />
-        </label>
-        <button type="submit" :disabled="busy || !snapshot.commitToken || hasConflicts || !commitMessage.trim()">提交已暂存变更</button>
-      </form>
-    </template>
-    <section v-if="diff !== undefined">
-      <strong>{{ diffTitle }}</strong>
-      <pre>{{ diff || '没有文本差异。' }}</pre>
-    </section>
-  </dialog>
+  </section>
 </template>
 
 <style scoped>
-.git-dialog { width: min(760px, calc(100vw - 24px)); max-height: 85dvh; padding: 16px; border: 1px solid; border-radius: 12px; color: CanvasText; background: Canvas; }
-.git-dialog::backdrop { background: rgb(0 0 0 / 55%); }
-header, .git-controls, li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-header { justify-content: space-between; margin-bottom: 12px; }
-.git-controls { margin: 8px 0; }
-.git-controls label, select { max-width: 100%; }
-.git-branches { margin: 10px 0; }
+.git-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: #d9e2ec;
+  background: #0b1016;
+  font-size: 13px;
+}
+.git-toolbar, .git-controls, .git-status-heading, .git-file-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.git-toolbar {
+  flex: 0 0 auto;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-bottom: 1px solid #27313d;
+  background: #121920;
+}
+.git-repository { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.git-repository strong, .git-repository small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-panel small { color: #91a0ae; }
+.git-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px clamp(10px, 2vw, 20px) 22px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #344454 #0c1117;
+  scrollbar-gutter: stable;
+  overflow-wrap: anywhere;
+}
+.git-panel button {
+  padding: 5px 9px;
+  border: 1px solid #344251;
+  border-radius: 6px;
+  color: #d9e2ec;
+  background: #17202b;
+  cursor: pointer;
+}
+.git-panel button:hover { border-color: #72e0a5; color: #72e0a5; }
+.git-panel button:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
+.git-panel :focus-visible { outline: 2px solid #72e0a5; outline-offset: 2px; }
+.git-panel .git-body:focus-visible { outline-offset: -2px; }
+.git-overview { display: grid; gap: 12px; }
+.git-feedback { display: block; margin-bottom: 10px; }
+.git-feedback[role="alert"] { color: #fca5a5; }
+.git-branch { color: #8ed9b9; font-family: ui-monospace, monospace; }
+.git-branches, .git-confirm, .git-empty, .git-commit, .git-files, .git-diff pre {
+  border: 1px solid #27313d;
+  border-radius: 8px;
+  background: #10171e;
+}
+.git-branches, .git-confirm, .git-empty, .git-commit { padding: 10px 12px; }
 .git-branches summary { cursor: pointer; }
-.git-branches dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; }
-.git-branches dd { margin: 0; overflow-wrap: anywhere; }
-.git-commit { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
-.git-commit label { display: grid; gap: 5px; flex: 1 1 220px; }
-.git-commit textarea { resize: vertical; }
-.git-status-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.git-confirm { padding: 8px; border: 1px solid; border-radius: 6px; }
-.git-files { padding: 0; margin: 8px 0; max-height: 30dvh; overflow: auto; }
-li { padding: 5px 0; }
-li span { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-section strong { overflow-wrap: anywhere; }
-pre { overflow: auto; max-height: 40dvh; margin-bottom: 0; }
-[role="alert"] { color: #d33; }
+.git-branches dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; margin-bottom: 0; }
+.git-branches dt { color: #91a0ae; }
+.git-branches dd { margin: 0; }
+.git-status-heading { justify-content: space-between; }
+.git-panel h3 { margin: 0; font-size: 13px; }
+.git-files { list-style: none; padding: 0; margin: 0; }
+.git-files li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 10px; }
+.git-files li + li { border-top: 1px solid #27313d; }
+.git-files li > code { color: #e2bc7e; }
+.git-files li > span { font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+.git-file-actions { justify-content: flex-end; }
+.git-file-actions:empty { display: none; }
+.git-commit { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.git-commit label { display: grid; gap: 6px; flex: 1 1 220px; min-width: 0; }
+.git-commit textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #344251;
+  border-radius: 6px;
+  color: #e2eaf1;
+  background: #0b1016;
+  font: inherit;
+  font-size: 16px;
+  resize: vertical;
+}
+.git-diff pre { margin: 10px 0 0; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@container (max-width: 540px) {
+  .git-files li { grid-template-columns: auto minmax(0, 1fr); }
+  .git-file-actions { grid-column: 2; justify-content: flex-start; }
+  .git-panel button { min-height: 34px; }
+}
 </style>

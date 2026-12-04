@@ -25,7 +25,21 @@ watch(() => relay.selectedSessionId, () => {
   }
 });
 const sessionStartOpen = ref(false);
-const gitOpen = ref(false);
+const gitSessionId = ref<string>();
+const gitButton = ref<HTMLButtonElement>();
+const gitOpen = computed(() => !!relay.selectedSession && gitSessionId.value === relay.selectedSession.id);
+
+function toggleGit() {
+  if (gitOpen.value) closeGit();
+  else gitSessionId.value = relay.selectedSession?.id;
+}
+
+function closeGit() {
+  gitSessionId.value = undefined;
+  gitButton.value?.focus();
+}
+
+watch([() => relay.selectedSessionId, activeTab], () => { gitSessionId.value = undefined; });
 const toast = ref<string>();
 let toastTimer: number | undefined;
 let previousViewport: string | null = null;
@@ -72,7 +86,6 @@ async function removeSession(session: SessionRecord, purge: boolean): Promise<vo
     <header class="mobile-topbar">
       <div><strong>TermRelay</strong><small>{{ activeTab === 'sessions' ? '会话' : activeTab === 'workspace' ? '工作区' : activeTab === 'approvals' ? '审批中心' : '快捷任务' }}</small></div>
       <span class="mobile-connection" :data-state="relay.connectionState">{{ connectionText }}</span>
-      <button type="button" @click="gitOpen = true">Git</button>
       <RouterLink class="mobile-settings-link" to="/settings?from=mobile">配置</RouterLink>
     </header>
 
@@ -99,13 +112,25 @@ async function removeSession(session: SessionRecord, purge: boolean): Promise<vo
       <template v-if="relay.selectedSession">
         <div class="mobile-workspace-bar">
           <div><strong>{{ relay.sessionDisplayName(relay.selectedSession) }}</strong><small>{{ relay.selectedSession.runtimeMode.toUpperCase() }} · {{ relay.selectedSessionInteractive ? '可交互' : '不可操作' }}</small></div>
-          <div><button v-if="relay.selectedSession.runtimeMode === 'pty'" :disabled="!relay.selectedSessionInteractive" @click="relay.interruptSession">Ctrl-C</button><button class="danger" :disabled="!relay.selectedSessionInteractive" @click="relay.stopSession">停止</button></div>
+          <div>
+            <button ref="gitButton" type="button" class="session-git-button" :aria-expanded="gitOpen"
+              @click="toggleGit">Git</button>
+            <button v-if="relay.selectedSession.runtimeMode === 'pty'" :disabled="!relay.selectedSessionInteractive" @click="relay.interruptSession">Ctrl-C</button>
+            <button type="button" class="danger" :disabled="!relay.selectedSessionInteractive" @click="relay.stopSession">停止</button>
+          </div>
         </div>
-        <div v-if="relay.loadingHistory" class="mobile-empty">加载历史中…</div>
-        <TerminalView v-if="!relay.loadingHistory && relay.selectedSession.runtimeMode === 'pty'" :key="relay.selectedSession.id" :events="relay.selectedEvents" :interactive="relay.selectedSessionInteractive" :scroll-revision="relay.scrollToLatestRevision" mobile-composer @input="relay.sendTerminalInput" @resize="relay.resizeTerminal" />
-        <KeepAlive :max="12">
-          <StructuredAgentView v-if="!relay.loadingHistory && relay.selectedSession.runtimeMode === 'acp'" :key="relay.selectedSession.id" :session-id="relay.selectedSession.id" :events="relay.selectedEvents" :interactive="relay.selectedSessionInteractive" :external="relay.selectedSession.origin === 'external'" :scroll-revision="relay.scrollToLatestRevision" :shortcut-enabled="false" :has-older="relay.hasOlderBySession[relay.selectedSession.id] ?? false" :loading-older="relay.loadingOlderHistory" :todo="relay.selectedSession.todo" @update-todo="relay.updateTodo" :auto-approve-policy="relay.selectedSession.autoApprovePolicy ?? (relay.selectedSession.autoApproveEnabled ? 8 : 0)" :auto-approve-updating="relay.updatingAutoApprove[relay.selectedSession.id] ?? false" @load-older="relay.loadOlderHistory" :turn-receipts="relay.selectedTurnReceipts" :check-turn-status="() => relay.reconcileTurnCommands(true)" :send-turn="relay.startToolTurn" @set-configuration="relay.setToolConfiguration" @interrupt="relay.interruptToolTurn" @resolve-approval="relay.resolveApproval" @resolve-user-input="relay.resolveUserInput" @set-auto-approve="(policy) => relay.setSessionAutoApprove(relay.selectedSession!.id, policy)" />
-        </KeepAlive>
+        <div class="session-body">
+          <div class="session-content" :inert="gitOpen">
+            <div v-if="relay.loadingHistory" class="mobile-empty">加载历史中…</div>
+            <TerminalView v-if="!relay.loadingHistory && relay.selectedSession.runtimeMode === 'pty'" :key="relay.selectedSession.id" :events="relay.selectedEvents" :interactive="relay.selectedSessionInteractive" :scroll-revision="relay.scrollToLatestRevision" mobile-composer @input="relay.sendTerminalInput" @resize="relay.resizeTerminal" />
+            <KeepAlive :max="12">
+              <StructuredAgentView v-if="!relay.loadingHistory && relay.selectedSession.runtimeMode === 'acp'" :key="relay.selectedSession.id" :session-id="relay.selectedSession.id" :events="relay.selectedEvents" :interactive="relay.selectedSessionInteractive" :external="relay.selectedSession.origin === 'external'" :scroll-revision="relay.scrollToLatestRevision" :shortcut-enabled="false" :has-older="relay.hasOlderBySession[relay.selectedSession.id] ?? false" :loading-older="relay.loadingOlderHistory" :todo="relay.selectedSession.todo" @update-todo="relay.updateTodo" :auto-approve-policy="relay.selectedSession.autoApprovePolicy ?? (relay.selectedSession.autoApproveEnabled ? 8 : 0)" :auto-approve-updating="relay.updatingAutoApprove[relay.selectedSession.id] ?? false" @load-older="relay.loadOlderHistory" :turn-receipts="relay.selectedTurnReceipts" :check-turn-status="() => relay.reconcileTurnCommands(true)" :send-turn="relay.startToolTurn" @set-configuration="relay.setToolConfiguration" @interrupt="relay.interruptToolTurn" @resolve-approval="relay.resolveApproval" @resolve-user-input="relay.resolveUserInput" @set-auto-approve="(policy) => relay.setSessionAutoApprove(relay.selectedSession!.id, policy)" />
+            </KeepAlive>
+          </div>
+          <WorkspaceGitPanel v-if="gitOpen && relay.selectedSession" :key="relay.selectedSession.id"
+            :session-id="relay.selectedSession.id" :device-id="relay.selectedSession.deviceId"
+            @close="closeGit" />
+        </div>
       </template>
       <div v-else class="mobile-empty"><button @click="activeTab = 'sessions'">选择会话</button></div>
     </section>
@@ -118,8 +143,6 @@ async function removeSession(session: SessionRecord, purge: boolean): Promise<vo
       <ShortcutPanel :active="activeTab === 'shortcuts'" />
     </section>
 
-    <WorkspaceGitPanel v-if="gitOpen" :workspace-id="relay.selectedSession?.workspaceId"
-      :device-id="relay.selectedSession?.deviceId" @close="gitOpen = false" />
     <div v-if="sessionStartOpen" class="modal-backdrop" role="presentation" @click.self="sessionStartOpen = false">
       <div class="shortcut-dialog" role="dialog" aria-modal="true" aria-label="远程创建会话">
         <button type="button" class="shortcut-close" aria-label="关闭" @click="sessionStartOpen = false">×</button>

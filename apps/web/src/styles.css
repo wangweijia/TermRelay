@@ -730,3 +730,19 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 @media (display-mode: standalone) {
   .mobile-topbar { background: #0e141b; }
 }
+
+.session-body, .session-content {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.session-body { container-type: inline-size; }
+button.session-git-button[aria-expanded="true"] {
+  border-color: #3b7659;
+  color: #8ed9b9;
+  background: #172b22;
+}
