@@ -47,6 +47,8 @@ swift run --package-path apps/mac TermRelay
 
 打包 Mac 客户端可运行 `pnpm release:mac`。多台 Mac 只同步源码，不要同步 `apps/mac/.build`。如果发布时发现缓存引用了已失效的 Metal 编译器路径、但当前编译器可用，发布脚本会清理 SwiftPM 构建产物并重试一次，保留已检出的依赖。
 
+个人使用时，打包会在首次需要时创建本地签名证书（macOS 可能要求确认钥匙串操作），以后复用同一张证书，不回退到 ad-hoc 签名。退出旧版再覆盖 `/Applications/TermRelay.app`；从 ad-hoc 版升级可能还要重新授权一次。之后请保留登录钥匙串里的证书和私钥，并保持默认 Bundle ID `com.termrelay.mac`。打包会校验新包是否符合 `/Applications` 或 `~/Applications` 中同 Bundle ID 的正式签名版本的签名要求，不匹配就停止。稳定签名可保留已有的 macOS 授权，不会自动授予新的权限或续期服务端设备授权。
+
 网页和手机的“远程创建会话”支持选择已授权工作区后，填写可选的相对子目录（例如 `projects/my-app`）。
 留空使用授权目录本身；子目录必须已存在，不能使用绝对路径、`.`、`..`，也不能通过符号链接越出授权目录。Mac 和 Linux 都在执行设备上校验目录，不会自动创建文件夹。
 

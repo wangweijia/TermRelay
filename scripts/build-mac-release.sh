@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+script_dir="$repo_root/scripts"
 package_dir="$repo_root/apps/mac"
 product_name="TermRelay"
 bundle_id="com.termrelay.mac"
@@ -18,16 +19,15 @@ usage() {
   cat <<'EOF'
 Usage: scripts/build-mac-release.sh [options]
 
-Builds the macOS app in Release mode, creates a standard .app bundle, applies
-a local identity or ad-hoc signature, and packages both ZIP and DMG artifacts.
+Builds and signs a macOS app bundle, then packages ZIP and DMG artifacts.
+The default local signing identity is created once and reused for updates.
 
 Options:
   --version VERSION       Marketing version, such as 0.1.0 (default: 0.1.0)
   --build-number NUMBER   Numeric build number (default: UTC timestamp)
   --bundle-id ID          Bundle identifier (default: com.termrelay.mac)
   --output-dir PATH       Artifact directory (default: dist/termrelay-mac)
-  --signing-identity ID   Code-signing identity (default: local TermRelay identity
-                          when installed, otherwise ad-hoc signing)
+  --signing-identity ID   Override the local signing identity (no ad-hoc signing)
   --run-tests             Run swift test before the Release build (requires XCTest)
   --allow-dirty           Allow packaging uncommitted workspace changes
   -h, --help              Show this help
@@ -177,18 +177,8 @@ for command in codesign ditto git hdiutil iconutil plutil security shasum sips s
   }
 done
 
-if [ -z "$signing_identity" ]; then
-  if security find-identity -v -p codesigning 2>/dev/null \
-    | grep -Fq "\"$local_signing_identity\""; then
-    signing_identity="$local_signing_identity"
-  else
-    signing_identity="-"
-  fi
-fi
-if [ "$signing_identity" != "-" ] && ! security find-identity -v -p codesigning 2>/dev/null \
-  | grep -Fq "\"$signing_identity\""; then
-  echo "Code-signing identity is unavailable: $signing_identity" >&2
-  echo "Run scripts/setup-mac-local-signing.sh or choose an installed identity." >&2
+if [ "$signing_identity" = "-" ]; then
+  echo "Ad-hoc signing is not supported for releases because it does not preserve macOS permissions across updates." >&2
   exit 1
 fi
 
@@ -197,6 +187,41 @@ configure_xcode_toolchain
 if [ "$allow_dirty" = false ] && [ -n "$(git -C "$repo_root" status --porcelain)" ]; then
   echo "Workspace has uncommitted changes. Commit them or pass --allow-dirty." >&2
   exit 1
+fi
+
+installed_requirements=()
+for installed_app in "/Applications/$product_name.app" "$HOME/Applications/$product_name.app"; do
+  installed_plist="$installed_app/Contents/Info.plist"
+  [ -f "$installed_plist" ] || continue
+  installed_bundle_id="$(plutil -extract CFBundleIdentifier raw "$installed_plist")"
+  if [ "$installed_bundle_id" != "$bundle_id" ]; then
+    continue
+  fi
+  if ! installed_signature="$(codesign -dv "$installed_app" 2>&1)"; then
+    echo "Could not read the signature of $installed_app: $installed_signature" >&2
+    exit 1
+  fi
+  if grep -qx 'Signature=adhoc' <<< "$installed_signature"; then
+    continue
+  fi
+  if ! requirement="$(codesign -dr- "$installed_app" 2>&1 | sed -n 's/^designated => //p')" ||
+     [ -z "$requirement" ]; then
+    echo "Could not read the designated signing requirement of $installed_app." >&2
+    exit 1
+  fi
+  installed_requirements+=("$requirement")
+done
+
+if [ -z "$signing_identity" ]; then
+  signing_identity="$local_signing_identity"
+  available_identities="$(security find-identity -v -p codesigning)"
+  if ! grep -Fq "\"$signing_identity\"" <<< "$available_identities"; then
+    if [ "${#installed_requirements[@]}" -ne 0 ]; then
+      echo "Local signing identity is unavailable: $signing_identity. Restore the original identity or select it with --signing-identity to preserve existing permissions." >&2
+      exit 1
+    fi
+    bash "$script_dir/setup-mac-local-signing.sh"
+  fi
 fi
 
 if [ "$run_tests" = true ]; then
@@ -271,13 +296,15 @@ plutil -insert NSPrincipalClass -string NSApplication "$info_plist"
 chmod -R u+w "$app_path"
 xattr -cr "$app_path"
 
-if [ "$signing_identity" = "-" ]; then
-  echo "Applying ad-hoc signature ..."
-else
-  echo "Applying local signature: $signing_identity"
-fi
+echo "Applying signature: $signing_identity"
 codesign --force --deep --options runtime --sign "$signing_identity" --timestamp=none "$app_path"
 codesign --verify --deep --strict --verbose=2 "$app_path"
+for requirement in ${installed_requirements[@]+"${installed_requirements[@]}"}; do
+  if ! codesign --verify --test-requirement "=$requirement" "$app_path"; then
+    echo "The new build does not match the installed app's signing requirement. Use its original signing identity to preserve permissions." >&2
+    exit 1
+  fi
+done
 
 zip_path="$output_dir/$release_name.zip"
 dmg_path="$output_dir/$release_name.dmg"
@@ -308,11 +335,7 @@ echo "  $zip_path"
 echo "  $dmg_path"
 echo "  $checksum_path"
 echo
-if [ "$signing_identity" = "-" ]; then
-  echo "Signature: ad-hoc (not notarized)"
-else
-  echo "Signature: $signing_identity (local, not notarized)"
-fi
+echo "Signature: $signing_identity (not notarized)"
 echo "First launch on another Mac:"
 echo "  1. Move $product_name.app to Applications."
 echo "  2. Control-click the app, choose Open, then confirm Open."

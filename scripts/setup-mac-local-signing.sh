@@ -29,37 +29,48 @@ trap 'rm -rf "$work_dir"' EXIT
 private_key="$work_dir/private-key.pem"
 certificate="$work_dir/certificate.pem"
 identity_archive="$work_dir/identity.p12"
-archive_password="$(openssl rand -hex 32)"
 
-echo "Creating local code-signing identity: $identity_name"
-openssl req \
-  -newkey rsa:3072 \
-  -nodes \
-  -x509 \
-  -days 3650 \
-  -sha256 \
-  -subj "/CN=$identity_name/O=TermRelay Local Development" \
-  -addext "basicConstraints=critical,CA:TRUE" \
-  -addext "keyUsage=critical,digitalSignature,keyCertSign" \
-  -addext "extendedKeyUsage=codeSigning" \
-  -keyout "$private_key" \
-  -out "$certificate" \
-  >/dev/null 2>&1
+if security find-certificate -c "$identity_name" -p "$login_keychain" > "$certificate" 2>/dev/null; then
+  # A previous run may have imported the identity without completing the trust prompt.
+  fingerprint="$(openssl x509 -in "$certificate" -noout -sha1 -fingerprint | cut -d= -f2 | tr -d ':')"
+  identities="$(security find-identity -p codesigning "$login_keychain")"
+  if ! grep -Fq "$fingerprint \"$identity_name\" (CSSMERR_TP_NOT_TRUSTED)" <<< "$identities"; then
+    echo "The existing local certificate cannot be used for signing. Restore its original private key or choose another signing identity." >&2
+    exit 1
+  fi
+else
+  archive_password="$(openssl rand -hex 32)"
+  echo "Creating local code-signing identity: $identity_name"
+  openssl req \
+    -newkey rsa:3072 \
+    -nodes \
+    -x509 \
+    -days 3650 \
+    -sha256 \
+    -subj "/CN=$identity_name/O=TermRelay Local Development" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,digitalSignature,keyCertSign" \
+    -addext "extendedKeyUsage=codeSigning" \
+    -keyout "$private_key" \
+    -out "$certificate"
 
-openssl pkcs12 \
-  -export \
-  -name "$identity_name" \
-  -inkey "$private_key" \
-  -in "$certificate" \
-  -out "$identity_archive" \
-  -passout "pass:$archive_password"
+  openssl pkcs12 \
+    -export \
+    -name "$identity_name" \
+    -inkey "$private_key" \
+    -in "$certificate" \
+    -out "$identity_archive" \
+    -passout "pass:$archive_password"
 
-security import "$identity_archive" \
-  -k "$login_keychain" \
-  -f pkcs12 \
-  -P "$archive_password" \
-  -x \
-  -T /usr/bin/codesign
+  security import "$identity_archive" \
+    -k "$login_keychain" \
+    -f pkcs12 \
+    -P "$archive_password" \
+    -x \
+    -T /usr/bin/codesign
+fi
+
+echo "Approve the macOS prompt to trust the local certificate for code signing (one time)."
 security add-trusted-cert \
   -r trustRoot \
   -p codeSign \
