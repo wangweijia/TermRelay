@@ -24,6 +24,7 @@ const targetId = ref('');
 const optionKey = ref('');
 const name = ref('');
 const subdirectory = ref('');
+const newFolder = ref('');
 const busy = ref(false);
 const error = ref<string>();
 const result = ref<Result>();
@@ -38,7 +39,10 @@ let timer: number | undefined;
 let disposed = false;
 
 watch(target, value => { optionKey.value = value?.launchOptions[0] ? `${value.launchOptions[0].toolKey}/${value.launchOptions[0].runtimeMode}` : ''; });
-watch(targetId, () => { subdirectory.value = ''; });
+watch(targetId, () => {
+  subdirectory.value = '';
+  newFolder.value = '';
+});
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options);
@@ -101,11 +105,16 @@ async function submit(): Promise<void> {
         || relative.split('/').some(part => !part || part === '.' || part === '..'))) {
         throw new Error('请输入相对子目录，例如 projects/my-app；不能使用绝对路径、空路径段、. 或 ..');
       }
+      const folder = newFolder.value.trim();
+      if (folder && (/[\/\\\0]/u.test(folder) || folder === '.' || folder === '..')) {
+        throw new Error('请输入单个有效的文件夹名称，不能包含 /、\\ 或使用 .、..。');
+      }
       const submission: Submission = {
         requestId: createUuid(), deviceId: target.value.deviceId, workspaceId: target.value.workspaceId,
         ...selected, ...(selected.runtimeMode === 'pty' ? { rows: 24, columns: 80 } : {}),
         ...(name.value.trim() ? { displayName: name.value.trim() } : {}),
         ...(relative ? { subdirectory: relative } : {}),
+        ...(folder ? { newFolder: folder } : {}),
       };
       window.localStorage.setItem(storageKey, JSON.stringify(submission));
       pending.value = submission;
@@ -138,6 +147,7 @@ onMounted(async () => {
         || !('workspaceId' in value) || typeof value.workspaceId !== 'string'
         || !('toolKey' in value) || typeof value.toolKey !== 'string'
         || ('subdirectory' in value && typeof value.subdirectory !== 'string')
+        || ('newFolder' in value && typeof value.newFolder !== 'string')
         || !('runtimeMode' in value) || !['pty', 'acp'].includes(String(value.runtimeMode))
         || (value.runtimeMode === 'pty' && (!('rows' in value) || typeof value.rows !== 'number'
           || !('columns' in value) || typeof value.columns !== 'number'))) throw new Error('本地创建请求无法读取；请先核实会话列表并清理浏览器中的待处理请求');
@@ -166,7 +176,11 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearTi
       <label>子目录（可选）
         <input v-model="subdirectory" maxlength="1024" placeholder="例如 projects/my-app" :disabled="busy">
       </label>
-      <p>相对于所选授权目录，留空使用授权目录本身。子目录必须已存在，不能使用绝对路径或越出授权目录。</p>
+      <p>子目录必须已存在。留空使用所选授权目录本身。</p>
+      <label>新建文件夹（可选）
+        <input v-model="newFolder" maxlength="255" placeholder="例如 my-app" :disabled="busy">
+      </label>
+      <p>填写后，设备会在以上目录内新建一个文件夹，并在其中启动会话。只接受文件夹名，不能使用符号链接作为上级目录。</p>
       <label>工具 / 模式
         <select v-model="optionKey" :disabled="busy">
           <option v-for="option in target?.launchOptions ?? []" :key="`${option.toolKey}/${option.runtimeMode}`" :value="`${option.toolKey}/${option.runtimeMode}`">
@@ -175,7 +189,7 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearTi
         </select>
       </label>
       <label>会话名称（可选）<input v-model="name" maxlength="128" :disabled="busy"></label>
-      <p v-if="!targets.length">没有已授权的在线工作区。Mac 请在“新建会话”勾选目录授权；Linux 使用 workspace remote-start 授权并重启 Agent。</p>
+      <p v-if="!targets.length">没有已授权的在线工作区。Mac 请在“设置 → 工作区”添加授权目录；Linux 使用 workspace remote-start 授权并重启 Agent。</p>
       <button type="button" :disabled="busy || !selectedOption" @click="submit">{{ busy ? '提交中…' : '创建会话' }}</button>
       <button type="button" :disabled="busy" @click="refreshTargets">刷新可用工作区</button>
     </template>
@@ -183,6 +197,7 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearTi
       <strong>{{ result ? labels[result.status] : '请求已保存，等待确认' }}</strong>
       <p>{{ result?.message }}</p>
       <p v-if="pending.subdirectory">子目录：{{ pending.subdirectory }}</p>
+      <p v-if="pending.newFolder">新建文件夹：{{ pending.newFolder }}</p>
       <code>{{ pending.requestId }}</code>
       <p>相同请求只创建一次。超时、断线不代表进程停止，也不会自动重新执行。</p>
       <button type="button" :disabled="busy" @click="query">查询原请求</button>

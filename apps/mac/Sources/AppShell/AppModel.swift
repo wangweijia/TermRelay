@@ -465,11 +465,15 @@ final class AppModel: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        panel.directoryURL = workingDirectory
         panel.prompt = "选择目录"
         if panel.runModal() == .OK, let url = panel.url {
             workingDirectory = url
         }
+    }
+
+    func createWorkingDirectory(_ name: String) throws {
+        workingDirectory = try SessionDirectory.createFolder(name, in: workingDirectory.resolvingSymlinksInPath())
     }
 
     @discardableResult
@@ -1209,11 +1213,18 @@ final class AppModel: ObservableObject {
               remoteLaunchOptions(for: root).contains(RelayLaunchOption(toolKey: request.toolKey, runtimeMode: request.runtimeMode)) else {
             return .rejected("unavailable", "工作区路径已变化，或工具/模式不可用")
         }
+        guard activeSessionCount < 8 else { return .rejected("limit", "最多同时运行 8 个会话") }
+        if let subdirectory = request.subdirectory, !RemoteSessionStart.isValidSubdirectory(subdirectory) {
+            return .rejected("invalid_subdirectory", "请输入授权目录下的相对子目录，不能包含 . 或 ..")
+        }
         let directory: URL
-        if let subdirectory = request.subdirectory {
-            guard RemoteSessionStart.isValidSubdirectory(subdirectory) else {
-                return .rejected("invalid_subdirectory", "请输入授权目录下的相对子目录，不能包含 . 或 ..")
+        if let name = request.newFolder {
+            do {
+                directory = try SessionDirectory.createFolder(name, in: root, subdirectory: request.subdirectory)
+            } catch {
+                return .rejected("create_folder_failed", error.localizedDescription)
             }
+        } else if let subdirectory = request.subdirectory {
             directory = root.appendingPathComponent(subdirectory).resolvingSymlinksInPath().standardizedFileURL
             let prefix = path == "/" ? path : path + "/"
             guard directory.path == path || directory.path.hasPrefix(prefix),
@@ -1223,7 +1234,6 @@ final class AppModel: ObservableObject {
         } else {
             directory = root
         }
-        guard activeSessionCount < 8 else { return .rejected("limit", "最多同时运行 8 个会话") }
         remoteSessionWorkspaces[request.sessionID] = (request.workspaceID, root)
         let name = request.displayName ?? "\(tool.displayName) — \(directory.lastPathComponent)"
         if request.runtimeMode == "pty" {

@@ -32,6 +32,26 @@ final class AppModelMultiSessionTests: XCTestCase {
         XCTAssertTrue(result.succeeded, result.message ?? "")
         XCTAssertEqual(model.terminalSession(id: id)?.directory.path, child.path)
         XCTAssertEqual(model.remoteStartDirectories.map(\.path), [root.path])
+
+        func create(in parent: String?, name: String) async -> (UUID, RemoteCommandResult) {
+            let id = UUID()
+            let request = RemoteSessionStart(commandID: id, sessionID: id, workspaceID: workspace,
+                toolKey: "shell", runtimeMode: "pty", displayName: nil, rows: 24, columns: 80,
+                subdirectory: parent, newFolder: name)
+            return (id, await model.startRemoteSession(request))
+        }
+        let name = "新项目-\(UUID().uuidString)"
+        for (parent, folder) in [("outside", name), ("missing", name), ("projects", "my-app"), ("projects", "../escape")] {
+            let (_, result) = await create(in: parent, name: folder)
+            XCTAssertFalse(result.succeeded, "\(parent)/\(folder)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.deletingLastPathComponent().appendingPathComponent(name).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("missing").path))
+        let (createdID, created) = await create(in: "projects", name: name)
+        XCTAssertTrue(created.succeeded, created.message ?? "")
+        XCTAssertEqual(model.terminalSession(id: createdID)?.directory.path, root.appendingPathComponent("projects/\(name)").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("projects/\(name)").path))
+        XCTAssertEqual(model.remoteStartDirectories.map(\.path), [root.path])
         await model.terminateAllSessions()
     }
 

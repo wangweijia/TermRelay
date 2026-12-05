@@ -76,7 +76,7 @@ struct AppSettingsView: View {
                     }
                 }
                 Button("添加授权目录…") { appModel.chooseRemoteStartDirectory() }
-                Text("仅授权所选目录，不包含子目录；真实路径与 CLI 凭据不上传。取消授权不影响已有会话的运行或远程访问。")
+                Text("授权范围包括所选目录及其子目录；Web / 手机可在范围内创建会话和文件夹。真实路径与 CLI 凭据不上传。取消授权不影响已有会话。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

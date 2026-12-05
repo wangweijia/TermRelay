@@ -133,6 +133,19 @@ test('remote subdirectory is validated, forwarded and included in request identi
   await assert.rejects(x.service.create(x.body), /already bound/);
 });
 
+test('remote folder creation validates a single name and binds it to the request ID', async () => {
+  const x = setup();
+  for (const newFolder of ['', '.', '..', 'a/b', 'a\\b', 'a\0b', ' a', 'a ', 'x'.repeat(256), null, 1]) {
+    await assert.rejects(x.service.create({ ...x.body, newFolder }), /Invalid creation request/);
+  }
+  const request = { ...x.body, subdirectory: 'projects', newFolder: '新项目' };
+  await x.service.create(request);
+  assert.equal(x.sent[0]?.payload.newFolder, request.newFolder);
+  await x.service.create(request);
+  assert.equal(x.sent.length, 1);
+  await assert.rejects(x.service.create({ ...request, newFolder: 'another' }), /already bound/);
+});
+
 test('timeout and Server restart retain unknown result without redispatch; late session registration reconciles', async () => {
   const x = setup();
   await x.service.create(x.body);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { closeSync, constants, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { ToolEventPayload } from '@termrelay/contracts';
 import { ConfigStore, readCredential, writePrivateJSON } from './config.js';
 import { CodexRuntime, type AgentRuntime } from './codex.js';
@@ -8,12 +8,42 @@ import { Protocol, BufferLimitError, type Command, type Packet } from './protoco
 import { TerminalRuntime, type PtyEvent } from './pty.js';
 import { RelayConnection, type Connection, type RelayEvent } from './transport.js';
 import { UnknownResultError } from './rpc.js';
-import { errorMessage, executable, findExecutable, integer, text } from './util.js';
+import { errorMessage, executable, findExecutable, integer, isErrno, text } from './util.js';
 
 export interface ServiceOptions {
   connection?: (url: string, credential: string, event: (event: RelayEvent) => void) => Connection;
   codex?: (executable: string, cwd: string, emit: (event: ToolEventPayload) => void) => AgentRuntime;
   log?: (message: string) => void;
+}
+
+class SessionFolderError extends Error {}
+
+function createSessionFolder(root: string, subdirectory: string | undefined, name: string): string {
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  let parent = openSync('/', flags);
+  try {
+    try {
+      // Resolve one component at a time relative to the open directory, without following symlinks.
+      for (const component of [...root.split('/').filter(Boolean), ...(subdirectory?.split('/') ?? [])]) {
+        const next = openSync(`/proc/self/fd/${parent}/${component}`, flags);
+        closeSync(parent);
+        parent = next;
+      }
+    } catch (error) {
+      throw new SessionFolderError('Parent directory is missing, inaccessible, or contains a symlink.', { cause: error });
+    }
+    try {
+      mkdirSync(`/proc/self/fd/${parent}/${name}`);
+    } catch (error) {
+      if (isErrno(error, 'EEXIST')) {
+        throw new SessionFolderError('A file or folder with that name already exists.', { cause: error });
+      }
+      throw new SessionFolderError('Could not create the folder; check permissions and the folder name.', { cause: error });
+    }
+    const directory = join(root, subdirectory ?? '', name);
+    if (realpathSync(directory) !== directory) throw new SessionFolderError('The new folder path changed.');
+    return directory;
+  } finally { closeSync(parent); }
 }
 
 export class AgentService {
@@ -89,7 +119,7 @@ export class AgentService {
         }
       } catch (error) {
         this.log(`Command ${command.kind} failed: ${errorMessage(error)}`);
-        this.protocol.complete(command, command.kind === 'session.start'
+        this.protocol.complete(command, command.kind === 'session.start' && !(error instanceof SessionFolderError)
           ? new Error('Session startup failed; check the local Agent log and workspace/tool authorization') : error);
         if (error instanceof UnknownResultError && this.protocol.sessions.has(command.sessionId)) await this.stopSession(command.sessionId, true);
         return;
@@ -202,15 +232,22 @@ export class AgentService {
       const config = this.store.load();
       const workspace = config.workspaces.find(w => w.id === command.payload.workspaceId);
       if (!workspace?.remoteStartAllowed || realpathSync(workspace.path) !== workspace.path || !statSync(workspace.path).isDirectory()) throw new Error('Workspace authorization is unavailable or changed');
-      const directory = command.payload.subdirectory === undefined ? workspace.path
-        : realpathSync(resolve(workspace.path, text(command.payload.subdirectory, 1024)));
+      const shell = command.payload.toolKey === 'shell' && command.payload.runtimeMode === 'pty';
+      const codex = command.payload.toolKey === 'codex' && command.payload.runtimeMode === 'acp';
+      if (!shell && !codex) throw new Error('Unsupported tool/runtime mode');
+      const codexPath = codex ? config.tools.codex ?? findExecutable('codex') : undefined;
+      if (codex && (!codexPath || !executable(codexPath))) throw new Error('Codex is not available');
+      const subdirectory = command.payload.subdirectory === undefined ? undefined : text(command.payload.subdirectory, 1024);
+      const directory = command.payload.newFolder !== undefined
+        ? createSessionFolder(workspace.path, subdirectory, text(command.payload.newFolder, 255))
+        : subdirectory === undefined ? workspace.path : realpathSync(resolve(workspace.path, subdirectory));
       const within = relative(workspace.path, directory);
       if (isAbsolute(within) || within === '..' || within.startsWith('../') || !statSync(directory).isDirectory()) {
         throw new Error('Subdirectory must be an existing directory inside the authorized workspace');
       }
       const id = command.sessionId;
       const displayName = command.payload.displayName === undefined ? undefined : text(command.payload.displayName, 128);
-      if (command.payload.toolKey === 'shell' && command.payload.runtimeMode === 'pty') {
+      if (shell) {
         const pending: PtyEvent[] = [];
         let published = false, startupBytes = 0;
         let startupError: Error | undefined;
@@ -235,14 +272,12 @@ export class AgentService {
           if (this.protocol.sessions.has(id)) this.protocol.end(id, true);
           await terminal.close(); this.terminals.delete(id); throw error;
         }
-      } else if (command.payload.toolKey === 'codex' && command.payload.runtimeMode === 'acp') {
-        const executable = config.tools.codex ?? findExecutable('codex');
-        if (!executable) throw new Error('Codex is not available');
+      } else if (codexPath) {
         const pending: ToolEventPayload[] = [];
         let published = false, startupBytes = 0;
         let startupError: Error | undefined;
         const agent = (this.options.codex ?? ((path, cwd, emit) => new CodexRuntime(path, cwd, emit)))(
-          executable, directory, event => {
+          codexPath, directory, event => {
             if (published) { this.onTool(id, event); return; }
             startupBytes += Buffer.byteLength(JSON.stringify(event));
             if (event.kind === 'error') startupError = new Error(String(event.data.message));
@@ -262,7 +297,7 @@ export class AgentService {
           if (this.protocol.sessions.has(id)) this.protocol.end(id, true);
           await agent.close(); this.agents.delete(id); throw error;
         }
-      } else throw new Error('Unsupported tool/runtime mode');
+      }
       this.status();
     } finally { this.startingSessions.delete(command.sessionId); }
   }

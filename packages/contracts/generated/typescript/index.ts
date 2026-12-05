@@ -45,6 +45,7 @@ export type SessionRuntimeMode = 'pty' | 'acp';
 export interface SessionStartPayload {
   workspaceId: string;
   subdirectory?: string;
+  newFolder?: string;
   toolKey: string;
   runtimeMode: SessionRuntimeMode;
   rows?: number;
@@ -1109,6 +1110,12 @@ export const sessionStartSchema = {
       "minLength": 1,
       "maxLength": 1024,
       "pattern": "^(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+(?:/(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+)*$"
+    },
+    "newFolder": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?!\\.{1,2}$)[^\\s/\\\\\\u0000](?:[^/\\\\\\u0000]*[^\\s/\\\\\\u0000])?$"
     },
     "toolKey": {
       "type": "string",

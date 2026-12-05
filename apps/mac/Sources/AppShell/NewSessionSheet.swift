@@ -9,6 +9,9 @@ struct NewSessionSheet: View {
     @State private var loadingSavedSessions = false
     @State private var savedSessionsError: String?
     @State private var selectedSavedSessionID: String?
+    @State private var creatingFolder = false
+    @State private var folderName = ""
+    @State private var folderError: String?
 
     var body: some View {
         let availability = appModel.selectedToolAvailability
@@ -62,11 +65,21 @@ struct NewSessionSheet: View {
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .help(appModel.workingDirectory.path)
-                    Button("选择…") { appModel.chooseWorkingDirectory() }
+                    Button("选择…") {
+                        appModel.chooseWorkingDirectory()
+                        folderError = nil
+                    }
+                    Button("新建文件夹…") {
+                        folderName = ""
+                        creatingFolder = true
+                    }
                 }
                 .padding(12)
                 .background(Color(nsColor: .controlBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 9))
+                if let folderError {
+                    Text(folderError).font(.caption).foregroundStyle(.red)
+                }
             }
 
             VStack(alignment: .leading, spacing: 9) {
@@ -231,6 +244,20 @@ struct NewSessionSheet: View {
         }
         .padding(24)
         .frame(width: 560)
+        .alert("新建文件夹", isPresented: $creatingFolder) {
+            TextField("文件夹名称", text: $folderName)
+            Button("取消", role: .cancel) {}
+            Button("创建并选中") {
+                do {
+                    try appModel.createWorkingDirectory(folderName.trimmingCharacters(in: .whitespacesAndNewlines))
+                    folderError = nil
+                } catch {
+                    folderError = error.localizedDescription
+                }
+            }
+        } message: {
+            Text("在 \(appModel.workingDirectory.path) 下创建文件夹。")
+        }
     }
 
     private var proxySummary: String {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -97,7 +97,9 @@ test('zero-profile service remotely creates Codex and real PTY once, preserves i
   t.after(() => rmSync(directory, { recursive: true }));
   const child = join(directory, 'projects/my-app');
   mkdirSync(child, { recursive: true });
-  symlinkSync(tmpdir(), join(directory, 'outside'));
+  const outside = mkdtempSync(join(tmpdir(), 'termrelay-ts-outside-'));
+  t.after(() => rmSync(outside, { recursive: true }));
+  symlinkSync(outside, join(directory, 'outside'));
   writeFileSync(join(directory, 'file'), '');
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -187,17 +189,41 @@ test('zero-profile service remotely creates Codex and real PTY once, preserves i
     await delay(30);
     assert.equal(launches, 2);
     assert.equal(closes, 1);
+    if (process.platform === 'linux') {
+      failNext = false;
+      for (const [subdirectory, newFolder] of [['outside', 'escaped'], ['missing', 'new'], ['projects', 'my-app']]) {
+        const invalid = randomUUID();
+        send('session.start', { ...payload, subdirectory, newFolder }, invalid);
+        await until(() => ack(invalid, 'failed'));
+        assert.equal(service.protocol.sessions.has(invalid), false);
+      }
+      assert.equal(existsSync(join(outside, 'escaped')), false);
+      assert.equal(existsSync(join(directory, 'missing')), false);
+      const created = randomUUID();
+      const request = { ...payload, newFolder: '新项目' };
+      send('session.start', request, created); send('session.start', request, created);
+      await until(() => ack(created, 'completed') || ack(created, 'failed'));
+      assert.equal(ack(created, 'completed'), true, logs.join('\n'));
+      assert.equal(launches, 3);
+      assert.equal(workingDirectories.at(-1), join(child, '新项目'));
+      assert.equal(service.protocol.sessions.get(created)?.started.workspaceId, workspaceId);
+      send('session.start', { ...request, newFolder: 'another' }, created);
+      await until(() => ack(created, 'rejected'));
+      assert.equal(existsSync(join(child, 'another')), false);
+    }
     assert.equal(service.state, 'online');
     assert.equal(service.protocol.sessions.has(failed), false);
     assert.equal(service.protocol.sessions.get(acp)?.ended, undefined);
     assert.equal(service.protocol.sessions.get(pty)?.ended, undefined);
     assert.equal(JSON.stringify(packets).includes(directory), false);
     assert.equal(logs.some(log => log.includes('Synthetic failure')), true);
+    const launchesBeforeRevocation = launches;
     const revoked = store.load(); revoked.workspaces[0]!.remoteStartAllowed = false; store.save(revoked);
     const blocked = randomUUID();
-    send('session.start', payload, blocked);
+    send('session.start', { ...payload, newFolder: 'revoked' }, blocked);
     await until(() => ack(blocked, 'failed'));
-    assert.equal(launches, 2);
+    assert.equal(launches, launchesBeforeRevocation);
+    assert.equal(existsSync(join(child, 'revoked')), false);
   } finally { service.stop(); assert.equal(await running, 0); }
 });
 

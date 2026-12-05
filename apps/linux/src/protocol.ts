@@ -129,7 +129,8 @@ export class Protocol {
     } else {
       const commandId = text(message.commandId).toLowerCase();
       if (kind === 'session.start') {
-        const signature = JSON.stringify([payload.workspaceId, payload.toolKey, payload.runtimeMode, payload.rows, payload.columns, payload.displayName]);
+        const signature = JSON.stringify([payload.workspaceId, payload.toolKey, payload.runtimeMode,
+          payload.rows, payload.columns, payload.displayName, payload.subdirectory, payload.newFolder]);
         const creation = this.creations.get(commandId);
         if (creation) {
           if (creation.sessionId !== sessionId || creation.signature !== signature) {

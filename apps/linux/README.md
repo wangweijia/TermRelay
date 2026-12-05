@@ -94,6 +94,7 @@ systemd 用户服务使用 `systemctl --user stop termrelay-agent` / `start term
 取消勾选不影响已运行会话。
 
 Web 顶部“新建会话”、手机会话页“新建”使用同一入口，只展示在线且已授权工作区。
+可选已有的相对子目录并指定新文件夹名；Agent 在授权范围内创建这一层目录后启动会话，不覆盖已有项，也不通过符号链接创建。
 Linux 提供 Shell / PTY 与已配置 Codex / ACP；Mac 按本机可用工具提供 Shell / PTY、
 Codex / PTY / ACP、Copilot / ACP、DSH / ACP。Provider 的安装、登录、Key 与代理仍在执行机器管理。
 模型 / 推理强度在创建成功后的会话配置中调整，默认手动审批，**创建不提交首条消息**。
@@ -111,7 +112,7 @@ Codex / PTY / ACP、Copilot / ACP、DSH / ACP。Provider 的安装、登录、Ke
 
 - `GET /api/session-starts/targets`：在线设备的已授权工作区及工具 / 模式，不包含本地路径。
 - `POST /api/session-starts`：`requestId`、`deviceId`、`workspaceId`、`toolKey`、`runtimeMode`，
-  可选 `displayName`；只有 PTY 需要 `rows` / `columns`（1–1000），ACP 不接受终端参数。
+  可选 `displayName`、`subdirectory`、`newFolder`；只有 PTY 需要 `rows` / `columns`（1–1000），ACP 不接受终端参数。
 - `GET /api/session-starts/:requestId`：`pending` / `accepted` / `completed` / `failed` / `unknown`。
   创建完成后会话 ID 等于 `requestId`，进入现有会话列表和交互链路。
 

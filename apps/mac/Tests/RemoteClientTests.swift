@@ -122,6 +122,15 @@ final class RemoteClientTests: XCTestCase {
         nested["subdirectory"] = .number(1)
         let invalidType = await client.decodeSessionStart(envelope(nested))
         XCTAssertNil(invalidType)
+        nested["subdirectory"] = .string("projects")
+        nested["newFolder"] = .string("新项目")
+        let creation = await client.decodeSessionStart(envelope(nested))
+        XCTAssertEqual(creation?.newFolder, "新项目")
+        for value in [JSONValue.string(".."), .string("nested/name"), .string(""), .number(1)] {
+            nested["newFolder"] = value
+            let invalid = await client.decodeSessionStart(envelope(nested))
+            XCTAssertNil(invalid)
+        }
         var pty = payload
         pty["toolKey"] = .string("shell")
         pty["runtimeMode"] = .string("pty")

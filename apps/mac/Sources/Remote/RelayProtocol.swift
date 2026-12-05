@@ -53,10 +53,16 @@ struct RemoteSessionStart: Sendable, Equatable {
     let rows: Int
     let columns: Int
     var subdirectory: String? = nil
+    var newFolder: String? = nil
 
     static func isValidSubdirectory(_ path: String) -> Bool {
         !path.isEmpty && path.count <= 1024 && !path.contains("\\") && !path.utf8.contains(0)
             && path.components(separatedBy: "/").allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    static func isValidFolderName(_ name: String) -> Bool {
+        isValidSubdirectory(name) && !name.contains("/") && name.unicodeScalars.count <= 255
+            && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

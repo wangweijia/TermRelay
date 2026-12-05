@@ -251,6 +251,7 @@ const marker = 'export interface SessionHistoryListPayload';
 const sessionStartType = `export interface SessionStartPayload {
   workspaceId: string;
   subdirectory?: string;
+  newFolder?: string;
   toolKey: string;
   runtimeMode: SessionRuntimeMode;
   rows?: number;
@@ -314,6 +315,7 @@ const swiftStart = `public struct SessionLaunchOption: Codable, Sendable {
 public struct SessionStartPayload: Codable, Sendable {
     public let workspaceId: String
     public let subdirectory: String?
+    public let newFolder: String?
     public let toolKey: String
     public let runtimeMode: SessionRuntimeMode
     public let displayName: String?

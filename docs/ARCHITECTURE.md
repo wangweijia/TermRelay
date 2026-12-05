@@ -170,6 +170,8 @@ Server 新增显式迁移，工作区只持久化能力元数据，`session_star
 不保存工作目录真实路径。Web 提交 UUID 请求 ID，Server 先持久化，再以相同 session ID / command ID
 定向发送 `session.start`；PTY 必填尺寸，ACP 不接受尺寸，创建不提交首轮，不允许指定本地路径 / 脚本。
 设备检查本地授权、路径、能力和容量后启动，Runtime 就绪才上报 `session.started` 与最终 ACK。
+可选的 `subdirectory` 是已有的相对目录；`newFolder` 是要在该目录（或授权根目录）下创建的单个文件夹名。
+只有设备会写入磁盘，创建设备端目录时不跟随符号链接、不覆盖已有项；创建请求的幂等参数包含该名称。
 Mac PTY 不依赖本地视图出现才启动，ACP / PTY 复用本地会话工厂，并进入原有侧栏；
 Linux 支持零启动配置等待远程请求。默认手动审批，不改变外部 AI API 会话语义。
 Server / 设备双重去重，相同请求不重投。Server 重启、断线或 60 秒后未知结果只允许查询对账，
