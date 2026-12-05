@@ -56,6 +56,7 @@ final class WorkspaceGitTests: XCTestCase {
         XCTAssertEqual(snapshot.branch, "main")
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: snapshot.files.map { ($0.path, $0.code) }),
                        [path: "MM", "other.txt": ".M", "child/new.txt": "??"])
+        XCTAssertEqual(Set(snapshot.files.filter(\.canStage).map(\.path)), [path, "other.txt", "child/new.txt"])
         let staged = try await service.run(.diff(path, staged: true), in: directory, requireRoot: true).diff
         let unstaged = try await service.run(.diff(path, staged: false), in: directory, requireRoot: true).diff
         XCTAssertTrue(staged?.contains("+staged\n") == true)
@@ -108,6 +109,12 @@ final class WorkspaceGitTests: XCTestCase {
         await expect(.failed) { _ = try await service.run(.push(target), in: local, requireRoot: true) }
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: local), localHead)
         XCTAssertEqual(try git(["rev-parse", "refs/heads/main"], in: remote), remoteHead)
+
+        try git(["remote", "set-url", "origin", directory.appendingPathComponent("unavailable.git").path], in: local)
+        let failedFetch = try await service.run(.overview(fetch: true), in: local, requireRoot: true).snapshot
+        XCTAssertEqual(failedFetch?.fetchState, "failed")
+        XCTAssertEqual(failedFetch?.branch, "main")
+        XCTAssertEqual(failedFetch?.remoteBranches, ["origin/main", "origin/new-remote-branch"])
     }
 
     func testStagesAndCommitsOnlyTheReviewedIndex() async throws {
@@ -129,6 +136,7 @@ final class WorkspaceGitTests: XCTestCase {
         _ = try await service.run(.stage("first.txt"), in: directory)
         let initial = try await service.run(.overview(fetch: true), in: directory).snapshot
         XCTAssertEqual(initial?.fetchState, "no_remotes")
+        XCTAssertEqual(initial?.canCommit, true)
         let staleToken = try XCTUnwrap(initial?.commitToken)
 
         try write("reviewed staged content\n", to: file)
@@ -145,6 +153,8 @@ final class WorkspaceGitTests: XCTestCase {
         _ = try await service.run(.commit("Commit reviewed changes", token: token), in: directory)
         XCTAssertEqual(try git(["show", "HEAD:first.txt"], in: directory), "reviewed staged content\n")
         XCTAssertEqual(try git(["status", "--porcelain"], in: directory), " M first.txt\n?? second.txt\n")
+        let committed = try await service.run(.overview(fetch: false), in: directory).snapshot
+        XCTAssertEqual(committed?.canCommit, false)
     }
 
     func testStageAllStagesAddedModifiedAndDeletedFilesWithoutCommitting() async throws {
@@ -165,13 +175,48 @@ final class WorkspaceGitTests: XCTestCase {
         try write("ignored\n", to: directory.appendingPathComponent("local.ignored"))
 
         let service = WorkspaceGit()
+        let before = try await service.run(.overview(fetch: false, stageAll: true), in: directory).snapshot
+        XCTAssertEqual(before?.canStageAll, true)
         _ = try await service.run(.stageAll, in: directory, requireRoot: true)
         let result = try await service.run(.overview(fetch: false, stageAll: true), in: directory)
         let snapshot = try XCTUnwrap(result.snapshot)
         XCTAssertEqual(snapshot.stageAll, true)
+        XCTAssertFalse(snapshot.canStageAll)
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: snapshot.files.map { ($0.path, $0.code) }),
                        ["added.txt": "A.", "modified.txt": "M.", "deleted.txt": "D."])
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: directory), head)
+    }
+
+    func testConflictBlocksBulkStagingAndCommitInOverview() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try git(["init", "-b", "main"], in: directory)
+        let file = directory.appendingPathComponent("conflict.txt")
+        try write("base\n", to: file)
+        try git(["add", "--", "conflict.txt"], in: directory)
+        try commit(in: directory)
+        try git(["switch", "-c", "other"], in: directory)
+        try write("other\n", to: file)
+        try git(["add", "--", "conflict.txt"], in: directory)
+        try commit(in: directory)
+        try git(["switch", "main"], in: directory)
+        try write("main\n", to: file)
+        try git(["add", "--", "conflict.txt"], in: directory)
+        try commit(in: directory)
+        XCTAssertThrowsError(try git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                      "merge", "other"], in: directory))
+        try write("staged\n", to: directory.appendingPathComponent("staged.txt"))
+        try git(["add", "--", "staged.txt"], in: directory)
+        try write("untracked\n", to: directory.appendingPathComponent("untracked.txt"))
+
+        let service = WorkspaceGit()
+        let result = try await service.run(.overview(fetch: false, stageAll: true), in: directory)
+        let snapshot = try XCTUnwrap(result.snapshot)
+        XCTAssertTrue(snapshot.files.contains { $0.conflicted && !$0.canStage })
+        XCTAssertTrue(snapshot.files.contains { $0.path == "untracked.txt" && $0.canStage })
+        XCTAssertNotNil(snapshot.commitToken)
+        XCTAssertFalse(snapshot.canStageAll)
+        XCTAssertFalse(snapshot.canCommit)
     }
 
     private func expect(_ expected: WorkspaceGitError, _ operation: () async throws -> Void) async {

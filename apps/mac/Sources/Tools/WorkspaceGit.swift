@@ -17,6 +17,7 @@ struct WorkspaceGitFile: Codable, Identifiable, Sendable {
     var staged: Bool { code != "??" && code.first != "." }
     var unstaged: Bool { code != "??" && code.last != "." }
     var conflicted: Bool { ["DD", "AU", "UD", "UA", "DU", "AA", "UU"].contains(code) }
+    var canStage: Bool { !conflicted && (unstaged || code == "??") }
 }
 
 struct WorkspaceGitSnapshot: Codable, Sendable {
@@ -34,6 +35,10 @@ struct WorkspaceGitSnapshot: Codable, Sendable {
     var commitToken: String?
     var files: [WorkspaceGitFile] = []
     var truncated = false
+
+    private var hasConflicts: Bool { files.contains(where: \.conflicted) }
+    var canStageAll: Bool { !hasConflicts && (truncated || files.contains(where: \.canStage)) }
+    var canCommit: Bool { !hasConflicts && commitToken != nil }
 }
 
 struct WorkspaceGitRequest: Decodable, Sendable {

@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var isPresentingNewSession = false
     @State private var isPresentingQuickActions = false
     @State private var gitTarget: GitTarget?
+    @State private var gitSessionID: UUID?
     @State private var sessionPendingClose: ManagedSession?
     @State private var historyPendingDelete: CopilotHistorySession?
     @State private var purgeHistoryData = false
@@ -78,7 +79,8 @@ struct ContentView: View {
                 .environmentObject(appModel)
         }
         .sheet(item: $gitTarget) { target in
-            WorkspaceGitView(directory: target.directory)
+            WorkspaceGitView(directory: target.directory, allowsDirectorySelection: true) { gitTarget = nil }
+                .frame(minWidth: 690, idealWidth: 780, minHeight: 430, idealHeight: 530)
                 .environmentObject(appModel)
         }
         .sheet(item: $historyPendingDelete) { archive in
@@ -156,6 +158,7 @@ struct ContentView: View {
             reconcileSidebarSelection()
         }
         .onChange(of: selectedSessionID) { _, _ in
+            gitSessionID = nil
             synchronizeSidebarTab()
         }
     }
@@ -166,13 +169,15 @@ struct ContentView: View {
             ActiveSessionView(
                 session: session,
                 displayName: selectedSession?.displayName ?? session.title,
-                openGit: { gitTarget = GitTarget(directory: session.directory) }
+                isGitOpen: gitSessionID == session.id,
+                toggleGit: { toggleGit(for: session.id) }
             )
         } else if let session = selectedStructuredSession {
             StructuredAgentSessionView(
                 session: session,
                 displayName: selectedSession?.displayName ?? "Agent",
-                openGit: { gitTarget = GitTarget(directory: session.directory) }
+                isGitOpen: gitSessionID == session.id,
+                toggleGit: { toggleGit(for: session.id) }
             )
         } else if let id = selectedSessionID, let archive = appModel.projectArchive(id: id) {
             CopilotHistoryView(archive: archive, isProject: true) { false }
@@ -212,6 +217,10 @@ struct ContentView: View {
 
     private var visibleSessions: [ManagedSession] {
         appModel.sessions + appModel.visibleProjectSessions
+    }
+
+    private func toggleGit(for sessionID: UUID) {
+        gitSessionID = gitSessionID == sessionID ? nil : sessionID
     }
 
     private func synchronizeSidebarTab() {
@@ -396,7 +405,8 @@ private struct StructuredAgentSessionView: View {
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject var session: LocalStructuredAgentSession
     let displayName: String
-    let openGit: () -> Void
+    let isGitOpen: Bool
+    let toggleGit: () -> Void
     @State private var configurationError: String?
     @State private var textInteraction = AgentTextInteraction()
 
@@ -409,9 +419,10 @@ private struct StructuredAgentSessionView: View {
                     SessionTodoButton(session: session)
                         .id(session.id)
                 }
-                Button(action: openGit) {
+                Button(action: toggleGit) {
                     Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
                 }
+                .accessibilityValue(isGitOpen ? "已打开" : "已关闭")
                 if !session.isExternal {
                     PreviewSharingButton(sharing: appModel.previewSharing, session: session, displayName: displayName)
                         .labelStyle(.iconOnly)
@@ -420,6 +431,13 @@ private struct StructuredAgentSessionView: View {
                     .disabled([.finished, .failed].contains(session.state))
             }
 
+            conversation
+                .modifier(SessionGitOverlay(directory: session.directory, isOpen: isGitOpen, close: toggleGit))
+        }
+    }
+
+    private var conversation: some View {
+        VStack(spacing: 0) {
             if let failure = session.failureMessage {
                 Label(failure, systemImage: "xmark.octagon")
                     .foregroundStyle(.red)
@@ -513,7 +531,7 @@ private struct StructuredAgentSessionView: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    AttachmentTextEditor(text: $session.promptDraft, disabled: false,
+                    AttachmentTextEditor(text: $session.promptDraft, disabled: isGitOpen,
                         onFiles: { urls in Task { await session.addAttachments(urls) } },
                         onImage: { data in Task { await session.pasteImage(data) } },
                         onKey: { event in
@@ -1174,16 +1192,18 @@ private struct ActiveSessionView: View {
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject var session: LocalTerminalSession
     let displayName: String
-    let openGit: () -> Void
+    let isGitOpen: Bool
+    let toggleGit: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             SessionHeader(
                 title: displayName, directory: session.currentDirectory, mode: "PTY", status: .terminal(session.state)
             ) {
-                Button(action: openGit) {
+                Button(action: toggleGit) {
                     Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
                 }
+                .accessibilityValue(isGitOpen ? "已打开" : "已关闭")
                 Button {
                     session.sendInterrupt()
                 } label: {
@@ -1210,8 +1230,34 @@ private struct ActiveSessionView: View {
 
             LocalTerminalPane(session: session, connectionState: appModel.connectionState)
                 .padding(14)
+                .modifier(SessionGitOverlay(directory: session.directory, isOpen: isGitOpen, close: toggleGit))
+                .onChange(of: isGitOpen) { _, isOpen in
+                    let terminal = session.terminalView
+                    if isOpen, let window = terminal.window, window.firstResponder === terminal {
+                        window.makeFirstResponder(nil)
+                    }
+                }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+private struct SessionGitOverlay: ViewModifier {
+    let directory: URL
+    let isOpen: Bool
+    let close: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(!isOpen)
+            .disabled(isOpen)
+            .accessibilityHidden(isOpen)
+            .overlay {
+                if isOpen {
+                    WorkspaceGitView(directory: directory, close: close)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                }
+            }
     }
 }
 
