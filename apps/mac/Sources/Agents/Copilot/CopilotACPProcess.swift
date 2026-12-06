@@ -26,15 +26,20 @@ enum CopilotReasoningEffort: String, CaseIterable, Sendable {
 }
 
 final class CopilotACPProcess: @unchecked Sendable, ACPTransport {
+    enum Mode: Sendable {
+        case acp(CopilotReasoningEffort)
+        case quota
+    }
     let lines: AsyncThrowingStream<Data, Error>
 
     private let executableURL: URL
     private let directory: URL
     private let environment: [String: String]
-    private let reasoningEffort: CopilotReasoningEffort
+    private let mode: Mode
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
     private let stateLock = NSLock()
     private let lineBuffer: JSONLineBuffer
+    private let framedBuffer: CopilotRPCFrameBuffer?
     private let exitSemaphore = DispatchSemaphore(value: 0)
     private var process: Process?
     private var inputHandle: FileHandle?
@@ -44,16 +49,18 @@ final class CopilotACPProcess: @unchecked Sendable, ACPTransport {
         executableURL: URL,
         directory: URL,
         environment: [String: String],
-        reasoningEffort: CopilotReasoningEffort = .automatic
+        reasoningEffort: CopilotReasoningEffort = .automatic,
+        quotaOnly: Bool = false
     ) {
         self.executableURL = executableURL
         self.directory = directory
         self.environment = environment
-        self.reasoningEffort = reasoningEffort
+        mode = quotaOnly ? .quota : .acp(reasoningEffort)
         let stream = AsyncThrowingStream<Data, Error>.makeStream()
         lines = stream.stream
         continuation = stream.continuation
         lineBuffer = JSONLineBuffer(continuation: stream.continuation)
+        framedBuffer = quotaOnly ? CopilotRPCFrameBuffer(continuation: stream.continuation) : nil
     }
 
     func start() throws {
@@ -64,25 +71,30 @@ final class CopilotACPProcess: @unchecked Sendable, ACPTransport {
             let output = Pipe()
             let error = Pipe()
             process.executableURL = executableURL
-            process.arguments = reasoningEffort.launchArguments
+            switch mode {
+            case .acp(let effort): process.arguments = effort.launchArguments
+            case .quota: process.arguments = ["--headless", "--stdio", "--no-auto-update"]
+            }
             process.currentDirectoryURL = directory
             process.environment = environment
             process.standardInput = input
             process.standardOutput = output
             process.standardError = error
-            output.fileHandleForReading.readabilityHandler = { [weak self, lineBuffer] handle in
+            output.fileHandleForReading.readabilityHandler = { [weak self, lineBuffer, framedBuffer] handle in
                 let data = handle.availableData
                 guard self != nil else { return }
-                if data.isEmpty { lineBuffer.finish() } else { lineBuffer.receive(data) }
+                if let framedBuffer {
+                    if data.isEmpty { framedBuffer.finish() } else { framedBuffer.receive(data) }
+                } else if data.isEmpty { lineBuffer.finish() } else { lineBuffer.receive(data) }
             }
             error.fileHandleForReading.readabilityHandler = { [weak self] handle in
                 let data = handle.availableData
                 if !data.isEmpty { self?.appendStderr(data) }
             }
-            process.terminationHandler = { [weak self, lineBuffer] process in
+            process.terminationHandler = { [weak self, lineBuffer, framedBuffer] process in
                 output.fileHandleForReading.readabilityHandler = nil
                 error.fileHandleForReading.readabilityHandler = nil
-                lineBuffer.finish()
+                if let framedBuffer { framedBuffer.finish() } else { lineBuffer.finish() }
                 self?.clearProcess(process)
                 self?.exitSemaphore.signal()
             }
@@ -97,7 +109,8 @@ final class CopilotACPProcess: @unchecked Sendable, ACPTransport {
             guard let inputHandle, process?.isRunning == true else {
                 throw AgentError.providerUnavailable("Copilot ACP 进程未运行")
             }
-            try inputHandle.write(contentsOf: line + Data([0x0A]))
+            let data = framedBuffer == nil ? line + Data([0x0A]) : CopilotRPCFrameBuffer.frame(line)
+            try inputHandle.write(contentsOf: data)
         }
     }
 

@@ -70,8 +70,20 @@ const filePreviewSchemas = [
   ['workspaceGitAccessSchema', 'events/workspace-git-access'],
   ['workspaceGitRequestSchema', 'commands/workspace-git-request'],
   ['workspaceGitResultSchema', 'events/workspace-git-result'],
+  ['toolUsageRequestSchema', 'commands/tool-usage-request'],
+  ['toolUsageResultSchema', 'events/tool-usage-result'],
 ];
 const filePreviewTypes = `export type WorkspaceGitAccess = 'off' | 'read' | 'write';
+export type ToolUsageProvider = 'codex' | 'copilot';
+export interface ToolUsageRequestPayload { requestId: string; provider: ToolUsageProvider; }
+export interface ToolUsageWindow {
+  id: string; title: string; unlimited: boolean; remainingPercent?: number;
+  resetsAt?: string; resetDay?: string; requests?: { used: number; included: number };
+}
+export type ToolUsageResultPayload = ToolUsageRequestPayload & (
+  | { outcome: 'ok'; windows: ToolUsageWindow[] }
+  | { outcome: 'busy' | 'missing_cli' | 'unavailable' }
+);
 export interface WorkspaceGitAccessPayload {
   workspaceId: string; displayName: string; access: WorkspaceGitAccess;
 }

@@ -117,7 +117,7 @@ actor CodexAppServerClient {
     }
 
     func stop() {
-        guard started else { return }
+        guard readerTask != nil else { return }
         started = false
         readerTask?.cancel()
         readerTask = nil

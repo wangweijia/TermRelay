@@ -13,11 +13,13 @@ import { SessionStartService } from './session-start.service';
 import { SessionStartRepository } from './session-start.repository';
 import { WorkspaceGitController } from './workspace-git.controller';
 import { WorkspaceGitService } from './workspace-git.service';
+import { ToolUsageController } from './tool-usage.controller';
+import { ToolUsageService } from './tool-usage.service';
 
 @Module({
   imports: [DevicesModule],
-  controllers: [AttachmentsController, SessionsController, FilePreviewController, SessionStartController, WorkspaceGitController],
-  providers: [AttachmentsService, WorkspaceRepository, SessionRepository, SessionsService, FilePreviewService, SessionStartService, SessionStartRepository, WorkspaceGitService],
-  exports: [AttachmentsService, SessionsService, FilePreviewService, SessionStartService, WorkspaceGitService],
+  controllers: [AttachmentsController, SessionsController, FilePreviewController, SessionStartController, WorkspaceGitController, ToolUsageController],
+  providers: [AttachmentsService, WorkspaceRepository, SessionRepository, SessionsService, FilePreviewService, SessionStartService, SessionStartRepository, WorkspaceGitService, ToolUsageService],
+  exports: [AttachmentsService, SessionsService, FilePreviewService, SessionStartService, WorkspaceGitService, ToolUsageService],
 })
 export class SessionsModule {}

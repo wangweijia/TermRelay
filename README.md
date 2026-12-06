@@ -10,6 +10,7 @@
 
 - 远程使用终端，输入命令、查看输出。
 - 与 Codex、GitHub Copilot CLI、DeepSeek DSH 对话。
+- 在 Mac 的「设置 → 用量」或 Web／手机的「配置 → 工具用量」查看 Codex 和 GitHub Copilot 账号的剩余额度及重置时间（不是累计 token 数）。Web 查询需更新 Mac App 和 Server，并保持 Mac 在线；无需在 Mac 上另行授权。
 - 在 Mac 和 Web / 手机的聊天中添加图片、PDF、TXT、Markdown 文件；详见[聊天附件](docs/CHAT_ATTACHMENTS.md)。
 - 在 Mac、Web 和手机查看项目 Git 状态及逐文件 Diff，或执行简单的 Pull / Push。
 - 在手机上处理 AI 的审批和提问，可选开启 iPhone 推送。

@@ -26,6 +26,7 @@ import { SessionsService } from '../sessions/sessions.service';
 import { ShortcutsService } from '../shortcuts/shortcuts.service';
 import { FilePreviewService } from '../sessions/file-preview.service';
 import { WorkspaceGitService } from '../sessions/workspace-git.service';
+import { ToolUsageService } from '../sessions/tool-usage.service';
 import { AIService } from '../ai/ai.service';
 import { SessionStartService } from '../sessions/session-start.service';
 import { DeviceConnectionRegistry } from './device-connection.registry';
@@ -76,6 +77,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @Optional() private readonly attachments?: AttachmentsService,
     @Optional() private readonly controllers?: ControllerConnections,
     @Optional() private readonly workspaceGit?: WorkspaceGitService,
+    @Optional() private readonly toolUsage?: ToolUsageService,
   ) {}
 
   handleConnection(client: WebSocket): void {
@@ -99,6 +101,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
     this.registry.disconnect(client);
     this.workspaceGit?.disconnect(client);
+    this.toolUsage?.disconnect(client);
     this.authorizations?.detach(client);
   }
 
@@ -230,6 +233,10 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     if (result.message.type === 'workspace.git.result') {
       this.workspaceGit?.accept(client, result.message.envelope);
+      return;
+    }
+    if (result.message.type === 'tool.usage.result') {
+      this.toolUsage?.accept(client, result.message.envelope);
       return;
     }
 
@@ -445,7 +452,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
     client: WebSocket,
     message: Exclude<
       ValidClientMessage,
-      { type: 'ai.capabilities' | 'ai.update' | 'device.register' | 'device.heartbeat' | 'command.ack' | 'attachment.result' | 'file.preview.result' | 'workspace.git.access' | 'workspace.git.result' | 'session.sync' | 'session.todo' | 'session.history.list' | 'session.history.request' | 'session.history.delete' | 'shortcut.catalog' | 'shortcut.run.update' | 'shortcut.run.input.ack' }
+      { type: 'ai.capabilities' | 'ai.update' | 'device.register' | 'device.heartbeat' | 'command.ack' | 'attachment.result' | 'file.preview.result' | 'workspace.git.access' | 'workspace.git.result' | 'tool.usage.result' | 'session.sync' | 'session.todo' | 'session.history.list' | 'session.history.request' | 'session.history.delete' | 'shortcut.catalog' | 'shortcut.run.update' | 'shortcut.run.input.ack' }
     >,
   ): Promise<void> {
     const { envelope } = message;

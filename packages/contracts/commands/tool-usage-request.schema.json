@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/tool-usage-request.schema.json",
+  "type": "object",
+  "required": ["requestId", "provider"],
+  "properties": {
+    "requestId": { "type": "string", "format": "uuid" },
+    "provider": { "enum": ["codex", "copilot"] }
+  },
+  "additionalProperties": false
+}

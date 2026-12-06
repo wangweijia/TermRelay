@@ -49,6 +49,7 @@ final class AppModel: ObservableObject {
     private var gitCatalogRevision = 0
     private var refreshingGitCatalog = false
     let workspaceGit = WorkspaceGit()
+    private var queryingToolUsage = false
     @Published var aiServiceEnabled: Bool {
         didSet {
             defaults.set(aiServiceEnabled,forKey:"aiServiceEnabled")
@@ -198,6 +199,10 @@ final class AppModel: ObservableObject {
             },
             workspaceGitHandler: { [weak self] request in
                 await self?.handleWorkspaceGit(request) ?? .failure(.forbidden)
+            },
+            toolUsageHandler: { [weak self] id, provider in
+                await self?.handleRemoteToolUsage(id, provider: provider)
+                    ?? .init(requestId: id, provider: provider, outcome: .unavailable)
             },
             aiHandler: { [weak self] type,payload in
                 guard let self else { return }
@@ -412,6 +417,34 @@ final class AppModel: ObservableObject {
     }
     var suggestedSessionName: String {
         "\(selectedTool.displayName) — \(workingDirectory.lastPathComponent)"
+    }
+
+    func readToolUsage(_ provider: ToolUsageProvider) async throws -> [ToolUsageWindow] {
+        let tool = provider.tool
+        guard let executable = configuredExecutableURL(for: tool) ?? ExecutableLocator.find(named: tool.rawValue),
+              FileManager.default.isExecutableFile(atPath: executable.path) else {
+            throw ToolUsage.Failure.missingCLI(tool.displayName)
+        }
+
+        return try await ToolUsage.read(provider, executable: executable,
+            environment: TerminalEnvironment.make(proxy: proxyConfiguration(for: tool), executableURL: executable))
+    }
+
+    private func handleRemoteToolUsage(_ id: UUID, provider: ToolUsageProvider) async -> RelayToolUsageResult {
+        func result(_ outcome: RelayToolUsageResult.Outcome, windows: [ToolUsageWindow]? = nil) -> RelayToolUsageResult {
+            .init(requestId: id, provider: provider, outcome: outcome, windows: windows?.map(RelayToolUsageResult.Window.init))
+        }
+        guard !queryingToolUsage else { return result(.busy) }
+        queryingToolUsage = true
+        defer { queryingToolUsage = false }
+        do {
+            let windows = try await readToolUsage(provider)
+            return result(.ok, windows: windows)
+        } catch ToolUsage.Failure.missingCLI {
+            return result(.missing_cli)
+        } catch {
+            return result(.unavailable)
+        }
     }
 
     func proxyConfiguration(for tool: BuiltInTool) -> ToolProxyConfiguration {

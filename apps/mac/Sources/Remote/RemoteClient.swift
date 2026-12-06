@@ -9,6 +9,7 @@ actor RemoteClient {
     typealias QuickActionInputHandler = @Sendable (QuickActionInputRequest) async -> QuickActionInputResult
     typealias FilePreviewWorkspaceHandler = @Sendable (UUID, String) async -> URL?
     typealias WorkspaceGitHandler = @Sendable (WorkspaceGitRequest) async -> Result<WorkspaceGitOutput, WorkspaceGitError>
+    typealias ToolUsageHandler = @Sendable (UUID, ToolUsageProvider) async -> RelayToolUsageResult
     typealias AIHandler = @Sendable (String, JSONValue) async -> Void
     typealias SessionStartHandler = @Sendable (RemoteSessionStart) async -> RemoteCommandResult
 
@@ -22,6 +23,7 @@ actor RemoteClient {
     private let filePreviewWorkspaceHandler: FilePreviewWorkspaceHandler
     private let attachmentWorkspaceHandler: FilePreviewWorkspaceHandler
     private let workspaceGitHandler: WorkspaceGitHandler
+    private let toolUsageHandler: ToolUsageHandler
     private let aiHandler: AIHandler
     private let sessionStartHandler: SessionStartHandler
     private var sessionStarts: [UUID: (RemoteSessionStart, Task<RemoteCommandResult, Never>)] = [:]
@@ -66,6 +68,9 @@ actor RemoteClient {
         filePreviewWorkspaceHandler: @escaping FilePreviewWorkspaceHandler = { _, _ in nil },
         attachmentWorkspaceHandler: @escaping FilePreviewWorkspaceHandler = { _, _ in nil },
         workspaceGitHandler: @escaping WorkspaceGitHandler = { _ in .failure(.forbidden) },
+        toolUsageHandler: @escaping ToolUsageHandler = {
+            .init(requestId: $0, provider: $1, outcome: .unavailable)
+        },
         aiHandler: @escaping AIHandler = { _, _ in },
         sessionStartHandler: @escaping SessionStartHandler = { _ in .rejected("unavailable", "Remote creation is unavailable") },
         outboxDirectory: URL? = nil
@@ -80,6 +85,7 @@ actor RemoteClient {
         self.filePreviewWorkspaceHandler = filePreviewWorkspaceHandler
         self.attachmentWorkspaceHandler = attachmentWorkspaceHandler
         self.workspaceGitHandler = workspaceGitHandler
+        self.toolUsageHandler = toolUsageHandler
         self.aiHandler = aiHandler
         self.sessionStartHandler = sessionStartHandler
         outbox = RelayOutboxStore(deviceID: deviceID, directory: outboxDirectory)
@@ -552,6 +558,17 @@ actor RemoteClient {
             }
             return
         }
+        if registered, envelope.type == "tool.usage.request" {
+            guard envelope.sessionId == nil, envelope.commandId == nil, let connection = socket,
+                  let payload = envelope.payload.object, payload.count == 2,
+                  let id = payload["requestId"]?.string.flatMap(UUID.init(uuidString:)),
+                  let provider = payload["provider"]?.string.flatMap(ToolUsageProvider.init(rawValue:)) else { return }
+            let currentGeneration = generation
+            Task { [weak self] in
+                await self?.handleToolUsage(id, provider: provider, connection: connection, generation: currentGeneration)
+            }
+            return
+        }
         if registered, envelope.type == "file.preview.request" {
             if let request = decodeFilePreviewRequest(envelope) {
                 let currentGeneration = generation
@@ -677,7 +694,17 @@ actor RemoteClient {
             payload = RelayWorkspaceGitResult(requestId: request.requestId, workspaceId: request.workspaceId,
                                              outcome: error.rawValue, snapshot: nil, diff: nil)
         }
+
         await send(type: "workspace.git.result", payload: payload)
+    }
+
+    private func handleToolUsage(
+        _ id: UUID, provider: ToolUsageProvider, connection: URLSessionWebSocketTask, generation expectedGeneration: Int
+    ) async {
+        guard registered, generation == expectedGeneration, socket === connection else { return }
+        let result = await toolUsageHandler(id, provider)
+        guard registered, generation == expectedGeneration, socket === connection else { return }
+        await send(type: "tool.usage.result", payload: result)
     }
 
     func decodeQuickActionCommand(_ envelope: IncomingRelayEnvelope) -> QuickActionCommand? {

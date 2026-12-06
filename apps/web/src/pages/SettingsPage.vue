@@ -6,6 +6,7 @@ import { copyText, selectCopyText } from '../clipboard';
 import { activeCredentials, activeKeys, availableTargets } from '../settings';
 import type { AITarget, ClientCredentialSummary, ProjectKey } from '../settings';
 import ControllerAuthorizations from '../components/ControllerAuthorizations.vue';
+import ToolUsageSettings from '../components/ToolUsageSettings.vue';
 
 const targets = ref<AITarget[]>([]);
 const targetsLoading = ref(false);
@@ -171,6 +172,7 @@ onBeforeUnmount(() => {
   <main class="settings-page">
     <div class="settings-page-heading"><h1>配置</h1><p>管理调用凭据、可用设备与通知。</p></div>
     <div class="settings-grid">
+    <ToolUsageSettings />
     <section class="settings-card settings-ai">
       <div class="settings-heading"><div><h2>可用 AI 设备 <span class="settings-count">{{ visibleTargets.length }}</span></h2><p>复制设备 ID，供调用方选择目标设备。</p></div><button :disabled="targetsLoading" @click="refreshTargets">{{ targetsLoading ? '读取中…' : '刷新' }}</button></div>
       <p v-if="targetsError" class="settings-error" role="alert">{{ targetsError }}</p>
@@ -235,9 +237,10 @@ onBeforeUnmount(() => {
 .settings-page-heading { margin-bottom: 24px; }
 .settings-page-heading h1 { font-size: 24px; letter-spacing: -.03em; }
 .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
-.settings-keys { grid-column: 1; grid-row: 1 / 3; }
-.settings-ai { grid-column: 2; grid-row: 1; }
-.settings-notifications { grid-column: 2; grid-row: 2; }
+.tool-usage-settings { grid-column: 1 / -1; grid-row: 1; }
+.settings-keys { grid-column: 1; grid-row: 2 / 4; }
+.settings-ai { grid-column: 2; grid-row: 2; }
+.settings-notifications { grid-column: 2; grid-row: 3; }
 .settings-access { grid-column: 1 / -1; }
 .settings-heading, .settings-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .settings-heading { margin-bottom: 18px; }

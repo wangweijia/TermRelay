@@ -1811,6 +1811,16 @@ export const shortcutRunInputAckSchema = {
 } as const;
 
 export type WorkspaceGitAccess = 'off' | 'read' | 'write';
+export type ToolUsageProvider = 'codex' | 'copilot';
+export interface ToolUsageRequestPayload { requestId: string; provider: ToolUsageProvider; }
+export interface ToolUsageWindow {
+  id: string; title: string; unlimited: boolean; remainingPercent?: number;
+  resetsAt?: string; resetDay?: string; requests?: { used: number; included: number };
+}
+export type ToolUsageResultPayload = ToolUsageRequestPayload & (
+  | { outcome: 'ok'; windows: ToolUsageWindow[] }
+  | { outcome: 'busy' | 'missing_cli' | 'unavailable' }
+);
 export interface WorkspaceGitAccessPayload {
   workspaceId: string; displayName: string; access: WorkspaceGitAccess;
 }
@@ -4004,5 +4014,144 @@ export const workspaceGitResultSchema = {
       }
     }
   ]
+} as const;
+
+export const toolUsageRequestSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/tool-usage-request.schema.json",
+  "type": "object",
+  "required": [
+    "requestId",
+    "provider"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "provider": {
+      "enum": [
+        "codex",
+        "copilot"
+      ]
+    }
+  },
+  "additionalProperties": false
+} as const;
+
+export const toolUsageResultSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/tool-usage-result.schema.json",
+  "type": "object",
+  "required": [
+    "requestId",
+    "provider",
+    "outcome"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "provider": {
+      "enum": [
+        "codex",
+        "copilot"
+      ]
+    },
+    "outcome": {
+      "enum": [
+        "ok",
+        "busy",
+        "missing_cli",
+        "unavailable"
+      ]
+    },
+    "windows": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "unlimited"
+        ],
+        "properties": {
+          "id": {
+            "enum": [
+              "primary",
+              "secondary",
+              "premium_interactions",
+              "chat",
+              "completions"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "unlimited": {
+            "type": "boolean"
+          },
+          "remainingPercent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "resetsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resetDay": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "requests": {
+            "type": "object",
+            "required": [
+              "used",
+              "included"
+            ],
+            "properties": {
+              "used": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "included": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "outcome": {
+        "const": "ok"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "windows": true
+    },
+    "required": [
+      "windows"
+    ]
+  },
+  "else": {
+    "properties": {
+      "windows": false
+    }
+  },
+  "additionalProperties": false
 } as const;
 export * from "./ai.js";

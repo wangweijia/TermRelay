@@ -9,6 +9,7 @@ struct AppSettingsView: View {
             connectionSettings.tabItem { Label("连接与交互", systemImage:"network") }
             workspaceSettings.tabItem { Label("工作区", systemImage:"folder") }
             aiSettings.tabItem { Label("AI 服务", systemImage:"sparkles") }
+            ToolUsageSettings().tabItem { Label("用量", systemImage:"gauge.with.dots.needle.50percent") }
             toolSettings.tabItem { Label("工具与凭据", systemImage:"wrench.and.screwdriver") }
         }
         .padding(16)

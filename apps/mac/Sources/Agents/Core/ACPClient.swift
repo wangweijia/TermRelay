@@ -40,19 +40,7 @@ actor ACPClient {
     }
 
     func start() async throws -> JSONValue {
-        guard !started else {
-            throw AgentError.invalidState(expected: "not started", actual: .ready)
-        }
-        try transport.start()
-        started = true
-        readerTask = Task { [weak self, transport] in
-            do {
-                for try await line in transport.lines { await self?.receive(line) }
-                await self?.transportEnded(nil)
-            } catch {
-                await self?.transportEnded(error)
-            }
-        }
+        try startTransport()
         do {
             return try await request(method: "initialize", params: .object([
                 "protocolVersion": .number(1),
@@ -66,6 +54,22 @@ actor ACPClient {
         } catch {
             stop()
             throw error
+        }
+    }
+
+    func startTransport() throws {
+        guard !started else {
+            throw AgentError.invalidState(expected: "not started", actual: .ready)
+        }
+        try transport.start()
+        started = true
+        readerTask = Task { [weak self, transport] in
+            do {
+                for try await line in transport.lines { await self?.receive(line) }
+                await self?.transportEnded(nil)
+            } catch {
+                await self?.transportEnded(error)
+            }
         }
     }
 
@@ -106,7 +110,7 @@ actor ACPClient {
     }
 
     func stop() {
-        guard started else { return }
+        guard readerTask != nil else { return }
         started = false
         readerTask?.cancel()
         readerTask = nil
