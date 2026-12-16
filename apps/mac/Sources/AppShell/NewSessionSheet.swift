@@ -58,17 +58,13 @@ struct NewSessionSheet: View {
                 Text("工作目录")
                     .font(.headline)
                 HStack(spacing: 10) {
-                    Image(systemName: "folder")
-                        .foregroundStyle(.secondary)
-                    Text(appModel.workingDirectory.path)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .help(appModel.workingDirectory.path)
-                    Button("选择…") {
-                        appModel.chooseWorkingDirectory()
-                        folderError = nil
-                    }
+                    WorkspacePicker(directory: Binding(
+                        get: { appModel.workingDirectory },
+                        set: { directory in
+                            appModel.selectWorkingDirectory(directory)
+                            folderError = nil
+                        }
+                    ))
                     Button("新建文件夹…") {
                         folderName = ""
                         creatingFolder = true

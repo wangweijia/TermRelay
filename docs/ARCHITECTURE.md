@@ -98,6 +98,8 @@ Mac 普通 ACP 会话的纯文本待办由会话所属设备串行派发。Serve
 Mac 进程退出导致原会话结束时，旧队列保留在服务端会话记录中，后续会话不会重放旧队列。
 `AppSettingsView` 是应用级设置入口，包含连接、工作区、AI 服务和工具凭据；
 本地新建会话仍以 ACP 启动智能体，Shell 使用 PTY，远程创建保留 Codex PTY 选项。
+本机目录和各目录的远程新建、跨网控制权限统一保存在「工作区」设置。外部 Codex 从同一列表选择工作区。
+快捷任务和独立项目 Git 选择现有工作区，会话内功能沿用会话目录。迁移沿用已有工作区 ID 和各项授权。
 
 Mac 本机与 Web／手机的项目 Git 复用同一个 Git CLI 执行层；
 Web 通过 Server 转发 `workspace.git.request` / `workspace.git.result`，只提交设备、Git 访问标识和固定操作。

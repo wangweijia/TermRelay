@@ -3,15 +3,16 @@ import SwiftUI
 struct AppSettingsView: View {
     @EnvironmentObject private var appModel: AppModel
     @State private var selectedTool: BuiltInTool = .codex
+    @State private var workspacePendingRemoval: WorkspaceSettings.Workspace?
 
     var body: some View {
-        TabView {
-            connectionSettings.tabItem { Label("连接与交互", systemImage:"network") }
-            peerSettings.tabItem { Label("跨网连接", systemImage:"point.3.connected.trianglepath.dotted") }
-            workspaceSettings.tabItem { Label("工作区", systemImage:"folder") }
-            aiSettings.tabItem { Label("AI 服务", systemImage:"sparkles") }
-            ToolUsageSettings().tabItem { Label("用量", systemImage:"gauge.with.dots.needle.50percent") }
-            toolSettings.tabItem { Label("工具与凭据", systemImage:"wrench.and.screwdriver") }
+        TabView(selection: $appModel.settingsSection) {
+            connectionSettings.tabItem { Label("连接与交互", systemImage:"network") }.tag(AppSettingsSection.connection)
+            peerSettings.tabItem { Label("跨网连接", systemImage:"point.3.connected.trianglepath.dotted") }.tag(AppSettingsSection.peer)
+            workspaceSettings.tabItem { Label("工作区", systemImage:"folder") }.tag(AppSettingsSection.workspace)
+            aiSettings.tabItem { Label("AI 服务", systemImage:"sparkles") }.tag(AppSettingsSection.ai)
+            ToolUsageSettings().tabItem { Label("用量", systemImage:"gauge.with.dots.needle.50percent") }.tag(AppSettingsSection.usage)
+            toolSettings.tabItem { Label("工具与凭据", systemImage:"wrench.and.screwdriver") }.tag(AppSettingsSection.tools)
         }
         .padding(16)
         .frame(width:620,height:600)
@@ -31,18 +32,8 @@ struct AppSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 if let error = appModel.peerError { Text(error).font(.caption).foregroundStyle(.red) }
             }
-            Section("本机可被授权的工作区") {
-                ForEach(appModel.peerWorkspacePaths, id: \.self) { path in
-                    LabeledContent {
-                        Button("移除", role: .destructive) { appModel.removePeerWorkspace(path) }
-                    } label: {
-                        Text(path).textSelection(.enabled)
-                    }
-                }
-                Button("添加工作区…") { appModel.choosePeerWorkspace() }
-                    .disabled(appModel.peerWorkspacePaths.count >= 32)
-                Text("Web 只能批准这里列出的工作区。移除目录会撤销对应的跨网授权。")
-                    .font(.caption).foregroundStyle(.secondary)
+            Section("本机工作区权限") {
+                OpenWorkspaceSettingsButton()
             }
             Section("已批准的跨网授权") {
                 if appModel.peerGrants.isEmpty { Text("暂无已批准的授权").foregroundStyle(.secondary) }
@@ -96,31 +87,62 @@ struct AppSettingsView: View {
 
     private var workspaceSettings: some View {
         Form {
-            Section("远程新建会话授权") {
-                Text("允许 Web / 手机在以下目录新建会话，实际进程仍在这台 Mac 上运行。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if appModel.remoteStartDirectories.isEmpty {
-                    Text("尚未授权任何目录")
+            Section("本机工作区") {
+                if appModel.workspaces.isEmpty {
+                    Text("添加项目目录后，可在新建会话、快捷任务和项目 Git 中选择。")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(appModel.remoteStartDirectories, id: \.path) { directory in
-                    HStack {
-                        Text(directory.path)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("取消授权", role: .destructive) {
-                            appModel.setWorkspaceRemoteStart(false, for: directory)
-                        }
+                Button("添加工作区…") { appModel.chooseWorkspaceToAdd() }
+            }
+            ForEach(appModel.workspaces) { workspace in
+                Section {
+                    Toggle("允许 Web 和手机新建会话", isOn: Binding(
+                        get: { workspace.remoteStart },
+                        set: { appModel.setWorkspaceRemoteStart($0, id: workspace.id) }
+                    ))
+                    Toggle("允许跨网控制现有会话", isOn: Binding(
+                        get: { workspace.peerAccess },
+                        set: { appModel.setWorkspacePeerAccess($0, id: workspace.id) }
+                    ))
+                    .disabled(!workspace.peerAccess && !appModel.canEnableWorkspacePeerAccess)
+                    if !workspace.isAvailable {
+                        Text("当前无法访问此目录。").font(.caption).foregroundStyle(.orange)
+                    }
+                    Button("移除工作区…", role: .destructive) { workspacePendingRemoval = workspace }
+                } header: {
+                    Text(workspace.path).textSelection(.enabled)
+                }
+            }
+            Section("外部 Codex 的工作区") {
+                Picker("工作区", selection: Binding(
+                    get: { appModel.workspaceSettings.codexWorkspaceID },
+                    set: { appModel.setCodexWorkspace($0) }
+                )) {
+                    Text("隔离临时目录").tag(nil as String?)
+                    ForEach(appModel.workspaces) { workspace in
+                        Text(workspace.path).tag(Optional(workspace.id)).disabled(!workspace.isAvailable)
                     }
                 }
-                Button("添加授权目录…") { appModel.chooseRemoteStartDirectory() }
-                Text("授权范围包括所选目录及其子目录；Web / 手机可在范围内创建会话和文件夹。真实路径与 CLI 凭据不上传。取消授权不影响已有会话。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("应用于新建的外部 Codex 会话。隔离模式限制文件写入和工具子进程。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Text("跨网控制仍需要在 Web 批准设备和工作区。远程新建会话权限覆盖该工作区及子目录。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog("移除工作区？", isPresented: Binding(
+            get: { workspacePendingRemoval != nil },
+            set: { if !$0 { workspacePendingRemoval = nil } }
+        ), titleVisibility: .visible, presenting: workspacePendingRemoval) { workspace in
+            Button("移除工作区", role: .destructive) {
+                appModel.removeWorkspace(workspace.id)
+                workspacePendingRemoval = nil
+            }
+        } message: { workspace in
+            Text("将取消此目录的工作区权限。目录和已有会话会保留。\n\(workspace.path)")
+        }
     }
 
     private var aiSettings: some View {
@@ -132,20 +154,10 @@ struct AppSettingsView: View {
                 Text("工具路径与 DeepSeek Key 在“工具与凭据”中设置；API Key 在 Web 配置页生成。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Codex 工作目录（可选）") {
-                LabeledContent("已授权目录") {
-                    Text(appModel.aiWorkingDirectory.isEmpty ? "未授权":appModel.aiWorkingDirectory)
-                        .textSelection(.enabled).lineLimit(3)
-                }
-                HStack {
-                    Button("选择文件夹…") { appModel.chooseAIWorkingDirectory() }
-                    if !appModel.aiWorkingDirectory.isEmpty {
-                        Button("取消目录授权",role:.destructive) { appModel.aiWorkingDirectory = "" }
-                    }
-                }
-                Text("未选择目录时使用隔离临时目录，不允许文件写入或启动工具子进程。选择目录后，新的 Codex 会话可在该目录使用工具，并保留人工审批。DSH 不支持工作目录工具。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("目录与权限由本机授权，真实路径不上传 Server。配置改变只影响新会话；已有会话需先关闭。每台 Mac 最多保留 4 个外部会话，空闲长会话也占容量。")
+            Section("外部 Codex 的工作区") {
+                LabeledContent("当前目录", value: appModel.workspaceSettings.codexWorkspace?.path ?? "隔离临时目录")
+                OpenWorkspaceSettingsButton()
+                Text("DSH 使用隔离环境。每台 Mac 最多保留 4 个外部会话。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.formStyle(.grouped)
