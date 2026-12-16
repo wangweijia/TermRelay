@@ -1,4 +1,5 @@
 #include "authorization.h"
+#include "peer_identity.h"
 #include "linux_input.h"
 #include <cassert>
 #include <iostream>
@@ -24,6 +25,12 @@ int main() {
         assert(rejected);
     }
     assert(connection::normalize_origin("http://127.0.0.1:8000", true) == "http://127.0.0.1:8000");
+    // Shared fixture with the Mac and server Ed25519 signaling implementation.
+    const auto* seed = "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=";
+    assert(connection::peer_public_key(seed) == "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=");
+    assert(connection::sign_peer_signal(seed, "a4c99915-0604-45af-988f-51ec8c404e79",
+               "bb664410-478a-436e-94cf-648026d161db", "offer", 1750000000000, "v=0\r\ns=test\r\n")
+           == "jBekWLFR2PgnPsZPR/6J/drcwQ9+SMVCpqLi8miIaKex2O8hvguaHGWut1VwQqUxNQxdXIAVyj73F3Dht9DmBQ==");
     char temporary[] = "/tmp/termrelay-auth-test-XXXXXX";
     const auto* path = mkdtemp(temporary);
     assert(path);

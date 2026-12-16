@@ -17,6 +17,7 @@ test('every supported client message preserves its validated type, envelope and 
     >;
   } = {
     'peer.enroll': { payload: { publicKey: Buffer.alloc(32).toString('base64'), workspaces: [] } },
+    'peer.grants.get': { payload: {} },
     'peer.signal': { payload: { grantId: randomUUID(), connectionId: randomUUID(), kind: 'offer',
       issuedAt: Date.now(), sdp: 'v=0', signature: Buffer.alloc(64).toString('base64') } },
     'attachment.result': { sessionId: 'session-a', payload: { requestId: randomUUID(), status: 'ok' } },

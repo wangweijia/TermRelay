@@ -6,12 +6,14 @@ import {
   type ControllerDevicesListPayload, type ControllerSessionsListPayload,
   type ControllerDeviceSummary, type ControllerSessionSummary,
   controllerConversationSchema, type ControllerConversationPayload, type Envelope,
+  peerEnrollSchema, peerSignalSchema, type PeerEnrollPayload, type PeerSignalPayload,
 } from '@termrelay/contracts';
 import { DevicesService } from '../devices/devices.service';
 import { SessionsService } from '../sessions/sessions.service';
 import { ProtocolSchemaValidator } from '../realtime/protocol-schema-validator';
 import { ControllerAuthService, type ControllerAuthorization } from './controller-auth.service';
 import { ControllerConversationService } from './controller-conversation.service';
+import { PeerAccessService } from './peer-access.service';
 
 @Injectable()
 export class ControllerConnections implements OnModuleDestroy {
@@ -23,6 +25,8 @@ export class ControllerConnections implements OnModuleDestroy {
     'controller.devices.list': controllerDevicesListSchema,
     'controller.sessions.list': controllerSessionsListSchema,
     'controller.conversation': controllerConversationSchema,
+    'peer.enroll': peerEnrollSchema,
+    'peer.signal': peerSignalSchema,
   });
   private readonly heartbeat = setInterval(() => {
     for (const socket of this.connections.keys()) {
@@ -37,6 +41,7 @@ export class ControllerConnections implements OnModuleDestroy {
     private readonly devices: DevicesService,
     private readonly sessions: SessionsService,
     @Optional() private readonly conversations?: ControllerConversationService,
+    @Optional() private readonly peerAccess?: PeerAccessService,
   ) { this.heartbeat.unref(); }
   attach(socket: WebSocket, authorization: ControllerAuthorization) {
     this.connections.set(socket, authorization);
@@ -52,7 +57,8 @@ export class ControllerConnections implements OnModuleDestroy {
     if (this.get(socket) === authorization) this.send(socket, 'controller.connected', authorization.installationId, {
       role: 'controller', installationId: authorization.installationId, deviceIds: authorization.deviceIds,
       permissions: authorization.permissions, expiresAt: null,
-      capabilities: ['devices.list', 'sessions.list', ...(this.conversations ? ['conversation'] : [])],
+      capabilities: ['devices.list', 'sessions.list', ...(this.conversations ? ['conversation'] : []),
+        ...(this.peerAccess ? ['peer.enroll', 'peer.signal'] : [])],
       ...(relatedMessageId ? { relatedMessageId } : {}),
     });
   }
@@ -83,6 +89,17 @@ export class ControllerConnections implements OnModuleDestroy {
     try {
       if (!await this.active(socket, authorization)) return;
       if (type === 'controller.me.get') { await this.connected(socket, envelope.messageId); return; }
+      if (type === 'peer.enroll' || type === 'peer.signal') {
+        if (!this.peerAccess) { fail('invalid_message', 'Peer access is unavailable.'); return; }
+        try {
+          if (type === 'peer.enroll') {
+            await this.peerAccess.enrollController(socket, authorization, envelope.payload as PeerEnrollPayload, envelope.messageId);
+          } else {
+            await this.peerAccess.relaySignal(socket, authorization, envelope.payload as PeerSignalPayload);
+          }
+        } catch { fail('conflict', 'Peer enrollment or signal could not be accepted.'); }
+        return;
+      }
       if (type === 'controller.conversation') {
         if (!this.conversations) { fail('invalid_message', 'Conversation service is unavailable.'); return; }
         try {

@@ -7,12 +7,15 @@
 
 namespace connection {
 enum class State { Idle, Starting, Waiting, Connecting, Connected, Retrying, Denied, Expired, Revoked, Error };
+enum class PeerRegistration { Unavailable, Registering, Registered, Failed };
 struct Snapshot {
     State state = State::Idle;
     std::string origin;
     std::string message;
     unsigned device_count = 0;
     bool has_credential = false;
+    PeerRegistration peer_registration = PeerRegistration::Unavailable;
+    unsigned peer_grants = 0;
 };
 struct DeviceSummary { std::string id, name, status, platform; };
 struct SessionSummary { std::string id, device_id, workspace_id, tool_key, name, runtime_mode, status; };

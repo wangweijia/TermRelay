@@ -9,10 +9,12 @@ const workspaceId = ref('');
 const busy = ref(false);
 const error = ref('');
 const loaded = ref(false);
-const availableHosts = computed(() => snapshot.value.devices.filter(device => device.workspaces.length));
-const hostOptions = computed(() => snapshot.value.devices.filter(device =>
-  device.workspaces.length && device.deviceId !== snapshot.value.devices.find(item => item.id === controllerId.value)?.deviceId,
-));
+const availableHosts = computed(() => snapshot.value.devices.filter(device => device.kind === 'mac' && device.workspaces.length));
+const hostOptions = computed(() => {
+  const controller = snapshot.value.devices.find(device => device.id === controllerId.value);
+  return availableHosts.value.filter(device => device.deviceId !== controller?.deviceId &&
+    (!controller?.allowedDeviceIds || controller.allowedDeviceIds.includes(device.deviceId)));
+});
 const workspaces = computed(() => hostOptions.value.find(device => device.id === hostId.value)?.workspaces ?? []);
 
 watch(hostOptions, hosts => {
@@ -82,17 +84,17 @@ onMounted(async () => {
   <section id="peer-authorizations" class="peer-settings" aria-labelledby="peer-settings-title">
     <header>
       <div>
-        <h2 id="peer-settings-title">Mac 跨网授权</h2>
-        <p>两台 Mac 可以分别登记。登记完成后，在这里批准控制方向和工作区。</p>
+        <h2 id="peer-settings-title">设备跨网授权</h2>
+        <p>控制端和被控 Mac 可以分别登记，再在这里批准工作区。</p>
       </div>
       <button type="button" :disabled="busy" @click="update()">刷新</button>
     </header>
     <p v-if="error" class="peer-error" role="alert">{{ error }}</p>
     <p v-else-if="busy && !loaded" role="status">正在读取设备…</p>
-    <p v-else-if="loaded && (!availableHosts.length || snapshot.devices.length < 2)">在 Mac 的「设置 → 跨网连接」中登记两台设备，并在被控端添加工作区。</p>
+    <p v-else-if="loaded && (!availableHosts.length || snapshot.devices.length < 2)">连接已获 Web 授权的掌机，或在 Mac 设置中登记控制端。被控 Mac 还需添加工作区。</p>
     <form v-if="availableHosts.length && snapshot.devices.length > 1" @submit.prevent="approve">
       <label>控制端<select v-model="controllerId" :disabled="busy">
-        <option v-for="device in snapshot.devices" :key="device.id" :value="device.id">{{ device.name }} · {{ device.deviceId.slice(0, 8) }}</option>
+        <option v-for="device in snapshot.devices" :key="device.id" :value="device.id">{{ device.name }} · {{ device.kind === 'cardputer' ? '掌机' : 'Mac' }} · {{ device.deviceId.slice(0, 8) }}</option>
       </select></label>
       <label>被控端<select v-model="hostId" :disabled="busy">
         <option v-for="device in hostOptions" :key="device.id" :value="device.id">{{ device.name }} · {{ device.deviceId.slice(0, 8) }}</option>
@@ -102,6 +104,7 @@ onMounted(async () => {
       </select></label>
       <button type="submit" class="approve" :disabled="busy || !workspaceId">授权</button>
     </form>
+    <p v-if="availableHosts.length && snapshot.devices.length > 1 && !hostOptions.length">该控制端当前没有可获跨网授权的 Mac。</p>
     <ul v-if="snapshot.grants.length" aria-label="现有跨网授权">
       <li v-for="grant in snapshot.grants" :key="grant.id">
         <div><strong>{{ grant.controller.name }} → {{ grant.host.name }}</strong><small>{{ grant.workspaceName }}</small></div>

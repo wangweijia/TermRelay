@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var appModel: AppModel
     @State private var selectedSessionID: UUID?
     @State private var sidebarTab: SessionSidebarTab = .active
@@ -46,6 +47,11 @@ struct ContentView: View {
         }
         .frame(minWidth: 900, minHeight: 600)
         .toolbar {
+            Button {
+                openWindow(id: "peer-workbench")
+            } label: {
+                Label("远程设备", systemImage: "point.3.connected.trianglepath.dotted")
+            }
             if selectedTerminalSession == nil && selectedStructuredSession == nil {
                 Button {
                     gitTarget = GitTarget(directory: selectedSession?.directory ?? appModel.workingDirectory)

@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/peer-data.schema.json",
+  "title": "TermRelay peer Data Channel frame",
+  "oneOf": [
+    {"type": "string", "pattern": "^(ping|pong):[0-9a-f-]{36}$"},
+    {
+      "type": "object",
+      "required": ["type", "sessionId", "commandId", "text"],
+      "properties": {
+        "type": {"const": "turn.start"},
+        "sessionId": {"type": "string", "format": "uuid"},
+        "commandId": {"type": "string", "format": "uuid"},
+        "text": {"type": "string", "minLength": 1, "maxLength": 49152}
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "sessionId", "commandId"],
+      "properties": {
+        "type": {"const": "turn.status"},
+        "sessionId": {"type": "string", "format": "uuid"},
+        "commandId": {"type": "string", "format": "uuid"}
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "sessionId", "commandId", "status"],
+      "properties": {
+        "type": {"const": "turn.ack"},
+        "sessionId": {"type": "string", "format": "uuid"},
+        "commandId": {"type": "string", "format": "uuid"},
+        "status": {"enum": ["completed", "rejected", "unknown"]},
+        "message": {"type": "string", "maxLength": 256}
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "sessionId", "commandId", "turnId"],
+      "properties": {
+        "type": {"const": "turn.interrupt"},
+        "sessionId": {"type": "string", "format": "uuid"},
+        "commandId": {"type": "string", "format": "uuid"},
+        "turnId": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "sessionId", "commandId", "optionId", "value"],
+      "properties": {
+        "type": {"const": "config.set"},
+        "sessionId": {"type": "string", "format": "uuid"},
+        "commandId": {"type": "string", "format": "uuid"},
+        "optionId": {"type": "string"},
+        "value": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "sessionId", "commandId", "turnId", "approvalId", "decision"],
+      "properties": {
+        "type": {"const": "approval.resolve"},
+        "sessionId": {"type": "string", "format": "uuid"},
+        "commandId": {"type": "string", "format": "uuid"},
+        "turnId": {"type": "string"},
+        "approvalId": {"type": "string"},
+        "decision": {"enum": ["allowOnce", "deny"]}
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId"],
+      "properties": {"type": {"const": "sessions.list"}, "requestId": {"type": "string", "format": "uuid"}},
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "sessionId"],
+      "properties": {
+        "type": {"const": "session.read"},
+        "requestId": {"type": "string", "format": "uuid"},
+        "sessionId": {"type": "string", "format": "uuid"}
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId"],
+      "properties": {
+        "type": {"const": "peer.read.result"},
+        "requestId": {"type": "string", "format": "uuid"},
+        "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}},
+        "conversation": {"$ref": "#/$defs/conversation"},
+        "error": {"type": "string"}
+      },
+      "additionalProperties": false,
+      "oneOf": [{"required": ["sessions"]}, {"required": ["conversation"]}, {"required": ["error"]}]
+    }
+  ],
+  "$defs": {
+    "session": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}},
+      "additionalProperties": false
+    },
+    "message": {
+      "type": "object",
+      "required": ["id", "role", "text"],
+      "properties": {"id": {"type": "string"}, "role": {"enum": ["user", "assistant"]}, "text": {"type": "string"}},
+      "additionalProperties": false
+    },
+    "option": {
+      "type": "object",
+      "required": ["id", "name", "value", "choices"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "value": {"type": "string"},
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["value", "name"],
+            "properties": {"value": {"type": "string"}, "name": {"type": "string"}},
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "approval": {
+      "type": "object",
+      "required": ["id", "turnId", "title", "canAllowOnce", "canDeny"],
+      "properties": {
+        "id": {"type": "string"},
+        "turnId": {"type": "string"},
+        "title": {"type": "string"},
+        "detail": {"type": "string"},
+        "canAllowOnce": {"type": "boolean"},
+        "canDeny": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "conversation": {
+      "type": "object",
+      "required": ["sessionId", "ready", "messages", "options", "approvals"],
+      "properties": {
+        "sessionId": {"type": "string", "format": "uuid"},
+        "ready": {"type": "boolean"},
+        "activeTurnId": {"type": "string"},
+        "messages": {"type": "array", "items": {"$ref": "#/$defs/message"}},
+        "options": {"type": "array", "items": {"$ref": "#/$defs/option"}},
+        "approvals": {"type": "array", "items": {"$ref": "#/$defs/approval"}}
+      },
+      "additionalProperties": false
+    }
+  }
+}

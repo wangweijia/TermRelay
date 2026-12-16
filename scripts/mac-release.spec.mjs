@@ -13,9 +13,16 @@ async function build(t, mode, ...args) {
   const script = join(root, 'scripts', 'build-mac-release.sh');
   await mkdir(join(root, 'scripts'));
   await copyFile(new URL('./build-mac-release.sh', import.meta.url), script);
-  for (const command of ['codesign', 'ditto', 'hdiutil', 'iconutil', 'plutil', 'security', 'sips', 'xattr']) {
+  for (const command of ['codesign', 'ditto', 'hdiutil', 'iconutil', 'ninja', 'plutil', 'security', 'sips', 'xattr']) {
     await writeFile(join(bin, command), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   }
+  await writeFile(join(bin, 'cmake'), `#!/bin/sh
+if [ "$1" = --build ]; then
+  mkdir -p "$2"
+  printf '#!/bin/sh\\nexit 0\\n' > "$2/termrelay-peer"
+  chmod 755 "$2/termrelay-peer"
+fi
+`, { mode: 0o755 });
   await writeFile(join(bin, 'xcode-select'), '#!/bin/sh\necho /fixture/Xcode.app/Contents/Developer\n', { mode: 0o755 });
   await writeFile(join(bin, 'xcrun'), `#!/bin/sh
 if [ "$1" = --find ]; then echo "$FIXTURE/bin/metal"; fi
@@ -61,7 +68,11 @@ fi
 case "$1" in
   -dv) echo Signature=local >&2 ;;
   -dr-) echo 'designated => identifier "com.termrelay.mac" and anchor H"AABB"' >&2 ;;
-  --force) echo "sign $6" >> "$FIXTURE/calls" ;;
+  --force)
+    for target do :; done
+    [ -x "$target/Contents/Helpers/termrelay-peer" ] || exit 19
+    echo "sign $6" >> "$FIXTURE/calls"
+    ;;
   --verify)
     if [ "$2" = --test-requirement ]; then
       echo "$3" >> "$FIXTURE/calls"

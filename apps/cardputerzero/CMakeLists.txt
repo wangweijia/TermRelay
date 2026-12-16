@@ -638,11 +638,30 @@ target_link_libraries(${PROJECT_NAME}
 
 # Package deb
 find_package(CURL 8.4 REQUIRED)
-find_package(nlohmann_json 3.11 REQUIRED)
+find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS Crypto)
+find_package(nlohmann_json 3.11 QUIET)
+if(NOT nlohmann_json_FOUND AND CMAKE_CROSSCOMPILING AND CM0_ALLOW_FETCH_DEPS)
+    FetchContent_Declare(nlohmann_json
+        GIT_REPOSITORY https://github.com/nlohmann/json.git
+        GIT_TAG v3.11.3
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(nlohmann_json)
+elseif(NOT nlohmann_json_FOUND)
+    find_package(nlohmann_json 3.11 REQUIRED)
+endif()
 find_package(Threads REQUIRED)
-add_library(termrelay_connection STATIC src/connection/authorization.cpp src/connection/listing_protocol.cpp src/connection/conversation.cpp)
+add_library(termrelay_connection STATIC src/connection/authorization.cpp src/connection/listing_protocol.cpp
+    src/connection/conversation.cpp src/connection/peer_identity.cpp)
 target_include_directories(termrelay_connection PUBLIC src/connection)
-target_link_libraries(termrelay_connection PUBLIC CURL::libcurl nlohmann_json::nlohmann_json Threads::Threads)
+target_link_libraries(termrelay_connection PUBLIC CURL::libcurl OpenSSL::Crypto nlohmann_json::nlohmann_json Threads::Threads)
+option(TERMRELAY_NATIVE_PEER "Enable native WebRTC connection diagnostics" ON)
+if(TERMRELAY_NATIVE_PEER)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../packages/peer-transport"
+        "${CMAKE_CURRENT_BINARY_DIR}/peer-transport" EXCLUDE_FROM_ALL)
+    target_sources(termrelay_connection PRIVATE src/connection/peer_link.cpp)
+    target_compile_definitions(termrelay_connection PRIVATE TERMRELAY_NATIVE_PEER=1)
+    target_link_libraries(termrelay_connection PRIVATE termrelay_peer_channel)
+endif()
 if(APPLE AND CURL_USE_STATIC_LIBS)
     # FindCURL may omit these dependencies of a static macOS libcurl.
     target_link_libraries(termrelay_connection PUBLIC "-framework CoreFoundation" "-framework SystemConfiguration")

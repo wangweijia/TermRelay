@@ -42,7 +42,7 @@ actor StructuredSessionCoordinator {
         }
     }
 
-    func send(_ action: ToolAction) async throws {
+    func send(_ action: ToolAction, expectedTurnID: String? = nil) async throws {
         switch action {
         case .startTurn(let input, _):
             guard state == .ready else {
@@ -62,6 +62,9 @@ actor StructuredSessionCoordinator {
                 throw AgentError.unsupportedCapability("steering")
             }
         case .interrupt:
+            if let expectedTurnID, activeTurnID != expectedTurnID {
+                throw AgentError.correlationMismatch("该轮次已结束或已切换")
+            }
             guard state == .running || state == .awaitingApproval || state == .awaitingUserInput else {
                 throw AgentError.invalidState(expected: "running/awaitingApproval/awaitingUserInput", actual: state)
             }

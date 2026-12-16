@@ -1,5 +1,9 @@
 #include "authorization.h"
 #include "listing_protocol.h"
+#include "peer_identity.h"
+#if TERMRELAY_NATIVE_PEER
+#include "peer_link.h"
+#endif
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -80,6 +84,7 @@ struct Stored {
     std::string installation_id = random_id();
     std::string origin;
     std::string credential;
+    std::string peer_seed;
     Json pending_commands = Json::array();
 };
 class Store {
@@ -114,10 +119,13 @@ public:
             result.installation_id = document.at("installationId").get<std::string>();
             result.origin = document.at("origin").get<std::string>();
             result.credential = document.at("credential").get<std::string>();
+            result.peer_seed = document.value("peerSeed", "");
             result.pending_commands = document.value("pendingCommands", Json::array());
             if (!result.pending_commands.is_array() || result.pending_commands.size() > 32) throw std::runtime_error("invalid receipts");
             for (const auto& receipt : result.pending_commands) {
-                if (!receipt.is_object() || receipt.size() != 3 || !receipt.at("commandId").is_string() || receipt.at("commandId").get_ref<const std::string&>().size() != 36
+                const bool direct = receipt.is_object() && receipt.contains("transport");
+                if (!receipt.is_object() || receipt.size() != (direct ? 4 : 3) || (direct && receipt.at("transport") != "peer")
+                    || !receipt.at("commandId").is_string() || receipt.at("commandId").get_ref<const std::string&>().size() != 36
                     || !receipt.at("sessionId").is_string() || receipt.at("sessionId").get_ref<const std::string&>().size() > 512
                     || !receipt.at("type").is_string()) throw std::runtime_error("invalid receipt");
             }
@@ -126,7 +134,10 @@ public:
         } catch (...) { throw std::runtime_error("Invalid local authorization file"); }
     }
     void save(const Stored& value) {
-        const auto content = Json{{"version", 1}, {"installationId", value.installation_id}, {"origin", value.origin}, {"credential", value.credential}, {"pendingCommands", value.pending_commands}}.dump();
+        Json document{{"version", 1}, {"installationId", value.installation_id}, {"origin", value.origin},
+                      {"credential", value.credential}, {"pendingCommands", value.pending_commands}};
+        if (!value.peer_seed.empty()) document["peerSeed"] = value.peer_seed;
+        const auto content = document.dump();
         std::string temporary = (directory_ / ".authorization-XXXXXX").string();
         const int descriptor = mkstemp(temporary.data());
         if (descriptor < 0) throw std::runtime_error("Cannot save local authorization");
@@ -259,6 +270,7 @@ private:
     void restore_receipt(const std::string& id) {
         for (const auto& receipt : receipts_) if (receipt.at("sessionId") == id) {
             conversation_.state.command_id = receipt.at("commandId"); conversation_.state.command_type = receipt.at("type");
+            conversation_.state.command_transport = receipt.value("transport", "");
             conversation_.state.command_state = "unknown";
         }
     }
@@ -272,7 +284,9 @@ private:
     }
     void retire_receipt(const Json& response) {
         const auto& body = response.at("body");
-        if (!body.contains("ack") || !body.at("ack").is_object() || body.at("ack").value("status", "") != "completed") return;
+        if (!body.contains("ack") || !body.at("ack").is_object()) return;
+        const auto status = body.at("ack").value("status", "");
+        if (status != "completed" && !(body.value("transport", "") == "peer" && status == "rejected")) return;
         const auto id = body.value("commandId", "");
         if (body.at("ack").value("commandId", "") != id) return;
         stored_.pending_commands.erase(std::remove_if(stored_.pending_commands.begin(), stored_.pending_commands.end(), [&](const Json& item) {
@@ -280,6 +294,15 @@ private:
         }), stored_.pending_commands.end());
         store_.save(stored_);
         std::lock_guard lock(mutex_); receipts_ = stored_.pending_commands;
+    }
+    void record_command(const Json& payload, bool direct = false) {
+        Json receipt{{"commandId", payload.at("commandId")}, {"sessionId", payload.at("sessionId")}, {"type", payload.at("type")}};
+        if (direct) receipt["transport"] = "peer";
+        stored_.pending_commands.push_back(receipt);
+        store_.save(stored_);
+        std::lock_guard lock(mutex_);
+        receipts_ = stored_.pending_commands;
+        if (conversation_.state.command_id == receipt.at("commandId")) conversation_.state.command_transport = direct ? "peer" : "";
     }
     void clear_listing() {
         std::lock_guard lock(mutex_);
@@ -298,7 +321,20 @@ private:
     void publish(State state, std::string message = "", unsigned devices = 0) {
         std::lock_guard lock(mutex_);
         if (state != State::Connected) { listing_.loading = false; conversation_.disconnected(); }
-        snapshot_ = { state, stored_.origin, std::move(message), devices, !stored_.credential.empty() };
+        snapshot_.state = state;
+        snapshot_.origin = stored_.origin;
+        snapshot_.message = std::move(message);
+        snapshot_.device_count = devices;
+        snapshot_.has_credential = !stored_.credential.empty();
+        if (state != State::Connected) {
+            snapshot_.peer_registration = PeerRegistration::Unavailable;
+            snapshot_.peer_grants = 0;
+        }
+    }
+    void publish_peer_registration(PeerRegistration state, unsigned grants = 0) {
+        std::lock_guard lock(mutex_);
+        snapshot_.peer_registration = state;
+        snapshot_.peer_grants = grants;
     }
     bool wait(std::chrono::milliseconds delay) {
         std::unique_lock lock(mutex_);
@@ -376,7 +412,7 @@ private:
         if (!stopped_) publish(State::Expired, "Request expired; connect again");
     }
     void revoked() {
-        stored_.credential.clear(); stored_.pending_commands = Json::array(); store_.save(stored_);
+        stored_.credential.clear(); stored_.peer_seed.clear(); stored_.pending_commands = Json::array(); store_.save(stored_);
         clear_listing();
         publish(State::Revoked, "Authorization removed in Web");
     }
@@ -410,10 +446,24 @@ private:
                 std::string pending_id;
                 auto query_deadline = Clock::now();
                 bool listing_supported = false;
+                bool enroll_peer = false;
+                std::string enrollment_id;
+                auto enrollment_deadline = Clock::now();
                 std::vector<std::string> authorized_devices;
+#if TERMRELAY_NATIVE_PEER
+                PeerLink probe;
+                Json peer_grants = Json::array();
+                std::string probed_session, probed_grant, signal_message_id;
+                std::optional<Query> pending_peer_query;
+                auto peer_query_deadline = Clock::now();
+#endif
                 while (!stopped_ && !cancelled_) {
                     const auto now = Clock::now();
                     if ((!confirmed && now >= handshake_deadline) || (confirmed && now - last_confirmed >= heartbeat_timeout)) break;
+                    if (!enrollment_id.empty() && now >= enrollment_deadline) {
+                        enrollment_id.clear();
+                        publish_peer_registration(PeerRegistration::Failed);
+                    }
                     if (pending_query && now >= query_deadline) {
                         query_error(*pending_query, "List request timed out; refresh to retry");
                         pending_query.reset(); pending_id.clear();
@@ -427,6 +477,92 @@ private:
                         outgoing_offset = 0;
                         outgoing_heartbeat = true;
                     }
+                    if (confirmed && enroll_peer && outgoing.empty() && !pending_query) {
+                        enroll_peer = false;
+                        try {
+                            if (stored_.peer_seed.empty()) {
+                                stored_.peer_seed = generate_peer_seed();
+                                store_.save(stored_);
+                            }
+                            const auto key = peer_public_key(stored_.peer_seed);
+                            enrollment_id = random_id();
+                            enrollment_deadline = now + 10s;
+                            outgoing = Json{{"event", "message"}, {"data", {
+                                {"type", "peer.enroll"}, {"protocolVersion", "2"}, {"messageId", enrollment_id},
+                                {"deviceId", stored_.installation_id}, {"sentAt", utc_timestamp()},
+                                {"payload", {{"publicKey", key}, {"workspaces", Json::array()}}},
+                            }}}.dump();
+                            outgoing_offset = 0;
+                            outgoing_heartbeat = false;
+                            publish_peer_registration(PeerRegistration::Registering);
+                        } catch (...) { publish_peer_registration(PeerRegistration::Failed); }
+                    }
+#if TERMRELAY_NATIVE_PEER
+                    if (confirmed && outgoing.empty()) {
+                        std::optional<SessionSummary> session;
+                        {
+                            std::lock_guard lock(mutex_);
+                            if (conversation_open_) {
+                                const auto found = std::find_if(listing_.sessions.begin(), listing_.sessions.end(), [&](const auto& item) {
+                                    return item.id == conversation_.state.session_id;
+                                });
+                                if (found != listing_.sessions.end()) session = *found;
+                            }
+                        }
+                        auto grant = peer_grants.end();
+                        if (session) {
+                            grant = std::find_if(peer_grants.begin(), peer_grants.end(), [&](const auto& item) {
+                                return item.at("controller").at("id") == stored_.installation_id &&
+                                    item.at("host").at("id") == session->device_id && item.at("workspaceId") == session->workspace_id;
+                            });
+                        }
+                        const auto grant_id = grant != peer_grants.end() ? grant->at("id").template get<std::string>() : "";
+                        const auto session_id = session ? session->id : "";
+                        if (session_id != probed_session || grant_id != probed_grant) {
+                            probe.reset();
+                            signal_message_id.clear();
+                            probed_session = session_id;
+                            probed_grant = grant_id;
+                            if (grant != peer_grants.end() && !stored_.peer_seed.empty()) probe.begin(*grant, random_id());
+                        }
+                        if (const auto signal = probe.poll(stored_.peer_seed)) {
+                            signal_message_id = random_id();
+                            outgoing = Json{{"event", "message"}, {"data", {
+                                {"type", "peer.signal"}, {"protocolVersion", "2"}, {"messageId", signal_message_id},
+                                {"deviceId", stored_.installation_id}, {"sentAt", utc_timestamp()}, {"payload", *signal},
+                            }}}.dump();
+                            outgoing_offset = 0;
+                            outgoing_heartbeat = false;
+                        }
+                        for (const auto& ack : probe.take_acknowledgements()) {
+                            if (!pending_peer_query || ack.value("sessionId", "") != pending_peer_query->payload.at("sessionId")
+                                || ack.value("commandId", "") != pending_peer_query->payload.at("commandId")) continue;
+                            Json response{{"op", "ack"}, {"sessionId", ack.at("sessionId")}, {"body",
+                                {{"commandId", ack.at("commandId")}, {"transport", "peer"}, {"ack", ack}}}};
+                            retire_receipt(response);
+                            {
+                                std::lock_guard lock(mutex_);
+                                if (pending_peer_query->generation == conversation_generation_) conversation_.apply(response);
+                            }
+                            pending_peer_query.reset();
+                        }
+                        if (pending_peer_query && (probe.state() != PeerLink::State::Verified || now >= peer_query_deadline)) {
+                            query_error(*pending_peer_query, "P2P result unknown; check after reconnecting");
+                            pending_peer_query.reset();
+                        }
+                        if (session) {
+                            const auto state = probe.state();
+                            const std::string label = state == PeerLink::State::Verified ? "P2P ready"
+                                : state == PeerLink::State::Connecting ? "Testing P2P..."
+                                : state == PeerLink::State::Failed ? "P2P unavailable" : "";
+                            std::lock_guard lock(mutex_);
+                            if (conversation_.state.session_id == session->id && conversation_.state.peer_status != label) {
+                                conversation_.state.peer_status = label;
+                                ++conversation_.state.revision;
+                            }
+                        }
+                    }
+#endif
                     if (confirmed && listing_supported && outgoing.empty() && !pending_query) {
                         {
                             std::lock_guard lock(mutex_);
@@ -439,10 +575,37 @@ private:
                             if (!pending_query->device_id.empty()) payload["deviceId"] = pending_query->device_id;
                             if (!pending_query->cursor.empty()) payload["cursor"] = pending_query->cursor;
                             if (!pending_query->op.empty()) payload = pending_query->payload;
+#if TERMRELAY_NATIVE_PEER
+                            const auto command_type = payload.value("type", "");
+                            const bool direct_turn = pending_query->op == "command"
+                                && (command_type == "tool.turn.start" || command_type == "tool.turn.interrupt")
+                                && probe.state() == PeerLink::State::Verified && payload.at("sessionId") == probed_session;
+                            const bool direct_status = pending_query->op == "status" &&
+                                std::any_of(stored_.pending_commands.begin(), stored_.pending_commands.end(), [&](const auto& receipt) {
+                                    return receipt.at("commandId") == payload.at("commandId") && receipt.at("sessionId") == payload.at("sessionId")
+                                        && receipt.value("transport", "") == "peer";
+                                });
+                            if (direct_turn || direct_status) {
+                                Json request{{"type", direct_turn ? command_type.substr(5) : "turn.status"},
+                                    {"sessionId", payload.at("sessionId")}, {"commandId", payload.at("commandId")}};
+                                if (direct_turn) {
+                                    if (command_type == "tool.turn.start") request["text"] = payload.at("data").at("text");
+                                    else request["turnId"] = payload.at("data").at("turnId");
+                                    record_command(payload, true);
+                                }
+                                if (!pending_peer_query && request.at("sessionId") == probed_session && probe.send(request)) {
+                                    pending_peer_query = std::move(pending_query);
+                                    peer_query_deadline = now + 15s;
+                                } else {
+                                    query_error(*pending_query, "P2P unavailable; command was not retried");
+                                }
+                                pending_query.reset();
+                                pending_id.clear();
+                                continue;
+                            }
+#endif
                             if (pending_query->op == "command") {
-                                const Json receipt{{"commandId", payload.at("commandId")}, {"sessionId", payload.at("sessionId")}, {"type", payload.at("type")}};
-                                stored_.pending_commands.push_back(receipt); store_.save(stored_);
-                                std::lock_guard lock(mutex_); receipts_ = stored_.pending_commands;
+                                record_command(payload);
                             }
                             outgoing = Json{{"event", "message"}, {"data", {
                                 {"type", !pending_query->op.empty() ? "controller.conversation" : pending_query->device_id.empty() ? "controller.devices.list" : "controller.sessions.list"},
@@ -499,6 +662,8 @@ private:
                             && std::find(capabilities.begin(), capabilities.end(), "devices.list") != capabilities.end()
                             && std::find(capabilities.begin(), capabilities.end(), "sessions.list") != capabilities.end();
                         if (!confirmed) {
+                            enroll_peer = capabilities.is_array()
+                                && std::find(capabilities.begin(), capabilities.end(), "peer.enroll") != capabilities.end();
                             std::lock_guard lock(mutex_);
                             listing_.supported = listing_supported;
                             conversation_.state.supported = std::find(capabilities.begin(), capabilities.end(), "conversation") != capabilities.end();
@@ -516,6 +681,28 @@ private:
                         if (!confirmed) next_heartbeat = last_confirmed + heartbeat_interval;
                         confirmed = true; attempt = 0;
                         publish(State::Connected, "Authorized", static_cast<unsigned>(payload.at("deviceIds").size()));
+                    } else if (confirmed && type == "peer.authorizations") {
+                        const auto& response = message.at("payload");
+                        const auto& grants = response.at("grants");
+                        if (grants.is_array()) {
+#if TERMRELAY_NATIVE_PEER
+                            peer_grants = grants;
+#endif
+                            enrollment_id.clear();
+                            publish_peer_registration(PeerRegistration::Registered, static_cast<unsigned>(grants.size()));
+                        }
+                    } else if (confirmed && type == "protocol.error" && !enrollment_id.empty()
+                               && message.at("payload").value("relatedMessageId", "") == enrollment_id) {
+                        enrollment_id.clear();
+                        publish_peer_registration(PeerRegistration::Failed);
+#if TERMRELAY_NATIVE_PEER
+                    } else if (confirmed && type == "peer.signal") {
+                        probe.accept_answer(message.at("payload"));
+                    } else if (confirmed && type == "protocol.error" && !signal_message_id.empty()
+                               && message.at("payload").value("relatedMessageId", "") == signal_message_id) {
+                        signal_message_id.clear();
+                        probe.reset(PeerLink::State::Failed);
+#endif
                     } else if (confirmed && type == "controller.conversation.result") {
                         const auto& response = message.at("payload");
                         const auto op = response.value("op", "");
@@ -599,7 +786,7 @@ private:
             try {
                 if (forgetting) {
                     clear_listing();
-                    stored_.credential.clear(); stored_.pending_commands = Json::array(); store_.save(stored_); publish(State::Idle, "Local key cleared; Web grant unchanged");
+                    stored_.credential.clear(); stored_.peer_seed.clear(); stored_.pending_commands = Json::array(); store_.save(stored_); publish(State::Idle, "Local key cleared; Web grant unchanged");
                 } else if (cancelled_) {
                     publish(State::Idle);
                 } else {

@@ -82,6 +82,15 @@ int main() {
         model.apply(response("ack", {{"commandId",command},{"ack",{{"commandId",command},{"status","failed"}}}}));
         require(model.state.command_state == "confirmed");
         ready(model);
+        model.begin_command("peer-turn", "tool.turn.start");
+        model.disconnected();
+        model.apply(response("ack", {{"commandId","peer-turn"},{"transport","peer"},
+            {"ack",{{"commandId","peer-turn"},{"status","unknown"}}}}));
+        require(model.state.command_state == "unknown");
+        model.apply(response("ack", {{"commandId","peer-turn"},{"transport","peer"},
+            {"ack",{{"commandId","peer-turn"},{"status","rejected"},{"message","Scope revoked"}}}}));
+        require(model.state.command_state == "not_sent" && !model.state.turn_active && model.state.error == "Scope revoked");
+        ready(model);
         auto large = item(3); large["payload"] = nullptr; large["bytes"] = 40000;
         model.apply(response("requests",{{"syncId",sync_id},{"items",Json::array({large})},{"beforeSeq",nullptr}}));
         require(model.state.requests[0]["payload"].is_null());

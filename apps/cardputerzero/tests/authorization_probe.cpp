@@ -10,12 +10,24 @@ int main(int argc, char** argv) {
         client.connect(argv[1]);
         auto last = connection::State::Idle;
         bool connected = false;
+        int last_peer_grants = -1;
         int browse_stage = 0;
         const std::string mode(argv[3]);
         auto connected_at = std::chrono::steady_clock::time_point{};
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(mode == "idle" ? 130 : mode == "timeout" ? 115 : 40);
         while (std::chrono::steady_clock::now() < deadline) {
             const auto snapshot = client.snapshot();
+            if (mode == "peer" && snapshot.peer_registration == connection::PeerRegistration::Registered) {
+                if (last_peer_grants != static_cast<int>(snapshot.peer_grants)) {
+                    last_peer_grants = static_cast<int>(snapshot.peer_grants);
+                    std::cout << "PEER_GRANTS " << snapshot.peer_grants << std::endl;
+                }
+                if (snapshot.peer_grants > 0) return 0;
+            }
+            if (mode == "peer" && snapshot.peer_registration == connection::PeerRegistration::Failed) {
+                std::cerr << "Peer registration failed" << std::endl;
+                return 1;
+            }
             if ((mode == "browse" || mode == "browse-revoke") && connected) {
                 const auto page = client.listing();
                 if (!page.error.empty()) { std::cerr << page.error << std::endl; return 1; }

@@ -19,6 +19,7 @@ set(CM0_SDK_ROOT "${_CP0_DEFAULT_SYSROOT}" CACHE PATH "Path to CM0/CardputerZero
 set(CM0_SDK_VERSION "v0.0.4" CACHE STRING "CM0/CardputerZero BSP release version")
 set(CM0_SDK_URL "https://github.com/CardputerZero/M5CardputerZero-UserDemo/releases/download/${CM0_SDK_VERSION}/sdk_bsp.tar.gz" CACHE STRING "CM0/CardputerZero BSP archive URL")
 set(CM0_ALLOW_FETCH_DEPS ON CACHE BOOL "Allow downloading the CM0/CardputerZero BSP when the sysroot is missing")
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CM0_SDK_ROOT CM0_SDK_VERSION CM0_SDK_URL CM0_ALLOW_FETCH_DEPS)
 
 # CMAKE_SYSROOT must exist before project() runs, otherwise CMake's compiler ABI
 # checks fail before the main CMakeLists.txt has a chance to download anything.
@@ -81,6 +82,12 @@ find_program(_CP0_CXX_COMPILER NAMES aarch64-linux-gnu-g++ REQUIRED)
 set(CMAKE_C_COMPILER "${_CP0_C_COMPILER}" CACHE FILEPATH "aarch64 Linux C compiler" FORCE)
 set(CMAKE_CXX_COMPILER "${_CP0_CXX_COMPILER}" CACHE FILEPATH "aarch64 Linux C++ compiler" FORCE)
 set(CMAKE_LIBRARY_ARCHITECTURE "${CM0_MULTIARCH}")
+set(_CP0_MULTIARCH_INCLUDE "${CMAKE_SYSROOT}/usr/include/${CM0_MULTIARCH}")
+if(IS_DIRECTORY "${_CP0_MULTIARCH_INCLUDE}")
+    # GCC on the build host may use a different target triplet from the BSP.
+    string(APPEND CMAKE_C_FLAGS_INIT " -isystem \"${_CP0_MULTIARCH_INCLUDE}\"")
+    string(APPEND CMAKE_CXX_FLAGS_INIT " -isystem \"${_CP0_MULTIARCH_INCLUDE}\"")
+endif()
 
 set(CMAKE_FIND_ROOT_PATH "${CMAKE_SYSROOT}" CACHE STRING "Root paths for cross find_* calls" FORCE)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)

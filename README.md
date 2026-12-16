@@ -47,8 +47,21 @@ swift run --package-path apps/mac TermRelay
 在客户端新建会话，然后打开 **http://localhost:3007**，就能在浏览器中操作。
 
 打包 Mac 客户端可运行 `pnpm release:mac`。多台 Mac 只同步源码，不要同步 `apps/mac/.build`。如果发布时发现缓存引用了已失效的 Metal 编译器路径、但当前编译器可用，发布脚本会清理 SwiftPM 构建产物并重试一次，保留已检出的依赖。
+Mac 打包还使用 CMake 3.28+、Ninja 和 OpenSSL 3 构建跨网连接辅助程序。可通过 `OPENSSL_ROOT_DIR` 指定 OpenSSL 安装目录。
 
 个人使用时，打包会在首次需要时创建本地签名证书（macOS 可能要求确认钥匙串操作），以后复用同一张证书，不回退到 ad-hoc 签名。退出旧版再覆盖 `/Applications/TermRelay.app`；从 ad-hoc 版升级可能还要重新授权一次。之后请保留登录钥匙串里的证书和私钥，并保持默认 Bundle ID `com.termrelay.mac`。打包会校验新包是否符合 `/Applications` 或 `~/Applications` 中同 Bundle ID 的正式签名版本的签名要求，不匹配就停止。稳定签名可保留已有的 macOS 授权，不会自动授予新的权限或续期服务端设备授权。
+
+### Mac 和 Cardputer Zero 跨网直连
+
+两台 Mac 使用公网地址连接同一台 TermRelay Server，并分别在「设置 → 跨网连接」登记和添加本机可被控制的工作区。
+在 Web「配置 → 设备跨网授权」分别批准 A 控制 B 和 B 控制 A。登记和审批可分开完成。
+两台 Mac 都可以从主窗口工具栏打开「远程设备」，选择另一台 Mac 的工作区和已有的 ACP 会话。
+直连窗口可读近期消息、发文字、停止当前轮次、调整会话提供的配置，以及处理单次审批。
+信令和授权依赖 Server，直连使用 WebRTC Data Channel。部分网络会阻断对等连接，目前未配置 TURN 中继。
+
+掌机需另行获得目标 Mac 的设备授权和工作区授权，详见 [Cardputer Zero 验收步骤](apps/cardputerzero/README.md#跨网授权和直连验证)。
+
+### 会话操作
 
 Mac 的「新建会话」窗口可在当前工作目录下「新建文件夹」，创建后会自动选中。网页和手机可选已授权工作区和已有的相对子目录，再填写「新建文件夹」，由新版 Mac 或 Linux 客户端创建并在其中启动会话。只创建一层，不覆盖已有文件或目录，也不沿符号链接创建。如果目录建好后会话启动失败，目录会保留。
 

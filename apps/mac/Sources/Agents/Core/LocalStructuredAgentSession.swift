@@ -9,6 +9,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     let id: UUID
     let directory: URL
     let startedAt: String
+    private(set) var activeTurnID: String?
     @Published private(set) var state: StructuredSessionState = .created
     private(set) var events: [ToolEvent] = []
     @Published private(set) var timeline: [AgentTimelineItem] = []
@@ -283,7 +284,9 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         }
     }
 
-    func interrupt() async -> RemoteCommandResult { await send(.interrupt) }
+    func interrupt(expectedTurnID: String? = nil) async -> RemoteCommandResult {
+        await send(.interrupt, expectedTurnID: expectedTurnID)
+    }
 
     func resolveApproval(
         approvalID: String,
@@ -351,13 +354,13 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
         setState(.finished)
     }
 
-    private func send(_ action: ToolAction) async -> RemoteCommandResult {
+    private func send(_ action: ToolAction, expectedTurnID: String? = nil) async -> RemoteCommandResult {
         if let externalActionHandler { return await externalActionHandler(action) }
         guard let coordinator else {
             return .rejected("agent_not_ready", "The structured Agent is not ready.")
         }
         do {
-            try await coordinator.send(action)
+            try await coordinator.send(action, expectedTurnID: expectedTurnID)
             await refreshState()
             return .completed
         } catch {
@@ -369,6 +372,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private func refreshState() async {
         guard let coordinator else { return }
         let snapshot = await coordinator.snapshot()
+        activeTurnID = snapshot.activeTurnID
         setState(snapshot.state)
         dispatchTodoIfReady()
     }

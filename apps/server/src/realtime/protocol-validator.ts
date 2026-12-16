@@ -45,10 +45,11 @@ import {
 } from '@termrelay/contracts';
 import { aiCapabilitiesSchema, aiUpdateSchema, type AiCapabilities, type AiUpdate } from '@termrelay/contracts';
 import { ProtocolSchemaValidator, type SchemaValidationResult } from './protocol-schema-validator';
-import { peerEnrollSchema, peerSignalSchema, type PeerEnrollPayload, type PeerSignalPayload } from '@termrelay/contracts';
+import { peerEnrollSchema, peerGrantsGetSchema, peerSignalSchema, type PeerEnrollPayload, type PeerSignalPayload } from '@termrelay/contracts';
 
 export type ValidClientMessage =
   | { type: 'peer.enroll'; envelope: Envelope<PeerEnrollPayload> }
+  | { type: 'peer.grants.get'; envelope: Envelope<Record<string, never>> }
   | { type: 'peer.signal'; envelope: Envelope<PeerSignalPayload> }
   | { type: 'session.todo'; envelope: Envelope<SessionTodoPayload> }
   | { type: 'ai.capabilities'; envelope: Envelope<AiCapabilities> }
@@ -83,6 +84,7 @@ export type ProtocolValidationResult = SchemaValidationResult<ValidClientMessage
 export class ProtocolValidator {
   private readonly schemas = new ProtocolSchemaValidator<ValidClientMessage>('client', {
     'peer.enroll': peerEnrollSchema,
+    'peer.grants.get': peerGrantsGetSchema,
     'peer.signal': peerSignalSchema,
     'ai.capabilities': aiCapabilitiesSchema,
     'ai.update': aiUpdateSchema,
@@ -132,7 +134,7 @@ export class ProtocolValidator {
       if (!envelope.sessionId || envelope.seq !== undefined || envelope.commandId !== undefined) {
         return invalidContext(envelope, 'file.preview.result requires sessionId and must not include seq or commandId.');
       }
-    } else if (envelope.type === 'peer.enroll' || envelope.type === 'peer.signal'
+    } else if (envelope.type === 'peer.enroll' || envelope.type === 'peer.grants.get' || envelope.type === 'peer.signal'
       || envelope.type === 'workspace.git.access' || envelope.type === 'workspace.git.result'
       || envelope.type === 'tool.usage.result') {
       if (envelope.sessionId !== undefined || envelope.seq !== undefined || envelope.commandId !== undefined) {

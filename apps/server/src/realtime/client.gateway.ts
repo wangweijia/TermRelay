@@ -189,7 +189,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return;
     }
 
-    if (result.message.type === 'peer.enroll' || result.message.type === 'peer.signal') {
+    if (result.message.type === 'peer.enroll' || result.message.type === 'peer.grants.get' || result.message.type === 'peer.signal') {
       const { envelope } = result.message;
       const authorization = this.authorizations?.get(client);
       const device = this.registry.getDevice(envelope.deviceId);
@@ -200,6 +200,8 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       try {
         if (result.message.type === 'peer.enroll') {
           await this.peerAccess.enroll(client, authorization, device.name, result.message.envelope.payload, envelope.messageId);
+        } else if (result.message.type === 'peer.grants.get') {
+          await this.peerAccess.refreshMacGrants(client, authorization, envelope.messageId);
         } else {
           await this.peerAccess.relaySignal(client, authorization, result.message.envelope.payload);
         }

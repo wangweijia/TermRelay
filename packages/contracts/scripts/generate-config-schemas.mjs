@@ -73,6 +73,7 @@ const filePreviewSchemas = [
   ['toolUsageRequestSchema', 'commands/tool-usage-request'],
   ['toolUsageResultSchema', 'events/tool-usage-result'],
   ['peerEnrollSchema', 'events/peer-enroll'],
+  ['peerGrantsGetSchema', 'events/peer-grants-get'],
   ['peerSignalSchema', 'events/peer-signal'],
   ['peerAuthorizationsSchema', 'commands/peer-authorizations'],
 ];
@@ -87,7 +88,10 @@ export interface PeerGrant {
   id: string; workspaceId: string; workspaceName: string; controller: PeerDevice; host: PeerDevice;
 }
 export interface PeerAuthorizationsPayload { relatedMessageId?: string; grants: PeerGrant[]; }
-export interface PeerEnrollmentSummary { id: string; deviceId: string; name: string; workspaces: PeerWorkspace[]; }
+export interface PeerEnrollmentSummary {
+  id: string; deviceId: string; name: string; workspaces: PeerWorkspace[];
+  kind: 'mac' | 'cardputer'; allowedDeviceIds?: string[];
+}
 export interface PeerManagementSnapshot { devices: PeerEnrollmentSummary[]; grants: PeerGrant[]; }
 export type ToolUsageProvider = 'codex' | 'copilot';
 export interface ToolUsageRequestPayload { requestId: string; provider: ToolUsageProvider; }

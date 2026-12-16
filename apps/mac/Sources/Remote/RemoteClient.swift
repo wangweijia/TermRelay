@@ -13,6 +13,7 @@ actor RemoteClient {
     typealias AIHandler = @Sendable (String, JSONValue) async -> Void
     typealias SessionStartHandler = @Sendable (RemoteSessionStart) async -> RemoteCommandResult
     typealias PeerAuthorizationHandler = @Sendable ([PeerGrant]) -> Void
+    typealias PeerSignalHandler = @Sendable (PeerSignal) -> Void
 
     private let deviceID: UUID
     private let stateHandler: StateHandler
@@ -28,6 +29,9 @@ actor RemoteClient {
     private let aiHandler: AIHandler
     private let sessionStartHandler: SessionStartHandler
     private let peerAuthorizationHandler: PeerAuthorizationHandler
+    private let peerSignalHandler: PeerSignalHandler
+    private let peerSignalRejected: @Sendable (UUID) -> Void
+    private var sentPeerSignals: [UUID: (connectionID: UUID, expires: Date)] = [:]
     private var sessionStarts: [UUID: (RemoteSessionStart, Task<RemoteCommandResult, Never>)] = [:]
     private var externalSessions = Set<UUID>()
     private var serverURL: URL?
@@ -76,6 +80,8 @@ actor RemoteClient {
         aiHandler: @escaping AIHandler = { _, _ in },
         sessionStartHandler: @escaping SessionStartHandler = { _ in .rejected("unavailable", "Remote creation is unavailable") },
         peerAuthorizationHandler: @escaping PeerAuthorizationHandler = { _ in },
+        peerSignalHandler: @escaping PeerSignalHandler = { _ in },
+        peerSignalRejected: @escaping @Sendable (UUID) -> Void = { _ in },
         outboxDirectory: URL? = nil
     ) {
         self.deviceID = deviceID
@@ -92,6 +98,8 @@ actor RemoteClient {
         self.aiHandler = aiHandler
         self.sessionStartHandler = sessionStartHandler
         self.peerAuthorizationHandler = peerAuthorizationHandler
+        self.peerSignalHandler = peerSignalHandler
+        self.peerSignalRejected = peerSignalRejected
         outbox = RelayOutboxStore(deviceID: deviceID, directory: outboxDirectory)
         let recovered = (try? outbox.load()) ?? []
         for event in recovered {
@@ -253,10 +261,35 @@ actor RemoteClient {
             throw AgentError.providerUnavailable("跨网设备需要已授权的公网连接")
         }
         let response = try await requestReply(type: "peer.enroll", payload: enrollment)
+        return try decodePeerGrants(response)
+    }
+
+    func refreshPeerGrants() async throws -> [PeerGrant] {
+        let response = try await requestReply(type: "peer.grants.get", payload: [String: String]())
+        return try decodePeerGrants(response)
+    }
+
+    private func decodePeerGrants(_ response: IncomingRelayEnvelope) throws -> [PeerGrant] {
         guard response.type == "peer.authorizations" else {
             throw AgentError.protocolFailure("Server 返回了无效的跨网授权响应")
         }
         return try decodePayload(response.payload, as: PeerAuthorizationSnapshot.self).grants
+    }
+
+    func publishPeerSignal(_ signal: PeerSignal) async -> Bool {
+        guard registered, serverURL?.scheme == "wss", serverURL?.path == "/ws/client-public",
+              let connectionID = UUID(uuidString: signal.connectionId) else { return false }
+        sentPeerSignals = sentPeerSignals.filter { $0.value.expires > .now }
+        guard sentPeerSignals.count < 64 else { return false }
+        let messageID = UUID()
+        sentPeerSignals[messageID] = (connectionID, .now.addingTimeInterval(60))
+        do {
+            try await sendRaw(type: "peer.signal", messageId: messageID, payload: signal)
+            return true
+        } catch {
+            sentPeerSignals.removeValue(forKey: messageID)
+            return false
+        }
     }
 
     private func requestReply<Payload: Encodable & Sendable>(
@@ -294,6 +327,7 @@ actor RemoteClient {
         replyTimeouts.removeAll()
         for pending in pendingReplies.values { pending.resume(throwing: error) }
         pendingReplies.removeAll()
+        sentPeerSignals.removeAll()
     }
 
     private var todoSnapshots: [UUID: SessionTodo] = [:]
@@ -527,6 +561,10 @@ actor RemoteClient {
             }
             return
         }
+        if envelope.type == "peer.signal", registered, serverURL?.scheme == "wss", serverURL?.path == "/ws/client-public" {
+            if let signal = try? decodePayload(envelope.payload, as: PeerSignal.self) { peerSignalHandler(signal) }
+            return
+        }
         if envelope.type == "device.registered" {
             registered = true
             publishedGitWorkspaces.removeAll()
@@ -611,6 +649,12 @@ actor RemoteClient {
             return
         }
         if envelope.type == "protocol.error" {
+            if let related = envelope.payload.object?["relatedMessageId"]?.string,
+               let messageID = UUID(uuidString: related),
+               let signal = sentPeerSignals.removeValue(forKey: messageID) {
+                peerSignalRejected(signal.connectionID)
+                return
+            }
             let message = envelope.payload.object?["message"]?.string ?? "Server 拒绝了消息"
             if
                 envelope.payload.object?["code"]?.string == "conflict",

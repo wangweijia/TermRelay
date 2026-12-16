@@ -1821,7 +1821,10 @@ export interface PeerGrant {
   id: string; workspaceId: string; workspaceName: string; controller: PeerDevice; host: PeerDevice;
 }
 export interface PeerAuthorizationsPayload { relatedMessageId?: string; grants: PeerGrant[]; }
-export interface PeerEnrollmentSummary { id: string; deviceId: string; name: string; workspaces: PeerWorkspace[]; }
+export interface PeerEnrollmentSummary {
+  id: string; deviceId: string; name: string; workspaces: PeerWorkspace[];
+  kind: 'mac' | 'cardputer'; allowedDeviceIds?: string[];
+}
 export interface PeerManagementSnapshot { devices: PeerEnrollmentSummary[]; grants: PeerGrant[]; }
 export type ToolUsageProvider = 'codex' | 'copilot';
 export interface ToolUsageRequestPayload { requestId: string; provider: ToolUsageProvider; }
@@ -4205,6 +4208,14 @@ export const peerEnrollSchema = {
       }
     }
   },
+  "additionalProperties": false
+} as const;
+
+export const peerGrantsGetSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/peer-grants-get.schema.json",
+  "title": "peer.grants.get payload",
+  "type": "object",
   "additionalProperties": false
 } as const;
 

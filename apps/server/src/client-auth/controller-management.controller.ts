@@ -1,12 +1,14 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Header, Headers, NotFoundException, Param, Post, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Header, Headers, NotFoundException, Optional, Param, Post, Req } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import { DevicesService } from '../devices/devices.service';
 import { ControllerAuthService } from './controller-auth.service';
 import { ControllerConnections } from './controller-connections';
+import { PeerAccessService } from './peer-access.service';
 
 @Controller('api')
 export class ControllerManagementController {
-  constructor(private readonly auth: ControllerAuthService, private readonly connections: ControllerConnections, private readonly devices: DevicesService) {}
+  constructor(private readonly auth: ControllerAuthService, private readonly connections: ControllerConnections,
+    private readonly devices: DevicesService, @Optional() private readonly peers?: PeerAccessService) {}
 
   @Get('controller-approvals')
   @Header('Cache-Control', 'no-store')
@@ -41,6 +43,7 @@ export class ControllerManagementController {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new BadRequestException('invalid credential');
     if (!await this.auth.revoke(id)) throw new NotFoundException('credential not found');
     this.connections.revoke(id);
+    await this.peers?.controllerRevoked(id);
     return { revoked: true };
   }
 }

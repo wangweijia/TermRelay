@@ -164,7 +164,15 @@ void AuthorizationScreen::refresh() {
     lv_label_set_text(forget_label_, confirm_forget_ ? "Confirm reset" : "Reset key");
     std::string message = snapshot.message;
     if (confirm_forget_) message = "Clear this local key only?\nWeb authorization stays active.";
-    else if (snapshot.state == State::Connected) message = "Permanent authorization\nOnline devices only";
+    else if (snapshot.state == State::Connected) {
+        switch (snapshot.peer_registration) {
+            case connection::PeerRegistration::Registering: message = "Online\nRegistering peer key..."; break;
+            case connection::PeerRegistration::Registered:
+                message = "Online\nP2P grants: " + std::to_string(snapshot.peer_grants); break;
+            case connection::PeerRegistration::Failed: message = "Online\nPeer registration failed"; break;
+            case connection::PeerRegistration::Unavailable: message = "Permanent authorization\nOnline devices only"; break;
+        }
+    }
     lv_label_set_text(message_, message.c_str());
     if (snapshot.state == State::Revoked || !snapshot.has_credential) {
         if (chat_ && chat_->visible()) chat_->close(true);

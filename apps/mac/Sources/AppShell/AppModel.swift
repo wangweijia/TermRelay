@@ -85,7 +85,7 @@ final class AppModel: ObservableObject {
             defaults.set(serverURL, forKey: Keys.serverURL)
             pairingTask?.cancel()
             refreshClientAuthorizationState()
-            peerGrants = []
+            updatePeerGrants([])
             peerRegistered = false
             peerError = nil
         }
@@ -103,6 +103,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var peerError: String?
     private var peerEnrollmentTask: Task<Void, Never>?
     private var peerEnrollmentRequested = false
+    private let peerConnection = MacPeerConnection()
+    private let peerControllerConnection = MacPeerConnection()
     private var remoteSessionWorkspaces: [UUID: (id: String, directory: URL)] = [:]
     private var pendingAutoApproveSync: [UUID: Int] = [:]
     private var connectionStarted = false
@@ -170,9 +172,10 @@ final class AppModel: ObservableObject {
                         self.syncPeerEnrollment()
                         self.publishQuickActions()
                         Task { await self.refreshCopilotHistory() }
-                    } else if state == .offline || state == .connecting {
+                    } else if state == .offline || state == .connecting || state == .degraded {
                         self.peerRegistered = false
-                        self.peerGrants = []
+                        self.updatePeerGrants([])
+                        guard state != .degraded else { return }
                         Task {
                             let externalIDs = self.sessions.filter({$0.projectID != nil}).map(\.id)
                             await self.aiRuntime.disconnected()
@@ -227,7 +230,17 @@ final class AppModel: ObservableObject {
             peerAuthorizationHandler: { [weak self] grants in
                 Task { @MainActor [weak self] in
                     guard let self, self.peerRegistered else { return }
-                    self.peerGrants = grants
+                    self.updatePeerGrants(grants)
+                }
+            },
+            peerSignalHandler: { [weak self] signal in
+                Task { @MainActor [weak self] in await self?.acceptPeerConnection(signal) }
+            },
+            peerSignalRejected: { [weak self] id in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await peerControllerConnection.rejectNegotiation(id)
+                    await peerConnection.rejectNegotiation(id)
                 }
             }
         )
@@ -393,7 +406,139 @@ final class AppModel: ObservableObject {
 
     private func persistPeerWorkspaces() {
         defaults.set(peerWorkspacePaths, forKey: Keys.peerWorkspacePaths)
+        updatePeerGrants(peerGrants)
         syncPeerEnrollment()
+    }
+
+    private var allowedPeerWorkspaceIDs: Set<String> {
+        let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
+        return Set(peerWorkspacePaths.compactMap { identifiers[$0] })
+    }
+
+    var outgoingPeerGrants: [PeerGrant] {
+        peerGrants.filter { $0.controller.id == deviceID.uuidString.lowercased() }
+    }
+
+    private func updatePeerGrants(_ grants: [PeerGrant]) {
+        peerGrants = grants
+        let device = deviceID.uuidString.lowercased()
+        let allowed = allowedPeerWorkspaceIDs
+        let hosting = Set(grants.filter { $0.host.id == device && allowed.contains($0.workspaceId) }.map(\.id))
+        let controlling = Set(outgoingPeerGrants.map(\.id))
+        Task { await peerConnection.retainAuthorizedGrants(hosting) }
+        Task { await peerControllerConnection.retainAuthorizedGrants(controlling) }
+    }
+
+    func connectPeerWorkspace(_ grantID: String, event: @escaping MacPeerConnection.ControllerHandler) async -> Bool {
+        guard canRegisterPeerDevice, peerRegistered, let remoteClient,
+              let grant = outgoingPeerGrants.first(where: { $0.id == grantID }),
+              let account = clientCredentialAccount(for: serverURL),
+              let identity = try? PeerIdentity.load(account: account, store: credentialStore) else { return false }
+        return await peerControllerConnection.connect(grant: grant, identity: identity, send: { signal in
+            await remoteClient.publishPeerSignal(signal)
+        }, event: event)
+    }
+
+    func disconnectPeerWorkspace() async { await peerControllerConnection.disconnect() }
+
+    func sendPeerRequest<T: Encodable & Sendable>(_ request: T) async -> Bool {
+        await peerControllerConnection.request(request)
+    }
+
+    private func acceptPeerConnection(_ signal: PeerSignal) async {
+        if signal.kind == .answer {
+            guard canRegisterPeerDevice, peerRegistered else { return }
+            await peerControllerConnection.acceptAnswer(signal)
+            return
+        }
+        let device = deviceID.uuidString.lowercased()
+        guard canRegisterPeerDevice, peerRegistered, let remoteClient,
+              let account = clientCredentialAccount(for: serverURL),
+              let grant = peerGrants.first(where: {
+                  $0.id == signal.grantId && $0.host.id == device && allowedPeerWorkspaceIDs.contains($0.workspaceId)
+              }), let identity = try? PeerIdentity.load(account: account, store: credentialStore) else { return }
+        await peerConnection.accept(signal, identity: identity, grant: grant, send: { signal in
+            await remoteClient.publishPeerSignal(signal)
+        }, read: { [weak self] request in
+            await self?.readPeerWorkspace(grantID: grant.id, request: request)
+                ?? PeerReadResponse(type: "peer.read.result", requestId: request.requestId, error: "远端 Mac 已退出")
+        }, execute: { [weak self] request in
+            await self?.executePeerCommand(grantID: grant.id, request: request)
+                ?? .rejected("peer_session_unavailable", "远端 Mac 已退出")
+        })
+    }
+
+    private func verifiedPeerWorkspace(grantID: String) async -> String? {
+        let server = serverURL
+        guard canRegisterPeerDevice, peerRegistered, let remoteClient,
+              let current = try? await remoteClient.refreshPeerGrants(),
+              server == serverURL, canRegisterPeerDevice, peerRegistered else { return nil }
+        updatePeerGrants(current)
+        guard let grant = current.first(where: { $0.id == grantID && $0.host.id == deviceID.uuidString.lowercased() }),
+              allowedPeerWorkspaceIDs.contains(grant.workspaceId) else { return nil }
+        return grant.workspaceId
+    }
+
+    private func peerSessions(workspaceID: String) -> [ManagedSession] {
+        let ids = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
+        return sessions.filter { session in
+            session.projectID == nil && session.runtimeMode == .acp
+                && (remoteSessionWorkspaces[session.id]?.id ?? ids[session.directory.path]) == workspaceID
+                && structuredSessions[session.id]?.isExternal == false
+        }
+    }
+
+    private func readPeerWorkspace(grantID: String, request: PeerReadRequest) async -> PeerReadResponse {
+        var response = PeerReadResponse(type: "peer.read.result", requestId: request.requestId)
+        guard let workspace = await verifiedPeerWorkspace(grantID: grantID) else {
+            response.error = "工作区授权已失效或无法确认"
+            return response
+        }
+        let available = peerSessions(workspaceID: workspace)
+        if request.type == "sessions.list" {
+            response.sessions = available.map { PeerSessionSummary(id: $0.id, name: String($0.displayName.prefix(256))) }
+        } else if let id = request.sessionId, available.contains(where: { $0.id == id }),
+                  let structured = structuredSessions[id] {
+            response.conversation = PeerConversation(sessionId: id, ready: structured.canStartDirectTurn,
+                                                     activeTurnId: structured.activeTurnID,
+                                                     timeline: structured.timeline, options: structured.configurationOptions)
+        } else {
+            response.error = "该会话已关闭或不在授权工作区内"
+        }
+        return response
+    }
+
+    private func executePeerCommand(grantID: String, request: PeerCommandRequest) async -> RemoteCommandResult {
+        let sessionID = request.sessionId
+        let commandID = request.commandId
+        guard let workspace = await verifiedPeerWorkspace(grantID: grantID),
+              peerSessions(workspaceID: workspace).contains(where: { $0.id == sessionID }),
+              let session = structuredSessions[sessionID] else {
+            return .rejected("peer_session_unavailable", "该会话已关闭或不在授权工作区内")
+        }
+        let invalid = RemoteCommandResult.rejected("peer_invalid_command", "该操作已失效或当前不可用")
+        switch request.type {
+        case "turn.start":
+            guard let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  text.utf8.count <= 49_152 else { return invalid }
+            return await handleRemoteCommand(.startTurn(commandId: commandID, sessionId: sessionID, text: text))
+        case "turn.interrupt":
+            guard let turnID = request.turnId, !turnID.isEmpty else { return invalid }
+            return await session.interrupt(expectedTurnID: turnID)
+        case "config.set":
+            guard let option = request.optionId, let value = request.value,
+                  session.configurationOptions.contains(where: { $0.id == option && $0.choices.contains { $0.value == value } })
+            else { return invalid }
+            return await handleRemoteCommand(.setConfiguration(commandId: commandID, sessionId: sessionID, id: option, value: value))
+        case "approval.resolve":
+            guard let approvalID = request.approvalId, let turnID = request.turnId,
+                  let decision = request.decision.flatMap(ApprovalDecision.init(rawValue:)),
+                  decision == .allowOnce || decision == .deny else { return invalid }
+            return await handleRemoteCommand(.resolveApproval(commandId: commandID, sessionId: sessionID,
+                                                              approvalId: approvalID, turnId: turnID, decision: decision))
+        default:
+            return invalid
+        }
     }
 
     private func syncPeerEnrollment() {
@@ -420,7 +565,7 @@ final class AppModel: ObservableObject {
                     if server == serverURL && canRegisterPeerDevice {
                         peerRegistered = true
                         peerError = nil
-                        peerGrants = grants
+                        updatePeerGrants(grants)
                     }
                 } catch {
                     if server == serverURL && canRegisterPeerDevice {

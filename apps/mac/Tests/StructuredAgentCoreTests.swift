@@ -47,6 +47,28 @@ final class StructuredAgentCoreTests: XCTestCase {
         XCTAssertEqual(stopCount, 1)
     }
 
+    func testPeerInterruptCannotStopAReplacementTurn() async throws {
+        let sessionID = UUID()
+        let runtime = FakeAgentRuntime(sessionID: sessionID)
+        let coordinator = StructuredSessionCoordinator(runtime: runtime)
+        try await coordinator.start(request: AgentSessionRequest(
+            sessionID: sessionID, workspaceURL: URL(fileURLWithPath: "/tmp")
+        ))
+        try await coordinator.send(.startTurn(TurnInput(text: "replacement"), idempotencyKey: UUID()))
+        await runtime.emitTurnStarted("current")
+        await settle()
+
+        await XCTAssertThrowsErrorAsync {
+            try await coordinator.send(.interrupt, expectedTurnID: "previous")
+        }
+        let actionsAfterStaleRequest = await runtime.actions.count
+        XCTAssertEqual(actionsAfterStaleRequest, 1)
+
+        try await coordinator.send(.interrupt, expectedTurnID: "current")
+        let actionsAfterCurrentRequest = await runtime.actions.count
+        XCTAssertEqual(actionsAfterCurrentRequest, 2)
+    }
+
     func testRejectsApprovalFromAnotherTurn() async throws {
         let sessionID = UUID()
         let runtime = FakeAgentRuntime(sessionID: sessionID)

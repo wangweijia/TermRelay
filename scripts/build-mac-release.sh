@@ -170,7 +170,7 @@ run_swift_with_metal_retry() (
   swift "$@"
 )
 
-for command in codesign ditto git hdiutil iconutil plutil security shasum sips swift tee xattr xcode-select xcrun; do
+for command in cmake codesign ditto git hdiutil iconutil ninja plutil security shasum sips swift tee xattr xcode-select xcrun; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Required command is missing: $command" >&2
     exit 1
@@ -247,6 +247,18 @@ macos_dir="$contents_dir/MacOS"
 resources_dir="$contents_dir/Resources"
 mkdir -p "$macos_dir" "$resources_dir"
 install -m 755 "$executable" "$macos_dir/$product_name"
+
+peer_build_dir="$package_dir/.build/peer-transport-$architecture"
+peer_ssl_root="${OPENSSL_ROOT_DIR:-}"
+if [ -z "$peer_ssl_root" ] && command -v brew >/dev/null 2>&1; then
+  peer_ssl_root="$(brew --prefix openssl@3 2>/dev/null || true)"
+fi
+cmake -S "$repo_root/packages/peer-transport" -B "$peer_build_dir" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DOPENSSL_USE_STATIC_LIBS=ON \
+  "-DOPENSSL_ROOT_DIR=$peer_ssl_root"
+cmake --build "$peer_build_dir" --target termrelay-peer
+mkdir -p "$contents_dir/Helpers"
+install -m 755 "$peer_build_dir/termrelay-peer" "$contents_dir/Helpers/termrelay-peer"
 
 preview_resources="$resources_dir/ChromeFeedback"
 mkdir -p "$preview_resources"

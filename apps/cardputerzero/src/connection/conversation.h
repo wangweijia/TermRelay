@@ -11,6 +11,7 @@ struct ChatMessage { std::string id, role, text; std::uint64_t seq = 0; bool inc
 struct ConversationSnapshot {
     std::string session_id, sync_id, device_id, title, error;
     std::string command_id, command_state = "idle", command_type;
+    std::string peer_status, command_transport;
     bool turn_active = false;
     int auto_approve_policy = 0;
     bool supported = false, ready = false, loading = false, can_write = false, needs_sync = false, requests_changed = false;

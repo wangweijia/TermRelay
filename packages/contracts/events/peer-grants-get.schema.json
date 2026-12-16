@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/peer-grants-get.schema.json",
+  "title": "peer.grants.get payload",
+  "type": "object",
+  "additionalProperties": false
+}

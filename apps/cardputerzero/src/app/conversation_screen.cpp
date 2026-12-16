@@ -120,7 +120,10 @@ void ConversationScreen::render(bool latest) {
     lv_group_remove_all_objs(group_); lv_obj_clean(content_);
     lv_label_set_text(heading_, page_ == Page::Editor ? "Write message" : page_ == Page::Requests ? "Pending requests" : page_ == Page::Approval ? "Approval details"
         : page_ == Page::Questions ? "Answer questions" : page_ == Page::Menu ? "Conversation actions" : snapshot_.title.empty() ? "Conversation" : snapshot_.title.c_str());
-    lv_label_set_text(status_, !rendered_online_ ? "Offline (cache)" : !snapshot_.error.empty() ? "Check status" : snapshot_.command_state == "waiting" ? "Sending..." : snapshot_.ready ? "Live" : "Synchronizing");
+    lv_label_set_text(status_, !rendered_online_ ? "Offline (cache)" : !snapshot_.error.empty() ? "Check status"
+        : snapshot_.command_state == "waiting" ? "Sending..."
+        : snapshot_.command_state == "confirmed" && snapshot_.command_transport == "peer" && snapshot_.peer_status == "P2P ready" ? "P2P sent"
+        : !snapshot_.peer_status.empty() ? snapshot_.peer_status.c_str() : snapshot_.ready ? "Live" : "Synchronizing");
     if (page_ == Page::Transcript) {
         if (snapshot_.messages.empty()) add_text(snapshot_.loading ? "Loading conversation..." : "No public messages in this history window.");
         rendered_messages_ = snapshot_.messages;
@@ -240,7 +243,9 @@ void ConversationScreen::refresh() {
         const auto focused = lv_group_get_focused(group_);
         const bool reading = lv_obj_get_scroll_bottom(content_) > 4 || (focused && lv_obj_get_parent(focused) == content_);
         if (!reading || snapshot_.loading || !snapshot_.ready) render(true);
-        else lv_label_set_text(status_, online ? "New updates" : "Offline (cache)");
+        else lv_label_set_text(status_, !online ? "Offline (cache)"
+            : snapshot_.command_state == "confirmed" && snapshot_.command_transport == "peer" && snapshot_.peer_status == "P2P ready" ? "P2P sent"
+            : snapshot_.peer_status.empty() ? "New updates" : snapshot_.peer_status.c_str());
     } else if (page_ == Page::Requests) render();
     else if (page_ == Page::Approval || page_ == Page::Details) {
         if (!selected_.is_null() && selected_.at("payload").is_null()) {

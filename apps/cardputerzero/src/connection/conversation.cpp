@@ -76,6 +76,7 @@ void ConversationModel::begin_command(const std::string& id, const std::string& 
     // A command receipt only confirms delivery/execution, not the end of a turn.
     if (type == "tool.turn.start") state.turn_active = true;
     state.command_id = id; state.command_type = type; state.command_state = "waiting"; state.error.clear(); state.revision++;
+    state.command_transport.clear();
 }
 void ConversationModel::fail(const std::string& op, const std::string& message) {
     state.loading = false; state.error = message;
@@ -166,6 +167,14 @@ void ConversationModel::apply_response(const Json& response) {
         if (str(ack, "commandId") != state.command_id || state.command_state == "confirmed") return;
         const auto status = str(ack, "status");
         if (status == "completed") { state.command_state = "confirmed"; state.error.clear(); }
+        else if (status == "rejected" && body.value("transport", "") == "peer") {
+            state.command_state = "not_sent";
+            if (state.command_type == "tool.turn.start") state.turn_active = false;
+            state.error = ack.value("message", "Mac rejected the command.");
+        } else if (status == "unknown" && body.value("transport", "") == "peer") {
+            state.command_state = "unknown";
+            state.error = "P2P result unknown; check status before sending again.";
+        }
         else if (status == "failed" || status == "rejected") { state.command_state = "unknown"; state.error = "Command result is uncertain. Check status before sending again."; }
         state.revision++; return;
     }
