@@ -270,10 +270,10 @@ export class PeerAccessService {
     const table = GRANT_TABLES[controller.kind];
     const result = await this.db.query<{ affectedRows: number }>(`INSERT INTO ${table} (id, controller_id, host_id, workspace_id)
       SELECT ?, c.credential_id, h.credential_id, ? FROM peer_endpoints c
-        JOIN peer_endpoints h ON h.credential_id = ? AND h.kind = 'mac'
+        JOIN peer_endpoints h ON h.credential_id = ? AND CAST(h.kind AS BINARY) = _binary'mac'
       WHERE c.credential_id = ? AND c.kind = ? AND c.device_id <> h.device_id
         AND c.owner = CAST(? AS BINARY) AND h.owner = CAST(? AS BINARY)
-        AND (c.kind = 'mac' OR JSON_CONTAINS(c.device_ids, JSON_QUOTE(h.device_id)))
+        AND (CAST(c.kind AS BINARY) = _binary'mac' OR JSON_CONTAINS(c.device_ids, JSON_QUOTE(h.device_id)))
         AND JSON_CONTAINS(JSON_EXTRACT(h.workspaces, '$[*].id'), JSON_QUOTE(?))
       ON DUPLICATE KEY UPDATE id = ${table}.id`,
     [randomUUID(), workspaceId, hostId, controllerId, controller.kind, owner, owner, workspaceId]);

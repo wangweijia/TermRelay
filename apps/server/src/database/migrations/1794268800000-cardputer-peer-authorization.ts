@@ -28,19 +28,7 @@ export class CardputerPeerAuthorization1794268800000 implements MigrationInterfa
         CAST(LOWER(TRIM(c.approved_by)) AS BINARY), 'cardputer'
       FROM peer_controller_devices p JOIN controller_credentials c ON c.id = p.credential_id
       WHERE c.revoked_at IS NULL`);
-    await runner.query(`CREATE SQL SECURITY INVOKER VIEW peer_active_grants AS
-      SELECT g.*, c.device_id AS controller_device, c.name AS controller_name, c.public_key AS controller_key,
-        c.owner AS controller_owner, h.device_id AS host_device, h.name AS host_name, h.public_key AS host_key,
-        h.owner AS host_owner, h.workspaces AS host_workspaces
-      FROM (
-        SELECT id, controller_id, host_id, workspace_id, created_at, 'mac' AS controller_kind FROM peer_grants
-        UNION ALL
-        SELECT id, controller_id, host_id, workspace_id, created_at, 'cardputer' FROM peer_controller_grants
-      ) g
-      JOIN peer_endpoints c ON c.credential_id = g.controller_id AND c.kind = g.controller_kind
-      JOIN peer_endpoints h ON h.credential_id = g.host_id AND h.kind = 'mac'
-      WHERE JSON_CONTAINS(JSON_EXTRACT(h.workspaces, '$[*].id'), JSON_QUOTE(g.workspace_id))
-        AND (c.kind = 'mac' OR JSON_CONTAINS(c.device_ids, JSON_QUOTE(h.device_id)))`);
+    await runner.query(peerActiveGrantsViewSql());
   }
 
   async down(runner: QueryRunner): Promise<void> {
@@ -49,4 +37,26 @@ export class CardputerPeerAuthorization1794268800000 implements MigrationInterfa
     await runner.query('DROP TABLE peer_controller_grants');
     await runner.query('DROP TABLE peer_controller_devices');
   }
+}
+
+export function peerActiveGrantsViewSql(
+  command: 'CREATE' | 'CREATE OR REPLACE' = 'CREATE',
+  binaryKinds = false,
+): string {
+  // Device kinds are protocol tokens. A merged view can inline literals using
+  // the connection collation from each view's creation session.
+  const kind = (value: string) => binaryKinds ? `CAST(${value} AS BINARY)` : value;
+  return `${command} SQL SECURITY INVOKER VIEW peer_active_grants AS
+      SELECT g.*, c.device_id AS controller_device, c.name AS controller_name, c.public_key AS controller_key,
+        c.owner AS controller_owner, h.device_id AS host_device, h.name AS host_name, h.public_key AS host_key,
+        h.owner AS host_owner, h.workspaces AS host_workspaces
+      FROM (
+        SELECT id, controller_id, host_id, workspace_id, created_at, 'mac' AS controller_kind FROM peer_grants
+        UNION ALL
+        SELECT id, controller_id, host_id, workspace_id, created_at, 'cardputer' FROM peer_controller_grants
+      ) g
+      JOIN peer_endpoints c ON c.credential_id = g.controller_id AND ${kind('c.kind')} = ${kind('g.controller_kind')}
+      JOIN peer_endpoints h ON h.credential_id = g.host_id AND ${kind('h.kind')} = ${kind("'mac'")}
+      WHERE JSON_CONTAINS(JSON_EXTRACT(h.workspaces, '$[*].id'), JSON_QUOTE(g.workspace_id))
+        AND (${kind('c.kind')} = ${kind("'mac'")} OR JSON_CONTAINS(c.device_ids, JSON_QUOTE(h.device_id)))`;
 }
