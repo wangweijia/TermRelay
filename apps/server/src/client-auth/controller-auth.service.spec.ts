@@ -5,7 +5,7 @@ import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import WebSocket from 'ws';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,8 @@ import { ClientGateway } from '../realtime/client.gateway';
 import { PublicClientGateway } from '../realtime/public-client.gateway';
 import { DeviceConnectionRegistry } from '../realtime/device-connection.registry';
 import { ProtocolValidator } from '../realtime/protocol-validator';
-import { PeerAccessService } from './peer-access.service';
+import { PeerAccessController } from './peer-access.controller';
+import { PeerAccessService, signalBytes } from './peer-access.service';
 import {
   ControllerAuthService, controllerDigestEqual,
   type ControllerAuthStore, type ControllerCredential, type ControllerExchange, type ControllerPairing,
@@ -111,7 +112,7 @@ test('cancelled, denied, expired and wrong-secret pairings cannot issue credenti
 async function serverFixture(macAuthorization?: { credentialId: string; deviceId: string }) {
   const { service, store } = fixture();
   @Module({
-    controllers: [ClientPairingsController, ControllerManagementController],
+    controllers: [ClientPairingsController, ControllerManagementController, PeerAccessController],
     providers: [
       { provide: ControllerAuthService, useValue: service }, ControllerConnections,
       { provide: ClientAuthService, useValue: {
@@ -136,7 +137,7 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
             type: 'peer.authorizations', payload: { relatedMessageId: messageId, grants: [] },
           } }));
         },
-      } }] : []),
+      } }] : [PeerAccessService]),
     ],
   })
   class Harness {}
@@ -154,13 +155,13 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
   return { app, origin, request, service, store, registry: app.get(DeviceConnectionRegistry) };
 }
 
-test('the private WebSocket permits peer enrollment only with an authorized device credential', { timeout: 10_000 }, async () => {
+test('the private WebSocket rejects credentialless peer enrollment through a proxy', { timeout: 10_000 }, async () => {
   const deviceId = randomUUID();
   const harness = await serverFixture({ deviceId, credentialId: randomUUID() });
   const url = harness.origin.replace('http:', 'ws:') + '/ws/client';
   const sockets: WebSocket[] = [];
   const connect = (authorization?: string) => {
-    const socket = new WebSocket(url, authorization ? { headers: { Authorization: authorization } } : {});
+    const socket = new WebSocket(url, { headers: { 'X-Forwarded-For': '192.168.1.4', ...(authorization ? { Authorization: authorization } : {}) } });
     sockets.push(socket);
     return socket;
   };
@@ -193,6 +194,83 @@ test('the private WebSocket permits peer enrollment only with an authorized devi
   } finally {
     for (const socket of sockets) socket.terminate();
     await harness.app.close();
+  }
+});
+
+test('LAN Macs can register, approve a workspace, and exchange signed peer signals without public credentials', { timeout: 10_000 }, async () => {
+  const { app, origin, request } = await serverFixture();
+  const url = origin.replace('http:', 'ws:') + '/ws/client';
+  const sockets: WebSocket[] = [];
+  const workspace = { id: 'workspace-' + randomUUID(), name: 'LAN project' };
+  const connectionId = randomUUID();
+  const connect = async (name: string, workspaces: typeof workspace[]) => {
+    const socket = new WebSocket(url);
+    sockets.push(socket);
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const id = randomUUID();
+    const receive = async () => {
+      const [frame] = await once(socket, 'message');
+      return JSON.parse(String(frame)).data;
+    };
+    const send = (type: string, payload: object) => socket.send(JSON.stringify({ event: 'message', data: {
+      type, payload, deviceId: id, protocolVersion: '2', messageId: randomUUID(), sentAt: new Date().toISOString(),
+    } }));
+    const exchange = async (type: string, payload: object) => {
+      const reply = receive();
+      send(type, payload);
+      return reply;
+    };
+    const signal = (grantId: string, kind: 'offer' | 'answer') => {
+      const payload = { grantId, connectionId, kind, issuedAt: Date.now(), sdp: 'v=0' };
+      return { ...payload, signature: sign(null, signalBytes(payload), privateKey).toString('base64') };
+    };
+    await once(socket, 'open');
+    assert.equal((await exchange('device.register', { name, appVersion: '1', platform: 'macOS', tools: ['codex'] })).type, 'device.registered');
+    const enroll = (catalog: typeof workspace[]) => exchange('peer.enroll', {
+      publicKey: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64'), workspaces: catalog,
+    });
+    assert.equal((await enroll(workspaces)).type, 'peer.authorizations');
+    return { id, send, exchange, receive, signal, enroll };
+  };
+  const path = '/api/peer-authorizations';
+  try {
+    const controller = await connect('Controller', []);
+    const single = await request(path);
+    assert.equal(single.status, 200);
+    assert.equal(single.body.devices.length, 1);
+    assert.equal(single.body.devices[0].deviceId, controller.id);
+    assert.equal((await request(path, undefined, { 'X-Forwarded-For': '192.168.1.4' })).status, 403);
+
+    const host = await connect('Host', [workspace]);
+    const snapshot = (await request(path)).body;
+    const controllerId = snapshot.devices.find((entry: { deviceId: string }) => entry.deviceId === controller.id).id;
+    const hostId = snapshot.devices.find((entry: { deviceId: string }) => entry.deviceId === host.id).id;
+    assert.equal((await controller.exchange('peer.signal', controller.signal(randomUUID(), 'offer'))).type, 'protocol.error');
+
+    const updates = Promise.all([controller.receive(), host.receive()]);
+    assert.equal((await request(path, { controllerId, hostId, workspaceId: workspace.id })).status, 201);
+    const [controllerUpdate, hostUpdate] = await updates;
+    const [grant] = controllerUpdate.payload.grants;
+    assert.deepEqual(hostUpdate.payload.grants, [grant]);
+    assert.equal(grant.workspaceId, workspace.id);
+    assert.equal((await host.exchange('peer.signal', host.signal(grant.id, 'offer'))).type, 'protocol.error');
+
+    const offer = controller.signal(grant.id, 'offer');
+    const incomingOffer = host.receive();
+    controller.send('peer.signal', offer);
+    assert.deepEqual((await incomingOffer).payload, offer);
+    const answer = host.signal(grant.id, 'answer');
+    const incomingAnswer = controller.receive();
+    host.send('peer.signal', answer);
+    assert.deepEqual((await incomingAnswer).payload, answer);
+
+    const removed = controller.receive();
+    assert.deepEqual((await host.enroll([])).payload.grants, []);
+    assert.deepEqual((await removed).payload.grants, []);
+    assert.equal((await controller.exchange('peer.signal', controller.signal(grant.id, 'offer'))).type, 'protocol.error');
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await app.close();
   }
 });
 

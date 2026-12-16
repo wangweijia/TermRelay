@@ -263,12 +263,21 @@ actor RemoteClient {
         url.scheme?.lowercased() == "wss" && ["/ws/client", "/ws/client-public"].contains(url.path)
     }
 
+    static func supportsLANPeer(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "ws" && url.path == "/ws/client"
+    }
+
+    private var supportsPeer: Bool {
+        hasDeviceAuthorization || serverURL.map(Self.supportsLANPeer) == true
+    }
+
     private var hasDeviceAuthorization: Bool {
         credential != nil && serverURL.map(Self.supportsDeviceAuthorization) == true
     }
 
-    func enrollPeer(_ enrollment: PeerEnrollment) async throws -> [PeerGrant] {
-        guard hasDeviceAuthorization else {
+    func enrollPeer(_ enrollment: PeerEnrollment, server: String) async throws -> [PeerGrant] {
+        guard serverURL == URL(string: server) else { throw URLError(.networkConnectionLost) }
+        guard supportsPeer else {
             throw AgentError.providerUnavailable("请先完成此 Mac 的设备授权")
         }
         let response = try await requestReply(type: "peer.enroll", payload: enrollment)
@@ -288,7 +297,7 @@ actor RemoteClient {
     }
 
     func publishPeerSignal(_ signal: PeerSignal) async -> Bool {
-        guard registered, hasDeviceAuthorization,
+        guard registered, supportsPeer,
               let connectionID = UUID(uuidString: signal.connectionId) else { return false }
         sentPeerSignals = sentPeerSignals.filter { $0.value.expires > .now }
         guard sentPeerSignals.count < 64 else { return false }
@@ -566,13 +575,13 @@ actor RemoteClient {
             invalidateAuthorization()
             return
         }
-        if envelope.type == "peer.authorizations", registered, hasDeviceAuthorization {
+        if envelope.type == "peer.authorizations", registered, supportsPeer {
             if let snapshot = try? decodePayload(envelope.payload, as: PeerAuthorizationSnapshot.self) {
                 peerAuthorizationHandler(snapshot.grants)
             }
             return
         }
-        if envelope.type == "peer.signal", registered, hasDeviceAuthorization {
+        if envelope.type == "peer.signal", registered, supportsPeer {
             if let signal = try? decodePayload(envelope.payload, as: PeerSignal.self) { peerSignalHandler(signal) }
             return
         }

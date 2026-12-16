@@ -41,6 +41,8 @@ const GRANTS = 'SELECT g.* FROM peer_active_grants g WHERE 1 = 1';
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const SIGNAL_LIFETIME_MS = 60_000;
 const MAX_NEGOTIATIONS = 1_024;
+const MAX_LAN_DEVICES = 128;
+const MAX_LAN_GRANTS = 512;
 const MAX_WORKSPACE_CATALOG_BYTES = 64 * 1024;
 
 @Injectable()
@@ -48,6 +50,8 @@ export class PeerAccessService {
   private readonly logger = new Logger(PeerAccessService.name);
   private readonly negotiations = new Map<string, { grantId: string; expiresAt: number; answered: boolean }>();
   private readonly enrolledSockets = new WeakMap<WebSocket, string>();
+  private readonly lanEnrollments = new Map<string, { id: string; socket: WebSocket; publicKey: string; workspaces: PeerWorkspace[] }>();
+  private readonly lanGrants = new Map<string, { controllerId: string; hostId: string; workspaceId: string }>();
   private readonly controllers = new Map<string, { socket: WebSocket; installationId: string }>();
 
   constructor(
@@ -61,14 +65,7 @@ export class PeerAccessService {
     client: WebSocket, authorization: ClientConnectionAuthorization, name: string,
     payload: PeerEnrollPayload, messageId: string,
   ): Promise<void> {
-    const workspaces = JSON.stringify(payload.workspaces);
-    if (Buffer.byteLength(workspaces, 'utf8') > MAX_WORKSPACE_CATALOG_BYTES) {
-      throw new BadRequestException('Peer workspace catalog exceeds 64 KiB.');
-    }
-    if (!decodeBase64(payload.publicKey, 32) ||
-      new Set(payload.workspaces.map(workspace => workspace.id)).size !== payload.workspaces.length) {
-      throw new BadRequestException('Invalid peer key or duplicate workspaces.');
-    }
+    const workspaces = validateEnrollment(payload);
     const credentialId = authorization.credentialId;
     const affected = await this.db.transaction(async manager => {
       const credentials = await manager.query<{ id: string }[]>(
@@ -103,6 +100,113 @@ export class PeerAccessService {
     this.enrolledSockets.set(client, credentialId);
     this.send(client, authorization.deviceId, 'peer.authorizations', { relatedMessageId: messageId, grants });
     await this.notify(affected);
+  }
+
+  enrollLan(client: WebSocket, deviceId: string, payload: PeerEnrollPayload, messageId: string): void {
+    validateEnrollment(payload);
+    const previous = this.lanEnrollments.get(deviceId);
+    if (previous && previous.publicKey !== payload.publicKey) throw new ConflictException('LAN device key has changed.');
+    if (!previous && this.lanEnrollments.size >= MAX_LAN_DEVICES) throw new ConflictException('Too many LAN devices.');
+    this.lanEnrollments.set(deviceId, {
+      id: previous?.id ?? randomUUID(), socket: client, publicKey: payload.publicKey, workspaces: payload.workspaces,
+    });
+    const affected = new Set<string>();
+    for (const [id, grant] of this.lanGrants) {
+      if (grant.hostId !== deviceId && grant.controllerId !== deviceId) continue;
+      if (grant.hostId === deviceId && !payload.workspaces.some(workspace => workspace.id === grant.workspaceId)) {
+        this.lanGrants.delete(id);
+      }
+      affected.add(grant.hostId === deviceId ? grant.controllerId : grant.hostId);
+    }
+    this.refreshLanGrants(client, deviceId, messageId);
+    for (const id of affected) this.notifyLan(id);
+  }
+
+  managementLan(): PeerManagementSnapshot {
+    return {
+      devices: [...this.lanEnrollments].flatMap(([deviceId, registration]) => {
+        if (!this.devices.isRegisteredClient(registration.socket, deviceId)) return [];
+        const device = this.devices.getDevice(deviceId);
+        return device ? [{
+          id: registration.id, deviceId, name: device.name, kind: 'mac' as const, workspaces: registration.workspaces,
+        }] : [];
+      }),
+      grants: this.grantsForLan(),
+    };
+  }
+
+  approveLan(controllerId: string, hostId: string, workspaceId: string): void {
+    const { devices } = this.managementLan();
+    const controller = devices.find(device => device.id === controllerId);
+    const host = devices.find(device => device.id === hostId);
+    if (!controller || !host || controller === host || !host.workspaces.some(workspace => workspace.id === workspaceId)) {
+      throw new NotFoundException('LAN device or workspace is unavailable.');
+    }
+    const duplicate = [...this.lanGrants.values()].some(grant => grant.controllerId === controller.deviceId &&
+      grant.hostId === host.deviceId && grant.workspaceId === workspaceId);
+    if (!duplicate) {
+      if (this.lanGrants.size >= MAX_LAN_GRANTS) throw new ConflictException('Too many LAN authorizations.');
+      this.lanGrants.set(randomUUID(), { controllerId: controller.deviceId, hostId: host.deviceId, workspaceId });
+    }
+    this.notifyLan(controller.deviceId);
+    this.notifyLan(host.deviceId);
+  }
+
+  revokeLan(id: string): void {
+    const grant = this.lanGrants.get(id);
+    if (!grant) throw new NotFoundException('LAN authorization not found.');
+    this.lanGrants.delete(id);
+    this.notifyLan(grant.controllerId);
+    this.notifyLan(grant.hostId);
+  }
+
+  refreshLanGrants(client: WebSocket, deviceId: string, messageId: string): void {
+    this.requireLanEnrollment(client, deviceId);
+    this.send(client, deviceId, 'peer.authorizations', { relatedMessageId: messageId, grants: this.grantsForLan(deviceId) });
+  }
+
+  relayLanSignal(client: WebSocket, deviceId: string, payload: PeerSignalPayload): void {
+    this.requireLanEnrollment(client, deviceId);
+    const now = this.validateSignalTime('lan:' + deviceId, payload);
+    const sendingOffer = payload.kind === 'offer';
+    const grant = this.lanGrants.get(payload.grantId);
+    if (!grant || (sendingOffer ? grant.controllerId : grant.hostId) !== deviceId) {
+      throw new ForbiddenException('LAN peer authorization is no longer active.');
+    }
+    const targetId = sendingOffer ? grant.hostId : grant.controllerId;
+    const target = this.lanEnrollments.get(targetId);
+    this.forwardSignal(payload, now, this.lanEnrollments.get(deviceId)!.publicKey, targetId,
+      target && this.devices.isRegisteredClient(target.socket, targetId) ? target.socket : undefined);
+  }
+
+  private requireLanEnrollment(client: WebSocket, deviceId: string): void {
+    if (this.lanEnrollments.get(deviceId)?.socket !== client || !this.devices.isRegisteredClient(client, deviceId)) {
+      throw new ConflictException('Register this LAN connection for peer access first.');
+    }
+  }
+
+  private grantsForLan(deviceId?: string): PeerGrant[] {
+    const grants: PeerGrant[] = [];
+    for (const [id, grant] of this.lanGrants) {
+      if (deviceId && grant.hostId !== deviceId && grant.controllerId !== deviceId) continue;
+      const host = this.lanEnrollments.get(grant.hostId)!;
+      const controller = this.lanEnrollments.get(grant.controllerId)!;
+      const workspace = host.workspaces.find(item => item.id === grant.workspaceId);
+      if (!workspace) continue;
+      grants.push({
+        id, workspaceId: workspace.id, workspaceName: workspace.name,
+        host: { id: grant.hostId, publicKey: host.publicKey, name: this.devices.getDevice(grant.hostId)?.name ?? grant.hostId },
+        controller: { id: grant.controllerId, publicKey: controller.publicKey, name: this.devices.getDevice(grant.controllerId)?.name ?? grant.controllerId },
+      });
+    }
+    return grants;
+  }
+
+  private notifyLan(deviceId: string): void {
+    const registration = this.lanEnrollments.get(deviceId);
+    if (registration && this.devices.isRegisteredClient(registration.socket, deviceId)) {
+      this.send(registration.socket, deviceId, 'peer.authorizations', { grants: this.grantsForLan(deviceId) });
+    }
   }
 
   async enrollController(client: WebSocket, authorization: ControllerAuthorization,
@@ -217,24 +321,40 @@ export class PeerAccessService {
     if (this.enrolledSockets.get(client) !== authorization.credentialId) {
       throw new ConflictException('Register this connection for peer access first.');
     }
-    if (!this.rateLimiter.consume(`peer-signal:${authorization.credentialId}`, 40, 60_000)) {
-      throw new ForbiddenException('Too many connection attempts.');
-    }
-    const now = Date.now();
-    if (Math.abs(now - payload.issuedAt) > SIGNAL_LIFETIME_MS) {
-      throw new BadRequestException('Connection signal expired.');
-    }
+    const now = this.validateSignalTime(authorization.credentialId, payload);
     const sendingOffer = payload.kind === 'offer';
     const kind = 'role' in authorization ? 'cardputer' : 'mac';
     const sender = sendingOffer ? 'g.controller_id = ? AND g.controller_kind = ?' : "g.host_id = ? AND ? = 'mac'";
     const [grant] = await this.db.query<GrantRow[]>(`${GRANTS} AND g.id = ? AND ${sender}`,
       [payload.grantId, authorization.credentialId, kind]);
     if (!grant) throw new ForbiddenException('Peer authorization is no longer active.');
-    const publicKey = decodeBase64(sendingOffer ? grant.controller_key : grant.host_key, 32);
+    const targetDevice = sendingOffer ? grant.host_device : grant.controller_device;
+    const targetCredential = sendingOffer ? grant.host_id : grant.controller_id;
+    const targetKind = sendingOffer ? 'mac' : grant.controller_kind;
+    const socket = targetKind === 'mac' ? this.devices.getClient(targetDevice) : this.controllers.get(targetCredential)?.socket;
+    this.forwardSignal(payload, now, sendingOffer ? grant.controller_key : grant.host_key, targetDevice,
+      socket && this.enrolledSockets.get(socket) === targetCredential ? socket : undefined, targetKind);
+  }
+
+  private validateSignalTime(key: string, payload: PeerSignalPayload): number {
+    if (!this.rateLimiter.consume(`peer-signal:${key}`, 40, 60_000)) {
+      throw new ForbiddenException('Too many connection attempts.');
+    }
+    const now = Date.now();
+    if (Math.abs(now - payload.issuedAt) > SIGNAL_LIFETIME_MS) {
+      throw new BadRequestException('Connection signal expired.');
+    }
+    return now;
+  }
+
+  private forwardSignal(payload: PeerSignalPayload, now: number, key: string, targetDevice: string,
+    socket: WebSocket | undefined, targetKind: PeerKind = 'mac'): void {
+    const publicKey = decodeBase64(key, 32);
     const signature = decodeBase64(payload.signature, 64);
     const valid = publicKey && signature && verify(null, signalBytes(payload),
       createPublicKey({ type: 'spki', format: 'der', key: Buffer.concat([ED25519_SPKI_PREFIX, publicKey]) }), signature);
     if (!valid) throw new ForbiddenException('Connection signature is invalid.');
+    const sendingOffer = payload.kind === 'offer';
     for (const [id, negotiation] of this.negotiations) {
       if (negotiation.expiresAt <= now) this.negotiations.delete(id);
     }
@@ -245,12 +365,7 @@ export class PeerAccessService {
     if (sendingOffer && this.negotiations.size >= MAX_NEGOTIATIONS) {
       throw new ConflictException('Too many pending peer connections.');
     }
-    const targetDevice = sendingOffer ? grant.host_device : grant.controller_device;
-    const targetCredential = sendingOffer ? grant.host_id : grant.controller_id;
-    const targetKind = sendingOffer ? 'mac' : grant.controller_kind;
-    const socket = targetKind === 'mac' ? this.devices.getClient(targetDevice) : this.controllers.get(targetCredential)?.socket;
-    if (!socket || this.enrolledSockets.get(socket) !== targetCredential ||
-      !this.send(socket, targetDevice, 'peer.signal', payload, targetKind)) {
+    if (!socket || !this.send(socket, targetDevice, 'peer.signal', payload, targetKind)) {
       throw new ConflictException('Peer is offline.');
     }
     if (existing) existing.answered = true;
@@ -301,6 +416,18 @@ export class PeerAccessService {
     if (!this.dataSource) throw new ServiceUnavailableException('Peer authorization requires a database.');
     return this.dataSource;
   }
+}
+
+function validateEnrollment(payload: PeerEnrollPayload): string {
+  const workspaces = JSON.stringify(payload.workspaces);
+  if (Buffer.byteLength(workspaces, 'utf8') > MAX_WORKSPACE_CATALOG_BYTES) {
+    throw new BadRequestException('Peer workspace catalog exceeds 64 KiB.');
+  }
+  if (!decodeBase64(payload.publicKey, 32) ||
+    new Set(payload.workspaces.map(workspace => workspace.id)).size !== payload.workspaces.length) {
+    throw new BadRequestException('Invalid peer key or duplicate workspaces.');
+  }
+  return workspaces;
 }
 
 function parseWorkspaces(value: PeerWorkspace[] | string): PeerWorkspace[] {

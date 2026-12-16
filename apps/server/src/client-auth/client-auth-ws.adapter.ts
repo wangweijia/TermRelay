@@ -8,6 +8,8 @@ import { ClientAuthRateLimiter, clientAddress } from './client-auth-rate-limiter
 import { ControllerAuthService, type ControllerAuthorization } from './controller-auth.service';
 import { ControllerConnections } from './controller-connections';
 
+import { isDirectLanRequest, lanPeerSockets } from './lan-peer-boundary';
+
 const PUBLIC_CLIENT_PATH = '/ws/client-public';
 const CLIENT_PATH = '/ws/client';
 const MAX_AUTHORIZATION_LENGTH = 256;
@@ -60,6 +62,7 @@ export class ClientAuthWsAdapter extends WsAdapter {
       const authorization = requestAuthorizations.get(request);
       requestAuthorizations.delete(request);
       if (authorization) this.connections.attach(socket, authorization);
+      else if (!isPublic && isDirectLanRequest(request)) lanPeerSockets.add(socket);
     });
     return server;
   }

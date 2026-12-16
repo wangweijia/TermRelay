@@ -27,7 +27,9 @@ struct AppSettingsView: View {
                     Button("在 Web 管理授权") { appModel.openPeerManagement() }
                         .disabled(!appModel.canRegisterPeerDevice)
                 }
-                Text("通过内网或公网的 wss:// 地址连接，在「连接与交互」中完成设备授权后即可登记。控制方向在 Web 审批，本机目录在「设置 → 工作区」维护。")
+                Text(appModel.usesLANPeer
+                     ? "连接局域网 Server 后即可登记。请在两台 Mac 上登记，再通过此局域网 Server 的 Web 页面批准工作区。"
+                     : "通过 wss:// 连接，在「连接与交互」中完成设备授权后即可登记。控制方向在 Web 审批，本机目录在「设置 → 工作区」维护。")
                     .font(.caption).foregroundStyle(.secondary)
                 if let error = appModel.peerError { Text(error).font(.caption).foregroundStyle(.red) }
             }

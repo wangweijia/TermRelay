@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import type WebSocket from 'ws';
 import { ClientConnectionAuthorizations } from '../client-auth/client-connection-authorizations';
 import { ControllerConnections } from '../client-auth/controller-connections';
+import { lanPeerSockets } from '../client-auth/lan-peer-boundary';
 import { PeerAccessService } from '../client-auth/peer-access.service';
 import { SessionsService } from '../sessions/sessions.service';
 import { ShortcutsService } from '../shortcuts/shortcuts.service';
@@ -193,12 +194,21 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       const { envelope } = result.message;
       const authorization = this.authorizations?.get(client);
       const device = this.registry.getDevice(envelope.deviceId);
-      if (!authorization || !this.peerAccess || device?.platform !== 'macOS') {
+      const lan = !this.isPublicGateway && lanPeerSockets.has(client);
+      if ((!authorization && !lan) || !this.peerAccess || device?.platform !== 'macOS') {
         this.rejectUnregistered(client, envelope.messageId);
         return;
       }
       try {
-        if (result.message.type === 'peer.enroll') {
+        if (!authorization) {
+          if (result.message.type === 'peer.enroll') {
+            this.peerAccess.enrollLan(client, device.deviceId, result.message.envelope.payload, envelope.messageId);
+          } else if (result.message.type === 'peer.grants.get') {
+            this.peerAccess.refreshLanGrants(client, device.deviceId, envelope.messageId);
+          } else {
+            this.peerAccess.relayLanSignal(client, device.deviceId, result.message.envelope.payload);
+          }
+        } else if (result.message.type === 'peer.enroll') {
           await this.peerAccess.enroll(client, authorization, device.name, result.message.envelope.payload, envelope.messageId);
         } else if (result.message.type === 'peer.grants.get') {
           await this.peerAccess.refreshMacGrants(client, authorization, envelope.messageId);

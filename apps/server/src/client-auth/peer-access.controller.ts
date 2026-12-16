@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Header, Headers, Param, Post, Req } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import { requireControllerManagementOrigin } from './controller-management.controller';
+import { isDirectLanRequest } from './lan-peer-boundary';
 import { PeerAccessService } from './peer-access.service';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -11,8 +12,8 @@ export class PeerAccessController {
 
   @Get()
   @Header('Cache-Control', 'no-store')
-  list(@Headers('cf-access-authenticated-user-email') email?: string) {
-    return this.access.management(accessOwner(email));
+  list(@Req() request: FastifyRequest, @Headers('cf-access-authenticated-user-email') email?: string) {
+    return isDirectLanRequest(request.raw) ? this.access.managementLan() : this.access.management(accessOwner(email));
   }
 
   @Post()
@@ -20,14 +21,16 @@ export class PeerAccessController {
   async approve(@Req() request: FastifyRequest, @Body() input: unknown,
     @Headers('cf-access-authenticated-user-email') email?: string) {
     requireControllerManagementOrigin(request);
-    const owner = accessOwner(email);
+    const lan = isDirectLanRequest(request.raw);
+    const owner = lan ? undefined : accessOwner(email);
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BadRequestException('invalid authorization');
     const { controllerId, hostId, workspaceId } = input as Record<string, unknown>;
     if (!isCredentialId(controllerId) || !isCredentialId(hostId) || controllerId === hostId ||
       typeof workspaceId !== 'string' || !workspaceId.startsWith('workspace-') || !UUID.test(workspaceId.slice(10))) {
       throw new BadRequestException('invalid device or workspace');
     }
-    await this.access.approve(owner, controllerId, hostId, workspaceId);
+    if (owner === undefined) this.access.approveLan(controllerId, hostId, workspaceId);
+    else await this.access.approve(owner, controllerId, hostId, workspaceId);
     return { updated: true };
   }
 
@@ -37,7 +40,8 @@ export class PeerAccessController {
     @Headers('cf-access-authenticated-user-email') email?: string) {
     requireControllerManagementOrigin(request);
     if (!isCredentialId(id)) throw new BadRequestException('invalid authorization ID');
-    await this.access.revoke(accessOwner(email), id);
+    if (isDirectLanRequest(request.raw)) this.access.revokeLan(id);
+    else await this.access.revoke(accessOwner(email), id);
     return { revoked: true };
   }
 }

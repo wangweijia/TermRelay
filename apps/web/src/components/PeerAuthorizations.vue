@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import type { PeerGrant, PeerManagementSnapshot } from '@termrelay/contracts';
 
 const snapshot = ref<PeerManagementSnapshot>({ devices: [], grants: [] });
+const requestedDevice = new URLSearchParams(window.location.search).get('peerDevice');
 const controllerId = ref('');
 const hostId = ref('');
 const workspaceId = ref('');
@@ -35,7 +36,7 @@ async function request<T>(path = '', method = 'GET', body?: object): Promise<T> 
     ...(method !== 'GET' ? { headers: { 'X-TermRelay-Settings': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) } } : {}),
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (response.status === 403) throw new Error('请用批准设备公网授权时的账号登录。');
+  if (response.status === 403) throw new Error('请直接打开局域网 Server 的设置页面，或使用批准设备公网授权的账号登录。');
   if (!response.ok) {
     const result = await response.json().catch(() => ({})) as { message?: string };
     throw new Error(result.message ?? `读取授权失败（HTTP ${response.status}）`);
@@ -51,13 +52,12 @@ async function update(operation?: () => Promise<unknown>) {
     await operation?.();
     snapshot.value = await request<PeerManagementSnapshot>();
     if (!controllerOptions.value.some(device => device.id === controllerId.value)) {
-      const requested = new URLSearchParams(window.location.search).get('peerDevice');
-      const requestedController = controllerOptions.value.find(device => device.deviceId === requested);
+      const requestedController = controllerOptions.value.find(device => device.deviceId === requestedDevice);
       const controllerForRequestedHost = controllerOptions.value.find(device =>
-        hostsByController.value.get(device.id)?.some(host => host.deviceId === requested));
+        hostsByController.value.get(device.id)?.some(host => host.deviceId === requestedDevice));
       controllerId.value = requestedController?.id ?? controllerForRequestedHost?.id ?? controllerOptions.value[0]?.id ?? '';
       if (!requestedController && controllerForRequestedHost) {
-        hostId.value = hostOptions.value.find(host => host.deviceId === requested)?.id ?? '';
+        hostId.value = hostOptions.value.find(host => host.deviceId === requestedDevice)?.id ?? '';
       }
     }
     loaded.value = true;
@@ -100,6 +100,13 @@ onMounted(async () => {
     <p v-if="error" class="peer-error" role="alert">{{ error }}</p>
     <p v-else-if="busy && !loaded" role="status">正在读取设备…</p>
     <p v-else-if="loaded && !controllerOptions.length">暂无可授权的设备组合。请登记控制端，并在目标 Mac 添加工作区。使用掌机时，请在「掌机授权」里确认目标 Mac 已获准访问。</p>
+    <ul v-if="snapshot.devices.length" aria-label="已登记设备">
+      <li v-for="device in snapshot.devices" :key="device.id">
+        <div><strong>{{ device.name }}<template v-if="device.deviceId === requestedDevice">（当前设备）</template></strong>
+          <small>{{ device.kind === 'cardputer' ? '掌机' : 'Mac' }} · {{ device.deviceId.slice(0, 8) }}</small>
+        </div>
+      </li>
+    </ul>
     <form v-if="controllerOptions.length" @submit.prevent="approve">
       <label>控制端<select v-model="controllerId" :disabled="busy">
         <option v-for="device in controllerOptions" :key="device.id" :value="device.id">{{ device.name }} · {{ device.kind === 'cardputer' ? '掌机' : 'Mac' }} · {{ device.deviceId.slice(0, 8) }}</option>

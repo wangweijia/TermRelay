@@ -47,7 +47,7 @@ actor MacPeerConnection {
 
     private var dial: Dial?
 
-    func accept(_ offer: PeerSignal, identity: PeerIdentity, grant: PeerGrant, send: @escaping SendSignal,
+    func accept(_ offer: PeerSignal, identity: PeerIdentity, grant: PeerGrant, lanOnly: Bool, send: @escaping SendSignal,
                 read: @escaping Read, execute: @escaping Execute) {
         guard connections.count < 8, offer.kind == .offer, offer.grantId == grant.id,
               grant.host.publicKey == identity.publicKey,
@@ -56,7 +56,7 @@ actor MacPeerConnection {
         guard !connections.values.contains(where: { $0.grantID == grantID }) else { return }
         recent = recent.filter { $0.value > .now }
         guard recent[id] == nil, recent.count < 128 else { return }
-        if launch(id: id, grantID: grantID, operation: "O", payload: offer.sdp, receive: { [weak self] type, message in
+        if launch(id: id, grantID: grantID, operation: "O", payload: offer.sdp, lanOnly: lanOnly, receive: { [weak self] type, message in
             try await self?.receive(type: type, text: message, id: id, grantID: grantID, identity: identity,
                                     send: send, read: read, execute: execute) ?? false
         }) {
@@ -64,13 +64,13 @@ actor MacPeerConnection {
         }
     }
 
-    func connect(grant: PeerGrant, identity: PeerIdentity, send: @escaping SendSignal,
+    func connect(grant: PeerGrant, identity: PeerIdentity, lanOnly: Bool, send: @escaping SendSignal,
                  event: @escaping ControllerHandler) -> Bool {
         disconnect()
         guard grant.controller.publicKey == identity.publicKey, let grantID = UUID(uuidString: grant.id) else { return false }
         let id = UUID()
         dial = Dial(id: id, grant: grant, identity: identity, send: send, event: event)
-        let started = launch(id: id, grantID: grantID, operation: "S", payload: "") { [weak self] type, text in
+        let started = launch(id: id, grantID: grantID, operation: "S", payload: "", lanOnly: lanOnly) { [weak self] type, text in
             try await self?.receiveController(type: type, text: text, id: id, grantID: grantID) ?? false
         }
         if !started { dial = nil }
@@ -102,7 +102,7 @@ actor MacPeerConnection {
         for id in Array(connections.keys) { close(id) }
     }
 
-    private func launch(id: UUID, grantID: UUID, operation: String, payload: String,
+    private func launch(id: UUID, grantID: UUID, operation: String, payload: String, lanOnly: Bool,
                         receive: @escaping @Sendable (UInt8, String) async throws -> Bool) -> Bool {
         guard connections[id] == nil, let executable = Self.helperURL else { return false }
         let process = Process()
@@ -110,7 +110,7 @@ actor MacPeerConnection {
         let output = Pipe()
         process.executableURL = executable
         let stun = ProcessInfo.processInfo.environment["TERMRELAY_PEER_STUN"] ?? "stun:stun.cloudflare.com:3478"
-        process.arguments = stun.hasPrefix("stun:") ? [stun] : []
+        process.arguments = !lanOnly && stun.hasPrefix("stun:") ? [stun] : []
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

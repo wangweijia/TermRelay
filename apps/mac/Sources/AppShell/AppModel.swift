@@ -99,6 +99,7 @@ final class AppModel: ObservableObject {
     private let startupTiming: StartupTiming
     private var recordedFirstConnection = false
     private var remoteClient: RemoteClient?
+    private var requestedServerURL: String?
     @Published private(set) var peerGrants: [PeerGrant] = []
     @Published private(set) var peerRegistered = false
     @Published private(set) var peerError: String?
@@ -373,6 +374,7 @@ final class AppModel: ObservableObject {
             Task { await remoteClient.disconnect() }
             return
         }
+        requestedServerURL = url
         connectionState = .connecting
         Task { await remoteClient.connect(to: url, credential: credential) }
     }
@@ -381,12 +383,29 @@ final class AppModel: ObservableObject {
         serverURL = "wss://termrelay.example.com/ws/client-public"
     }
 
+    var usesLANPeer: Bool {
+        URL(string: serverURL).map(RemoteClient.supportsLANPeer) == true
+    }
+
     var canRegisterPeerDevice: Bool {
-        clientAuthorizationState == .authorized && connectionState == .connected
+        requestedServerURL == serverURL && connectionState == .connected
+            && (usesLANPeer || clientAuthorizationState == .authorized)
+    }
+
+    private func peerEnrollmentAccount(for value: String) -> String? {
+        if let url = URL(string: value), RemoteClient.supportsLANPeer(url), let host = url.host {
+            return "termrelay.peer.lan." + host.lowercased() + ":" + String(url.port ?? 80)
+        }
+        return clientCredentialAccount(for: value)
+    }
+
+    private func loadPeerIdentity(account: String, lan: Bool) throws -> PeerIdentity {
+        let keyAccount = lan ? "termrelay.peer.lan." + deviceID.uuidString.lowercased() : account
+        return try PeerIdentity.load(account: keyAccount, store: credentialStore)
     }
 
     func registerPeerDevice() {
-        guard canRegisterPeerDevice, let account = clientCredentialAccount(for: serverURL) else { return }
+        guard canRegisterPeerDevice, let account = peerEnrollmentAccount(for: serverURL) else { return }
         defaults.set(true, forKey: account + ".peer-enrolled")
         syncPeerEnrollment()
     }
@@ -394,7 +413,7 @@ final class AppModel: ObservableObject {
     func openPeerManagement() {
         guard let server = URL(string: serverURL),
               let fallbackURL = try? ClientPairingClient.apiURL(serverWebSocketURL: server, path: "/settings") else { return }
-        let approvalURL = clientCredentialAccount(for: serverURL)
+        let approvalURL = peerEnrollmentAccount(for: serverURL)
             .flatMap { defaults.string(forKey: $0 + ".approval-url") }
             .flatMap(URL.init(string:))
         guard var destination = URLComponents(url: approvalURL ?? fallbackURL, resolvingAgainstBaseURL: false) else { return }
@@ -441,9 +460,9 @@ final class AppModel: ObservableObject {
     func connectPeerWorkspace(_ grantID: String, event: @escaping MacPeerConnection.ControllerHandler) async -> Bool {
         guard canRegisterPeerDevice, peerRegistered, let remoteClient,
               let grant = outgoingPeerGrants.first(where: { $0.id == grantID }),
-              let account = clientCredentialAccount(for: serverURL),
-              let identity = try? PeerIdentity.load(account: account, store: credentialStore) else { return false }
-        return await peerControllerConnection.connect(grant: grant, identity: identity, send: { signal in
+              let account = peerEnrollmentAccount(for: serverURL),
+              let identity = try? loadPeerIdentity(account: account, lan: usesLANPeer) else { return false }
+        return await peerControllerConnection.connect(grant: grant, identity: identity, lanOnly: usesLANPeer, send: { signal in
             await remoteClient.publishPeerSignal(signal)
         }, event: event)
     }
@@ -462,11 +481,11 @@ final class AppModel: ObservableObject {
         }
         let device = deviceID.uuidString.lowercased()
         guard canRegisterPeerDevice, peerRegistered, let remoteClient,
-              let account = clientCredentialAccount(for: serverURL),
+              let account = peerEnrollmentAccount(for: serverURL),
               let grant = peerGrants.first(where: {
                   $0.id == signal.grantId && $0.host.id == device && allowedPeerWorkspaceIDs.contains($0.workspaceId)
-              }), let identity = try? PeerIdentity.load(account: account, store: credentialStore) else { return }
-        await peerConnection.accept(signal, identity: identity, grant: grant, send: { signal in
+              }), let identity = try? loadPeerIdentity(account: account, lan: usesLANPeer) else { return }
+        await peerConnection.accept(signal, identity: identity, grant: grant, lanOnly: usesLANPeer, send: { signal in
             await remoteClient.publishPeerSignal(signal)
         }, read: { [weak self] request in
             await self?.readPeerWorkspace(grantID: grant.id, request: request)
@@ -551,7 +570,7 @@ final class AppModel: ObservableObject {
     }
 
     private func syncPeerEnrollment() {
-        guard canRegisterPeerDevice, let account = clientCredentialAccount(for: serverURL),
+        guard canRegisterPeerDevice, let account = peerEnrollmentAccount(for: serverURL),
               defaults.bool(forKey: account + ".peer-enrolled"), let remoteClient else { return }
         peerEnrollmentRequested = true
         guard peerEnrollmentTask == nil else { return }
@@ -561,12 +580,12 @@ final class AppModel: ObservableObject {
             while peerEnrollmentRequested, canRegisterPeerDevice {
                 peerEnrollmentRequested = false
                 let server = serverURL
-                guard let account = clientCredentialAccount(for: server),
+                guard let account = peerEnrollmentAccount(for: server),
                       defaults.bool(forKey: account + ".peer-enrolled") else { return }
                 do {
-                    let identity = try PeerIdentity.load(account: account, store: credentialStore)
+                    let identity = try loadPeerIdentity(account: account, lan: usesLANPeer)
                     let enrollment = PeerEnrollment(publicKey: identity.publicKey, workspaces: peerEnrollmentWorkspaces)
-                    let grants = try await remoteClient.enrollPeer(enrollment)
+                    let grants = try await remoteClient.enrollPeer(enrollment, server: server)
                     if server == serverURL && canRegisterPeerDevice {
                         peerRegistered = true
                         peerError = nil
