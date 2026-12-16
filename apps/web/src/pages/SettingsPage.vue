@@ -170,7 +170,10 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="settings-page">
-    <div class="settings-page-heading"><h1>配置</h1><p>管理调用凭据、可用设备与通知。</p></div>
+    <div class="settings-page-heading">
+      <div><h1>配置</h1><p>管理调用凭据、可用设备与通知。</p></div>
+      <a class="settings-jump" href="#peer-authorizations">设备跨网授权 ↓</a>
+    </div>
     <div class="settings-grid">
     <section class="settings-card settings-ai">
       <div class="settings-heading"><div><h2>可用 AI 设备 <span class="settings-count">{{ visibleTargets.length }}</span></h2><p>复制设备 ID，供调用方选择目标设备。</p></div><button :disabled="targetsLoading" @click="refreshTargets">{{ targetsLoading ? '读取中…' : '刷新' }}</button></div>
@@ -234,8 +237,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .settings-page { width: 100%; max-width: 1160px; margin: 0 auto; padding: 32px clamp(16px, 3vw, 36px); overflow: auto; flex: 1; min-height: 0; }
-.settings-page-heading { margin-bottom: 24px; }
+.settings-page-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
 .settings-page-heading h1 { font-size: 24px; letter-spacing: -.03em; }
+.settings-jump { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; border: 1px solid #344251; border-radius: 7px; background: #19222c; color: #cce9dc; font-size: 13px; text-decoration: none; }
+.settings-jump:hover { border-color: #72e0a5; }
+.settings-jump:focus-visible { outline: 2px solid #72e0a5; outline-offset: 3px; }
 .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .settings-keys { grid-column: 1; grid-row: 1 / 3; }
 .settings-ai { grid-column: 2; grid-row: 1; }

@@ -9,12 +9,16 @@ const workspaceId = ref('');
 const busy = ref(false);
 const error = ref('');
 const loaded = ref(false);
-const availableHosts = computed(() => snapshot.value.devices.filter(device => device.kind === 'mac' && device.workspaces.length));
-const hostOptions = computed(() => {
-  const controller = snapshot.value.devices.find(device => device.id === controllerId.value);
-  return availableHosts.value.filter(device => device.deviceId !== controller?.deviceId &&
-    (!controller?.allowedDeviceIds || controller.allowedDeviceIds.includes(device.deviceId)));
+const hostsByController = computed(() => {
+  const devices = snapshot.value.devices;
+  const hosts = devices.filter(device => device.kind === 'mac' && device.workspaces.length);
+  return new Map(devices.map(controller => [controller.id, hosts.filter(host =>
+    host.deviceId !== controller.deviceId &&
+    (!controller.allowedDeviceIds || controller.allowedDeviceIds.includes(host.deviceId)),
+  )]));
 });
+const controllerOptions = computed(() => snapshot.value.devices.filter(device => hostsByController.value.get(device.id)?.length));
+const hostOptions = computed(() => hostsByController.value.get(controllerId.value) ?? []);
 const workspaces = computed(() => hostOptions.value.find(device => device.id === hostId.value)?.workspaces ?? []);
 
 watch(hostOptions, hosts => {
@@ -31,7 +35,7 @@ async function request<T>(path = '', method = 'GET', body?: object): Promise<T> 
     ...(method !== 'GET' ? { headers: { 'X-TermRelay-Settings': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) } } : {}),
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (response.status === 403) throw new Error('请用登记这两台 Mac 时所用的账号登录。');
+  if (response.status === 403) throw new Error('请用批准设备公网授权时的账号登录。');
   if (!response.ok) {
     const result = await response.json().catch(() => ({})) as { message?: string };
     throw new Error(result.message ?? `读取授权失败（HTTP ${response.status}）`);
@@ -46,11 +50,15 @@ async function update(operation?: () => Promise<unknown>) {
   try {
     await operation?.();
     snapshot.value = await request<PeerManagementSnapshot>();
-    if (!snapshot.value.devices.some(device => device.id === controllerId.value)) {
+    if (!controllerOptions.value.some(device => device.id === controllerId.value)) {
       const requested = new URLSearchParams(window.location.search).get('peerDevice');
-      controllerId.value = snapshot.value.devices.find(device => device.deviceId === requested)?.id
-        ?? snapshot.value.devices.find(device => !device.workspaces.length)?.id
-        ?? snapshot.value.devices[0]?.id ?? '';
+      const requestedController = controllerOptions.value.find(device => device.deviceId === requested);
+      const controllerForRequestedHost = controllerOptions.value.find(device =>
+        hostsByController.value.get(device.id)?.some(host => host.deviceId === requested));
+      controllerId.value = requestedController?.id ?? controllerForRequestedHost?.id ?? controllerOptions.value[0]?.id ?? '';
+      if (!requestedController && controllerForRequestedHost) {
+        hostId.value = hostOptions.value.find(host => host.deviceId === requested)?.id ?? '';
+      }
     }
     loaded.value = true;
   } catch (reason) {
@@ -91,10 +99,10 @@ onMounted(async () => {
     </header>
     <p v-if="error" class="peer-error" role="alert">{{ error }}</p>
     <p v-else-if="busy && !loaded" role="status">正在读取设备…</p>
-    <p v-else-if="loaded && (!availableHosts.length || snapshot.devices.length < 2)">连接已获 Web 授权的掌机，或在 Mac 设置中登记控制端。被控 Mac 还需添加工作区。</p>
-    <form v-if="availableHosts.length && snapshot.devices.length > 1" @submit.prevent="approve">
+    <p v-else-if="loaded && !controllerOptions.length">暂无可授权的设备组合。请登记控制端，并在目标 Mac 添加工作区。使用掌机时，请在「掌机授权」里确认目标 Mac 已获准访问。</p>
+    <form v-if="controllerOptions.length" @submit.prevent="approve">
       <label>控制端<select v-model="controllerId" :disabled="busy">
-        <option v-for="device in snapshot.devices" :key="device.id" :value="device.id">{{ device.name }} · {{ device.kind === 'cardputer' ? '掌机' : 'Mac' }} · {{ device.deviceId.slice(0, 8) }}</option>
+        <option v-for="device in controllerOptions" :key="device.id" :value="device.id">{{ device.name }} · {{ device.kind === 'cardputer' ? '掌机' : 'Mac' }} · {{ device.deviceId.slice(0, 8) }}</option>
       </select></label>
       <label>被控端<select v-model="hostId" :disabled="busy">
         <option v-for="device in hostOptions" :key="device.id" :value="device.id">{{ device.name }} · {{ device.deviceId.slice(0, 8) }}</option>
@@ -104,7 +112,6 @@ onMounted(async () => {
       </select></label>
       <button type="submit" class="approve" :disabled="busy || !workspaceId">授权</button>
     </form>
-    <p v-if="availableHosts.length && snapshot.devices.length > 1 && !hostOptions.length">该控制端当前没有可获跨网授权的 Mac。</p>
     <ul v-if="snapshot.grants.length" aria-label="现有跨网授权">
       <li v-for="grant in snapshot.grants" :key="grant.id">
         <div><strong>{{ grant.controller.name }} → {{ grant.host.name }}</strong><small>{{ grant.workspaceName }}</small></div>
