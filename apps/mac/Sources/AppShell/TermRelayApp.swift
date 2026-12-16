@@ -47,6 +47,7 @@ struct TermRelayApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(appModel)
+                .environmentObject(peerWorkbench)
                 .onAppear {
                     if appDelegate.appModel == nil {
                         StartupTiming.launch.mark("mainWindow.onAppear")
@@ -55,11 +56,6 @@ struct TermRelayApp: App {
                 }
                 .task { appModel.connectToServer() }
         }
-        Window("远程设备", id: "peer-workbench") {
-            PeerWorkbenchView(workbench: peerWorkbench)
-                .environmentObject(appModel)
-        }
-        .defaultSize(width: 980, height: 680)
         Settings {
             AppSettingsView()
                 .environmentObject(appModel)

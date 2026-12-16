@@ -2,8 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var peerWorkbench: PeerWorkbench
+    @State private var showsRemote = false
     @State private var selectedSessionID: UUID?
     @State private var sidebarTab: SessionSidebarTab = .active
     @State private var isPresentingNewSession = false
@@ -23,36 +24,48 @@ struct ContentView: View {
 
     var body: some View {
         HSplitView {
-            SessionSidebar(
-                sessions: visibleSessions,
-                copilotHistory: appModel.copilotHistory,
-                terminalSessions: appModel.terminalSessions,
-                structuredSessions: appModel.structuredSessions,
-                selection: $selectedSessionID,
-                tab: $sidebarTab,
-                addAction: { isPresentingNewSession = true },
-                shortcutAction: { isPresentingQuickActions = true },
-                closeAction: requestCloseSession,
-                deleteHistoryAction: { archive in
-                    purgeHistoryData = false
-                    historyDeleteError = nil
-                    historyPendingDelete = archive
+            VStack(spacing: 0) {
+                if showsRemote || !appModel.outgoingPeerGrants.isEmpty {
+                    PeerDeviceSidebar(workbench: peerWorkbench, showsRemote: $showsRemote)
+                    Divider()
                 }
-            )
+                if showsRemote {
+                    PeerSessionSidebar(workbench: peerWorkbench)
+                } else {
+                    SessionSidebar(
+                        sessions: visibleSessions,
+                        copilotHistory: appModel.copilotHistory,
+                        terminalSessions: appModel.terminalSessions,
+                        structuredSessions: appModel.structuredSessions,
+                        selection: $selectedSessionID,
+                        tab: $sidebarTab,
+                        addAction: { isPresentingNewSession = true },
+                        shortcutAction: { isPresentingQuickActions = true },
+                        closeAction: requestCloseSession,
+                        deleteHistoryAction: { archive in
+                            purgeHistoryData = false
+                            historyDeleteError = nil
+                            historyPendingDelete = archive
+                        }
+                    )
+                }
+            }
+            .background(Color(nsColor: .controlBackgroundColor))
             .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
 
-            sessionDetail
-                .frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor))
+            Group {
+                if showsRemote {
+                    PeerWorkbenchView(workbench: peerWorkbench)
+                } else {
+                    sessionDetail
+                }
+            }
+            .frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: 900, minHeight: 600)
         .toolbar {
-            Button {
-                openWindow(id: "peer-workbench")
-            } label: {
-                Label("远程设备", systemImage: "point.3.connected.trianglepath.dotted")
-            }
-            if selectedTerminalSession == nil && selectedStructuredSession == nil {
+            if !showsRemote && selectedTerminalSession == nil && selectedStructuredSession == nil {
                 Button {
                     gitTarget = GitTarget(directory: selectedSession?.directory ?? appModel.workingDirectory)
                 } label: {
@@ -61,9 +74,11 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            ApprovalToastCenter(selectedSessionID: $selectedSessionID)
-                .padding(.top, sessionHeaderHeight + 8)
-                .padding(.trailing, 16)
+            if !showsRemote {
+                ApprovalToastCenter(selectedSessionID: $selectedSessionID)
+                    .padding(.top, sessionHeaderHeight + 8)
+                    .padding(.trailing, 16)
+            }
         }
         .sheet(isPresented: $isPresentingNewSession) {
             NewSessionSheet(
@@ -269,6 +284,8 @@ private struct ApprovalToastEntry: Identifiable {
 
 private struct ApprovalToastCenter: View {
     @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var peerWorkbench: PeerWorkbench
+    @State private var showsRemote = false
     @Binding var selectedSessionID: UUID?
     @State private var isExpanded = true
 
@@ -337,6 +354,8 @@ private struct ApprovalToastCenter: View {
 
 private struct CopilotHistoryView: View {
     @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var peerWorkbench: PeerWorkbench
+    @State private var showsRemote = false
     let archive: CopilotHistorySession
     var isProject = false
     let resume: () async -> Bool
@@ -409,6 +428,8 @@ private struct StructuredAgentSessionView: View {
     private static let timelineBottomID = "structured-agent-timeline-bottom"
 
     @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var peerWorkbench: PeerWorkbench
+    @State private var showsRemote = false
     @ObservedObject var session: LocalStructuredAgentSession
     let displayName: String
     let isGitOpen: Bool
@@ -1196,6 +1217,8 @@ private struct AgentUserInputCard: View {
 
 private struct ActiveSessionView: View {
     @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var peerWorkbench: PeerWorkbench
+    @State private var showsRemote = false
     @ObservedObject var session: LocalTerminalSession
     let displayName: String
     let isGitOpen: Bool
