@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
+const emit = defineEmits<{ showPeerAuthorizations: [] }>();
+
 interface Pairing { id: string; installationId: string; deviceName: string; appVersion: string; createdAt: string }
 interface Credential { id: string; installationId: string; deviceName: string; deviceIds: string[]; approvedBy: string; lastUsedAt: string | null; revokedAt: string | null; expiresAt: null }
 interface Device { id: string; name: string; status: string }
@@ -75,7 +77,7 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearIn
       <footer><button type="button" :disabled="busy || loading" @click="decide(item, 'deny')">拒绝</button><button type="button" class="approve" :disabled="busy || loading || !selected[item.id]?.length" @click="decide(item, 'approve')">授权</button></footer>
     </article>
     <h3>已授权掌机 <small>{{ active.length }}</small></h3>
-    <p v-if="active.length">为已授权掌机开启工作区直连，请前往<a class="peer-link" href="#peer-authorizations">设备跨网授权</a>。</p>
+    <p v-if="active.length">为已授权掌机开启工作区直连，请前往<a class="peer-link" href="#peer-authorizations" @click.prevent="emit('showPeerAuthorizations')">设备跨网授权</a>。</p>
     <p v-if="!active.length">暂无已授权掌机</p>
     <article v-for="item in active" :key="item.id">
       <div class="identity"><strong>{{ item.deviceName }}</strong><small>永久有效 · {{ item.approvedBy }}</small><small>最近连接：{{ item.lastUsedAt ? new Date(item.lastUsedAt).toLocaleString() : '尚未连接' }}</small><code>{{ item.installationId }}</code></div>

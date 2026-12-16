@@ -152,6 +152,12 @@ async function toggleNotifications() {
   finally { notificationBusy.value = false; }
 }
 function beforeUnload(event: BeforeUnloadEvent) { if (generated.value && !saved.value) event.preventDefault(); }
+function showPeerAuthorizations() {
+  const section = document.getElementById('peer-authorizations');
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: 'start' });
+}
+
 onBeforeRouteLeave(() => !generated.value || saved.value || window.confirm('Key 只显示一次。确定离开？未保存时需要重新生成。'));
 onMounted(() => {
   void refresh();
@@ -172,7 +178,7 @@ onBeforeUnmount(() => {
   <main class="settings-page">
     <div class="settings-page-heading">
       <div><h1>配置</h1><p>管理调用凭据、可用设备与通知。</p></div>
-      <a class="settings-jump" href="#peer-authorizations">设备跨网授权 ↓</a>
+      <a class="settings-jump" href="#peer-authorizations" @click.prevent="showPeerAuthorizations">设备跨网授权 ↓</a>
     </div>
     <div class="settings-grid">
     <section class="settings-card settings-ai">
@@ -229,8 +235,8 @@ onBeforeUnmount(() => {
       <p v-if="notificationsLoading && !notifications" class="settings-empty" role="status">正在读取通知配置…</p>
       <div v-if="notifications" class="notification-setting"><div><strong>{{ !notifications.configured ? '服务未配置' : notifications.enabled ? '已开启' : '已关闭' }}</strong><small v-if="!notifications.configured">请在 Server 环境中配置 Bark 服务。</small></div><button role="switch" :aria-checked="notifications.enabled" aria-label="审批通知" :disabled="notificationsLoading || notificationBusy || (!notifications.configured && !notifications.enabled)" @click="toggleNotifications">{{ notificationBusy ? '保存中…' : notifications.enabled ? '关闭通知' : '开启通知' }}</button></div>
     </section>
+    <ControllerAuthorizations @show-peer-authorizations="showPeerAuthorizations" />
     <PeerAuthorizations />
-    <ControllerAuthorizations />
     </div>
   </main>
 </template>

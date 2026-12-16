@@ -89,7 +89,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section id="peer-authorizations" class="peer-settings" aria-labelledby="peer-settings-title">
+  <section id="peer-authorizations" class="peer-settings" aria-labelledby="peer-settings-title" tabindex="-1">
     <header>
       <div>
         <h2 id="peer-settings-title">设备跨网授权</h2>
