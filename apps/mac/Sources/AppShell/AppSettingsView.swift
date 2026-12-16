@@ -27,7 +27,7 @@ struct AppSettingsView: View {
                     Button("在 Web 管理授权") { appModel.openPeerManagement() }
                         .disabled(!appModel.canRegisterPeerDevice)
                 }
-                Text("使用公网连接登记每台 Mac，再在 Web 批准控制方向。本机目录在「设置 → 工作区」维护。")
+                Text("通过内网或公网的 wss:// 地址连接，在「连接与交互」中完成设备授权后即可登记。控制方向在 Web 审批，本机目录在「设置 → 工作区」维护。")
                     .font(.caption).foregroundStyle(.secondary)
                 if let error = appModel.peerError { Text(error).font(.caption).foregroundStyle(.red) }
             }
@@ -61,7 +61,7 @@ struct AppSettingsView: View {
             }
 
             if appModel.clientAuthorizationState != .notRequired {
-                Section("公网设备授权") {
+                Section("设备授权") {
                     ClientAuthorizationSettings()
                 }
             }

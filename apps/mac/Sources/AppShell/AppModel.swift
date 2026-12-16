@@ -369,7 +369,7 @@ final class AppModel: ObservableObject {
         }
         if isPublicClientURL(url), credential == nil {
             connectionState = .offline
-            errorMessage = "公网连接需要先授权此 Mac。"
+            errorMessage = "此入口需要通过安全连接完成设备授权。"
             Task { await remoteClient.disconnect() }
             return
         }
@@ -382,7 +382,7 @@ final class AppModel: ObservableObject {
     }
 
     var canRegisterPeerDevice: Bool {
-        serverURL.hasPrefix("wss://") && isPublicClientURL(serverURL) && connectionState == .connected
+        clientAuthorizationState == .authorized && connectionState == .connected
     }
 
     func registerPeerDevice() {
@@ -393,8 +393,12 @@ final class AppModel: ObservableObject {
 
     func openPeerManagement() {
         guard let server = URL(string: serverURL),
-              let url = try? ClientPairingClient.apiURL(serverWebSocketURL: server, path: "/settings"),
-              var destination = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+              let fallbackURL = try? ClientPairingClient.apiURL(serverWebSocketURL: server, path: "/settings") else { return }
+        let approvalURL = clientCredentialAccount(for: serverURL)
+            .flatMap { defaults.string(forKey: $0 + ".approval-url") }
+            .flatMap(URL.init(string:))
+        guard var destination = URLComponents(url: approvalURL ?? fallbackURL, resolvingAgainstBaseURL: false) else { return }
+        destination.path = "/settings"
         destination.queryItems = [URLQueryItem(name: "peerDevice", value: deviceID.uuidString.lowercased())]
         destination.fragment = "peer-authorizations"
         if let url = destination.url { NSWorkspace.shared.open(url) }
@@ -580,9 +584,8 @@ final class AppModel: ObservableObject {
     func authorizeClient() {
         pairingTask?.cancel()
         guard let serverWebSocketURL = URL(string: serverURL),
-              isPublicClientURL(serverURL),
               let credentialAccount = clientCredentialAccount(for: serverURL) else {
-            clientAuthorizationState = .failed("请先将 Server URL 设置为 /ws/client-public 公网入口。")
+            clientAuthorizationState = .failed("请先将 Server URL 设置为支持设备授权的 wss:// 地址。")
             return
         }
         clientAuthorizationState = .requesting
@@ -611,6 +614,11 @@ final class AppModel: ObservableObject {
                     case .issued(let credential, _):
                         try Task.checkCancellation()
                         try credentialStore.write(credential, account: credentialAccount)
+                        var approvalURL = URLComponents(url: pairing.verificationURL, resolvingAgainstBaseURL: false)
+                        approvalURL?.path = "/settings"
+                        approvalURL?.query = nil
+                        approvalURL?.fragment = nil
+                        defaults.set(approvalURL?.string, forKey: credentialAccount + ".approval-url")
                         clientAuthorizationState = .authorized
                         pairingTask = nil
                         reconnectToServer()
@@ -643,6 +651,11 @@ final class AppModel: ObservableObject {
         guard let account = clientCredentialAccount(for: serverURL) else { return }
         do {
             try credentialStore.delete(account: account)
+            if !isPublicClientURL(serverURL) {
+                clientAuthorizationState = .unauthorized
+                reconnectToServer()
+                return
+            }
             clientAuthorizationState = .unauthorized
             connectionState = .offline
             Task { await remoteClient?.disconnect() }
@@ -1715,7 +1728,7 @@ final class AppModel: ObservableObject {
     }
 
     private func clientCredentialAccount(for value: String) -> String? {
-        guard let url = URL(string: value), isPublicClientURL(value), let host = url.host else {
+        guard let url = URL(string: value), RemoteClient.supportsDeviceAuthorization(url), let host = url.host else {
             return nil
         }
         let authority = url.port.map { "\(host):\($0)" } ?? host
@@ -1728,7 +1741,7 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshClientAuthorizationState() {
-        guard isPublicClientURL(serverURL) else {
+        guard clientCredentialAccount(for: serverURL) != nil else {
             clientAuthorizationState = .notRequired
             return
         }

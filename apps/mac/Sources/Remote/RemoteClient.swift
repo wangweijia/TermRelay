@@ -259,9 +259,17 @@ actor RemoteClient {
         try JSONDecoder().decode(type, from: JSONEncoder().encode(value))
     }
 
+    static func supportsDeviceAuthorization(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "wss" && ["/ws/client", "/ws/client-public"].contains(url.path)
+    }
+
+    private var hasDeviceAuthorization: Bool {
+        credential != nil && serverURL.map(Self.supportsDeviceAuthorization) == true
+    }
+
     func enrollPeer(_ enrollment: PeerEnrollment) async throws -> [PeerGrant] {
-        guard serverURL?.scheme == "wss", serverURL?.path == "/ws/client-public", credential != nil else {
-            throw AgentError.providerUnavailable("跨网设备需要已授权的公网连接")
+        guard hasDeviceAuthorization else {
+            throw AgentError.providerUnavailable("请先完成此 Mac 的设备授权")
         }
         let response = try await requestReply(type: "peer.enroll", payload: enrollment)
         return try decodePeerGrants(response)
@@ -280,7 +288,7 @@ actor RemoteClient {
     }
 
     func publishPeerSignal(_ signal: PeerSignal) async -> Bool {
-        guard registered, serverURL?.scheme == "wss", serverURL?.path == "/ws/client-public",
+        guard registered, hasDeviceAuthorization,
               let connectionID = UUID(uuidString: signal.connectionId) else { return false }
         sentPeerSignals = sentPeerSignals.filter { $0.value.expires > .now }
         guard sentPeerSignals.count < 64 else { return false }
@@ -481,7 +489,7 @@ actor RemoteClient {
             guard let serverURL else { return }
             stateHandler(.connecting, nil)
             var request = URLRequest(url: serverURL)
-            if serverURL.path == "/ws/client-public", let credential {
+            if Self.supportsDeviceAuthorization(serverURL), let credential {
                 request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
             }
             let task = URLSession.shared.webSocketTask(with: request)
@@ -499,7 +507,7 @@ actor RemoteClient {
             } catch {
                 if shouldRun, generation == expectedGeneration {
                     let responseCode = (task.response as? HTTPURLResponse)?.statusCode
-                    if task.closeCode.rawValue == 4003 || responseCode == 401 {
+                    if hasDeviceAuthorization && (task.closeCode.rawValue == 4003 || responseCode == 401) {
                         invalidateAuthorization()
                         return
                     }
@@ -554,17 +562,17 @@ actor RemoteClient {
             }
             return
         }
-        if envelope.type == "client.authorization-revoked" {
+        if envelope.type == "client.authorization-revoked", hasDeviceAuthorization {
             invalidateAuthorization()
             return
         }
-        if envelope.type == "peer.authorizations", registered, serverURL?.path == "/ws/client-public" {
+        if envelope.type == "peer.authorizations", registered, hasDeviceAuthorization {
             if let snapshot = try? decodePayload(envelope.payload, as: PeerAuthorizationSnapshot.self) {
                 peerAuthorizationHandler(snapshot.grants)
             }
             return
         }
-        if envelope.type == "peer.signal", registered, serverURL?.scheme == "wss", serverURL?.path == "/ws/client-public" {
+        if envelope.type == "peer.signal", registered, hasDeviceAuthorization {
             if let signal = try? decodePayload(envelope.payload, as: PeerSignal.self) { peerSignalHandler(signal) }
             return
         }

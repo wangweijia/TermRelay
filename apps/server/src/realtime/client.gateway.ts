@@ -193,7 +193,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       const { envelope } = result.message;
       const authorization = this.authorizations?.get(client);
       const device = this.registry.getDevice(envelope.deviceId);
-      if (!this.isPublicGateway || !authorization || !this.peerAccess || device?.platform !== 'macOS') {
+      if (!authorization || !this.peerAccess || device?.platform !== 'macOS') {
         this.rejectUnregistered(client, envelope.messageId);
         return;
       }

@@ -9,6 +9,7 @@ import { ControllerAuthService, type ControllerAuthorization } from './controlle
 import { ControllerConnections } from './controller-connections';
 
 const PUBLIC_CLIENT_PATH = '/ws/client-public';
+const CLIENT_PATH = '/ws/client';
 const MAX_AUTHORIZATION_LENGTH = 256;
 const requestAuthorizations = new WeakMap<IncomingMessage, CredentialValidationResult & { ok: true }>();
 const controllerAuthorizations = new WeakMap<IncomingMessage, ControllerAuthorization>();
@@ -39,12 +40,17 @@ export class ClientAuthWsAdapter extends WsAdapter {
     port: number,
     options?: Record<string, unknown> & { namespace?: string; server?: unknown; path?: string },
   ): unknown {
-    if (options?.path !== PUBLIC_CLIENT_PATH) return super.create(port, options);
+    const isPublic = options?.path === PUBLIC_CLIENT_PATH;
+    if (!isPublic && options?.path !== CLIENT_PATH) return super.create(port, options);
 
     const server = super.create(port, {
       ...options,
       verifyClient: (info: VerifyClientInfo, done: VerifyClientDone) => {
-        void this.authorize(info.req, done);
+        if (!isPublic && info.req.headers.authorization === undefined) {
+          done(true);
+          return;
+        }
+        void this.authorize(info.req, isPublic, done);
       },
     }) as WebSocket.Server;
     server.on('connection', (socket: WebSocket, request: IncomingMessage) => {
@@ -58,7 +64,7 @@ export class ClientAuthWsAdapter extends WsAdapter {
     return server;
   }
 
-  private async authorize(request: IncomingMessage, done: VerifyClientDone): Promise<void> {
+  private async authorize(request: IncomingMessage, isPublic: boolean, done: VerifyClientDone): Promise<void> {
     const address = clientAddress(request.headers, request.socket.remoteAddress ?? 'unknown');
     if (!this.rateLimiter.consume(`websocket:${address}`, 60, 60_000)) {
       done(false, 429, 'Too Many Requests');
@@ -70,7 +76,7 @@ export class ClientAuthWsAdapter extends WsAdapter {
       return;
     }
     try {
-      if (header.startsWith('Bearer tr_controller_')) {
+      if (isPublic && header.startsWith('Bearer tr_controller_')) {
         const authorization = await this.controllerAuth.validate(header);
         if (!authorization) { done(false, 401, 'Unauthorized'); return; }
         controllerAuthorizations.set(request, authorization);

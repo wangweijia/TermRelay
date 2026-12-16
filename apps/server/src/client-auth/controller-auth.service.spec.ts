@@ -19,9 +19,11 @@ import { ControllerManagementController } from './controller-management.controll
 import { ControllerConnections } from './controller-connections';
 import { DevicesService } from '../devices/devices.service';
 import { SessionsService } from '../sessions/sessions.service';
+import { ClientGateway } from '../realtime/client.gateway';
 import { PublicClientGateway } from '../realtime/public-client.gateway';
 import { DeviceConnectionRegistry } from '../realtime/device-connection.registry';
 import { ProtocolValidator } from '../realtime/protocol-validator';
+import { PeerAccessService } from './peer-access.service';
 import {
   ControllerAuthService, controllerDigestEqual,
   type ControllerAuthStore, type ControllerCredential, type ControllerExchange, type ControllerPairing,
@@ -106,7 +108,7 @@ test('cancelled, denied, expired and wrong-secret pairings cannot issue credenti
   }
 });
 
-async function serverFixture() {
+async function serverFixture(macAuthorization?: { credentialId: string; deviceId: string }) {
   const { service, store } = fixture();
   @Module({
     controllers: [ClientPairingsController, ControllerManagementController],
@@ -115,7 +117,9 @@ async function serverFixture() {
       { provide: ClientAuthService, useValue: {
         createPairing: async () => ({ deviceCode: 'legacy-private', userCode: 'ABCD-EFGH', verificationURL: 'https://example.com/client/authorize' }),
         exchangePairing: async () => ({ status: 'authorization_pending' }),
-        validateCredential: async () => ({ ok: false, reason: 'invalid' }),
+        validateCredential: async (header: string) => header === 'Bearer test-mac' && macAuthorization
+          ? { ok: true, ...macAuthorization, expiresAt: null }
+          : { ok: false, reason: 'invalid' },
       } },
       ClientAuthRateLimiter, ClientConnectionAuthorizations, DeviceConnectionRegistry, ProtocolValidator,
       { provide: SessionsService, useValue: { listControllerSessions: async (deviceId: string, cursor: string | undefined, limit: number) =>
@@ -124,7 +128,15 @@ async function serverFixture() {
           .filter(session => !cursor || session.id > cursor).slice(0, limit),
       } },
       { provide: DevicesService, useValue: { list: async () => [{ id: 'mac-a', name: 'Development Mac', status: 'connected', platform: 'macOS' }] } },
-      PublicClientGateway,
+      ClientGateway, PublicClientGateway,
+      ...(macAuthorization ? [{ provide: PeerAccessService, useValue: {
+        enroll: (socket: WebSocket, authorization: typeof macAuthorization, _name: string, _payload: unknown, messageId: string) => {
+          assert.deepEqual(authorization, { ok: true, ...macAuthorization, expiresAt: null });
+          socket.send(JSON.stringify({ event: 'message', data: {
+            type: 'peer.authorizations', payload: { relatedMessageId: messageId, grants: [] },
+          } }));
+        },
+      } }] : []),
     ],
   })
   class Harness {}
@@ -141,6 +153,48 @@ async function serverFixture() {
   };
   return { app, origin, request, service, store, registry: app.get(DeviceConnectionRegistry) };
 }
+
+test('the private WebSocket permits peer enrollment only with an authorized device credential', { timeout: 10_000 }, async () => {
+  const deviceId = randomUUID();
+  const harness = await serverFixture({ deviceId, credentialId: randomUUID() });
+  const url = harness.origin.replace('http:', 'ws:') + '/ws/client';
+  const sockets: WebSocket[] = [];
+  const connect = (authorization?: string) => {
+    const socket = new WebSocket(url, authorization ? { headers: { Authorization: authorization } } : {});
+    sockets.push(socket);
+    return socket;
+  };
+  const send = async (socket: WebSocket, type: string, payload: object, id = deviceId) => {
+    const response = once(socket, 'message');
+    socket.send(JSON.stringify({ event: 'message', data: {
+      type, payload, deviceId: id, protocolVersion: '2', messageId: randomUUID(), sentAt: new Date().toISOString(),
+    } }));
+    const [frame] = await response;
+    return JSON.parse(String(frame)).data.type;
+  };
+  const registration = { name: 'Mac', appVersion: '1', platform: 'macOS', tools: ['codex'] };
+  const enrollment = { publicKey: Buffer.alloc(32).toString('base64'), workspaces: [] };
+  try {
+    const anonymous = connect();
+    await once(anonymous, 'open');
+    const anonymousId = randomUUID();
+    assert.equal(await send(anonymous, 'device.register', registration, anonymousId), 'device.registered');
+    assert.equal(await send(anonymous, 'peer.enroll', enrollment, anonymousId), 'protocol.error');
+
+    const [invalidCredential] = await once(connect('Bearer invalid'), 'error');
+    assert.match(String(invalidCredential), /401/);
+    const mismatched = connect('Bearer test-mac');
+    await once(mismatched, 'open');
+    assert.equal(await send(mismatched, 'device.register', registration, randomUUID()), 'protocol.error');
+    const paired = connect('Bearer test-mac');
+    await once(paired, 'open');
+    assert.equal(await send(paired, 'device.register', registration), 'device.registered');
+    assert.equal(await send(paired, 'peer.enroll', enrollment), 'peer.authorizations');
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await harness.app.close();
+  }
+});
 
 test('shared HTTP and WSS authorize controllers without registering execution devices and revoke live sockets', { timeout: 15_000 }, async () => {
   const harness = await serverFixture();
