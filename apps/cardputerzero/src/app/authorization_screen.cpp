@@ -168,7 +168,7 @@ void AuthorizationScreen::refresh() {
         switch (snapshot.peer_registration) {
             case connection::PeerRegistration::Registering: message = "Online\nRegistering peer key..."; break;
             case connection::PeerRegistration::Registered:
-                message = "Online\nP2P grants: " + std::to_string(snapshot.peer_grants); break;
+                message = "Online\nP2P devices: " + std::to_string(snapshot.peer_devices.size()); break;
             case connection::PeerRegistration::Failed: message = "Online\nPeer registration failed"; break;
             case connection::PeerRegistration::Unavailable: message = "Permanent authorization\nOnline devices only"; break;
         }
@@ -217,7 +217,8 @@ void AuthorizationScreen::render_browser() {
     // Filter both rows and their backing indexes while preserving page cursors.
     connection::filter_browser_listing(displayed_);
     rendered_revision_ = displayed_.revision; rendered_loading_ = displayed_.loading;
-    rendered_online_ = authorization_.snapshot().state == connection::State::Connected;
+    const auto snapshot = authorization_.snapshot();
+    rendered_online_ = snapshot.state == connection::State::Connected;
     const std::string title = page_ == Page::Devices ? "Devices" : page_ == Page::Detail ? "Session info" : device_name_;
     lv_label_set_text(browser_title_, title.c_str());
     lv_label_set_text(browser_status_, !rendered_online_ ? "Offline (cache)" : displayed_.loading ? "Loading..."
@@ -256,7 +257,10 @@ void AuthorizationScreen::render_browser() {
     else if (!displayed_.error.empty() && (page_ == Page::Devices ? displayed_.devices.empty()
         : displayed_.device_id != device_id_ || displayed_.sessions.empty())) label(displayed_.error + "\nBack or Refresh to retry.");
     else if (page_ == Page::Devices) {
-        for (const auto& device : displayed_.devices) row(device.name, device.platform + " | " + device.status);
+        for (const auto& device : displayed_.devices) {
+            const bool peer = std::find(snapshot.peer_devices.begin(), snapshot.peer_devices.end(), device.id) != snapshot.peer_devices.end();
+            row(device.name, device.platform + " | " + (peer ? "P2P" : device.status));
+        }
         if (displayed_.devices.empty()) label(displayed_.next_devices.empty()
             ? "No online devices." : "No online devices on this page.\nNext page to continue.");
     } else if (displayed_.device_id == device_id_) {

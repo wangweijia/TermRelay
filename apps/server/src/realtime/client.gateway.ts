@@ -219,7 +219,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
         if (error instanceof HttpException && error.getStatus() < 500) {
           this.sendProtocolError(client, 'conflict', error.message, envelope.messageId);
         } else {
-          this.logger.warn('Peer authorization or signaling is unavailable.');
+          this.logger.warn('Peer discovery or signaling is unavailable.');
           this.sendProtocolError(client, 'internal_error', 'Peer connection service unavailable.', envelope.messageId);
         }
       }

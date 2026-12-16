@@ -20,7 +20,6 @@ import { DevicesModule } from '../devices/devices.module';
 import { SessionsModule } from '../sessions/sessions.module';
 import { CommandRelayModule } from '../realtime/command-relay.module';
 import { ControllerConversationService } from './controller-conversation.service';
-import { PeerAccessController } from './peer-access.controller';
 import { PeerAccessService } from './peer-access.service';
 
 @Module({
@@ -30,7 +29,6 @@ import { PeerAccessService } from './peer-access.service';
     ClientApprovalsController,
     DeviceCredentialsController,
     ControllerManagementController,
-    PeerAccessController,
   ],
   providers: [
     ClientAuthRepository,

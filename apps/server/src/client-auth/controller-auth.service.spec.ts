@@ -10,6 +10,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { DataSource } from 'typeorm';
 import { ClientAuthService } from './client-auth.service';
 import { ClientAuthWsAdapter } from './client-auth-ws.adapter';
 import { ClientPairingsController } from './client-pairings.controller';
@@ -23,7 +24,6 @@ import { ClientGateway } from '../realtime/client.gateway';
 import { PublicClientGateway } from '../realtime/public-client.gateway';
 import { DeviceConnectionRegistry } from '../realtime/device-connection.registry';
 import { ProtocolValidator } from '../realtime/protocol-validator';
-import { PeerAccessController } from './peer-access.controller';
 import { PeerAccessService, signalBytes } from './peer-access.service';
 import {
   ControllerAuthService, controllerDigestEqual,
@@ -112,7 +112,7 @@ test('cancelled, denied, expired and wrong-secret pairings cannot issue credenti
 async function serverFixture(macAuthorization?: { credentialId: string; deviceId: string }) {
   const { service, store } = fixture();
   @Module({
-    controllers: [ClientPairingsController, ControllerManagementController, PeerAccessController],
+    controllers: [ClientPairingsController, ControllerManagementController],
     providers: [
       { provide: ControllerAuthService, useValue: service }, ControllerConnections,
       { provide: ClientAuthService, useValue: {
@@ -123,6 +123,10 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
           : { ok: false, reason: 'invalid' },
       } },
       ClientAuthRateLimiter, ClientConnectionAuthorizations, DeviceConnectionRegistry, ProtocolValidator,
+      { provide: DataSource, useValue: { query: async (_sql: string, [id]: [string]) => {
+        const credential = await store.findCredential(id);
+        return credential ? [{ owner: credential.approvedBy, name: credential.deviceName }] : [];
+      } } },
       { provide: SessionsService, useValue: { listControllerSessions: async (deviceId: string, cursor: string | undefined, limit: number) =>
         Array.from({ length: 25 }, (_, index) => ({ id: `session-${String(index).padStart(2, '0')}`, deviceId,
           workspaceId: 'workspace', toolKey: 'codex', displayName: '原生分页测试', runtimeMode: 'acp', status: 'running' }))
@@ -197,7 +201,7 @@ test('the private WebSocket rejects credentialless peer enrollment through a pro
   }
 });
 
-test('LAN Macs can register, approve a workspace, and exchange signed peer signals without public credentials', { timeout: 10_000 }, async () => {
+test('LAN Macs discover an enabled workspace and exchange signed peer signals', { timeout: 10_000 }, async () => {
   const { app, origin, request } = await serverFixture();
   const url = origin.replace('http:', 'ws:') + '/ws/client';
   const sockets: WebSocket[] = [];
@@ -226,32 +230,23 @@ test('LAN Macs can register, approve a workspace, and exchange signed peer signa
     };
     await once(socket, 'open');
     assert.equal((await exchange('device.register', { name, appVersion: '1', platform: 'macOS', tools: ['codex'] })).type, 'device.registered');
-    const enroll = (catalog: typeof workspace[]) => exchange('peer.enroll', {
-      publicKey: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64'), workspaces: catalog,
+    const enroll = (catalog: typeof workspace[], hostingEnabled: boolean) => exchange('peer.enroll', {
+      publicKey: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64'),
+      workspaces: catalog, hostingEnabled,
     });
-    assert.equal((await enroll(workspaces)).type, 'peer.authorizations');
-    return { id, send, exchange, receive, signal, enroll };
+    const snapshot = await enroll(workspaces, workspaces.length > 0);
+    assert.equal(snapshot.type, 'peer.authorizations');
+    return { id, send, exchange, receive, signal, enroll, snapshot };
   };
-  const path = '/api/peer-authorizations';
   try {
     const controller = await connect('Controller', []);
-    const single = await request(path);
-    assert.equal(single.status, 200);
-    assert.equal(single.body.devices.length, 1);
-    assert.equal(single.body.devices[0].deviceId, controller.id);
-    assert.equal((await request(path, undefined, { 'X-Forwarded-For': '192.168.1.4' })).status, 403);
-
+    assert.deepEqual(controller.snapshot.payload.grants, []);
+    assert.equal((await request('/api/peer-authorizations')).status, 404);
+    const discovered = controller.receive();
     const host = await connect('Host', [workspace]);
-    const snapshot = (await request(path)).body;
-    const controllerId = snapshot.devices.find((entry: { deviceId: string }) => entry.deviceId === controller.id).id;
-    const hostId = snapshot.devices.find((entry: { deviceId: string }) => entry.deviceId === host.id).id;
+    const [grant] = (await discovered).payload.grants;
+    assert.deepEqual(host.snapshot.payload.grants, [grant]);
     assert.equal((await controller.exchange('peer.signal', controller.signal(randomUUID(), 'offer'))).type, 'protocol.error');
-
-    const updates = Promise.all([controller.receive(), host.receive()]);
-    assert.equal((await request(path, { controllerId, hostId, workspaceId: workspace.id })).status, 201);
-    const [controllerUpdate, hostUpdate] = await updates;
-    const [grant] = controllerUpdate.payload.grants;
-    assert.deepEqual(hostUpdate.payload.grants, [grant]);
     assert.equal(grant.workspaceId, workspace.id);
     assert.equal((await host.exchange('peer.signal', host.signal(grant.id, 'offer'))).type, 'protocol.error');
 
@@ -265,7 +260,7 @@ test('LAN Macs can register, approve a workspace, and exchange signed peer signa
     assert.deepEqual((await incomingAnswer).payload, answer);
 
     const removed = controller.receive();
-    assert.deepEqual((await host.enroll([])).payload.grants, []);
+    assert.deepEqual((await host.enroll([workspace], false)).payload.grants, []);
     assert.deepEqual((await removed).payload.grants, []);
     assert.equal((await controller.exchange('peer.signal', controller.signal(grant.id, 'offer'))).type, 'protocol.error');
   } finally {
@@ -331,6 +326,56 @@ test('shared HTTP and WSS authorize controllers without registering execution de
     const error = once(rejectedSocket, 'error');
     assert.match(String((await error)[0]), /401/);
   } finally { socket?.terminate(); await harness.app.close(); }
+});
+
+test('a paired Cardputer discovers a Mac using the local listener as soon as hosting is enabled', { timeout: 10_000 }, async () => {
+  const { app, request, origin } = await serverFixture();
+  const sockets: WebSocket[] = [];
+  const url = origin.replace('http:', 'ws:');
+  const publicKey = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+  const send = (socket: WebSocket, deviceId: string, type: string, payload: object) => {
+    socket.send(JSON.stringify({ event: 'message', data: { type, payload, deviceId,
+      protocolVersion: '2', messageId: randomUUID(), sentAt: new Date().toISOString() } }));
+  };
+  const receive = async (socket: WebSocket) => {
+    const [frame] = await once(socket, 'message');
+    const response = JSON.parse(String(frame));
+    return response.data ?? response;
+  };
+  try {
+    const { body: pairing } = await request('/api/client-pairings', { ...input, role: 'controller' });
+    assert.equal((await request('/api/controller-approvals', { pairingId: pairing.pairingId, decision: 'approve', deviceIds: ['mac-a'] })).status, 201);
+    const { body: credential } = await request('/api/client-pairings/token', { pairingId: pairing.pairingId, deviceCode: pairing.deviceCode });
+    const controller = new WebSocket(url + '/ws/client-public', { headers: { Authorization: `Bearer ${credential.credential}` } });
+    sockets.push(controller);
+    assert.equal((await receive(controller)).type, 'controller.connected');
+    const initial = receive(controller);
+    send(controller, input.installationId, 'peer.enroll', { publicKey, workspaces: [] });
+    assert.deepEqual((await initial).payload.grants, []);
+
+    const host = new WebSocket(url + '/ws/client');
+    sockets.push(host);
+    await once(host, 'open');
+    const registered = receive(host);
+    send(host, 'mac-a', 'device.register', { name: 'Mac', appVersion: '1', platform: 'macOS', tools: ['codex'] });
+    assert.equal((await registered).type, 'device.registered');
+    const workspace = { id: 'workspace-' + randomUUID(), name: 'Project' };
+    const discovered = receive(controller);
+    const hosted = receive(host);
+    send(host, 'mac-a', 'peer.enroll', { publicKey, workspaces: [workspace], hostingEnabled: true });
+    const [route] = (await discovered).payload.grants;
+    assert.equal(route.host.id, 'mac-a');
+    assert.equal(route.workspaceId, workspace.id);
+    assert.equal(route.allowInternet, true);
+    assert.deepEqual((await hosted).payload.grants, [route]);
+
+    const removed = receive(controller);
+    send(host, 'mac-a', 'peer.enroll', { publicKey, workspaces: [], hostingEnabled: false });
+    assert.deepEqual((await removed).payload.grants, []);
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await app.close();
+  }
 });
 
 test('native probe pairs, restores a permanent credential and observes live revocation', { skip: !process.env.TERMRELAY_NATIVE_PROBE, timeout: 50_000 }, async () => {

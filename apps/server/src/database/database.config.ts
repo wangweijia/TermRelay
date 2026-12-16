@@ -2,6 +2,7 @@ import { SessionTodo1794096000000 } from './migrations/1794096000000-session-tod
 import { PeerAuthorization1794182400000 } from './migrations/1794182400000-peer-authorization';
 import { CardputerPeerAuthorization1794268800000 } from './migrations/1794268800000-cardputer-peer-authorization';
 import { PeerGrantKindCollation1794873600000 } from './migrations/1794873600000-peer-grant-kind-collation';
+import { RemovePeerApprovalView1794960000000 } from './migrations/1794960000000-remove-peer-approval-view';
 import { SessionAutoApprovePolicy1794009600000 } from './migrations/1794009600000-session-auto-approve-policy';
 import { TurnCommandConfirmation1793923200000 } from './migrations/1793923200000-turn-command-confirmation';
 import type { MysqlConnectionOptions } from 'typeorm/driver/mysql/MysqlConnectionOptions';
@@ -70,6 +71,7 @@ export function databaseOptions(): MysqlConnectionOptions {
       PeerAuthorization1794182400000,
       CardputerPeerAuthorization1794268800000,
       PeerGrantKindCollation1794873600000,
+      RemovePeerApprovalView1794960000000,
     ],
     entities: [
       DeviceEntity,

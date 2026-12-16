@@ -6,6 +6,7 @@
   "required": ["publicKey", "workspaces"],
   "properties": {
     "publicKey": { "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" },
+    "hostingEnabled": { "type": "boolean" },
     "workspaces": {
       "type": "array",
       "items": {

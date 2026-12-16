@@ -278,7 +278,7 @@ actor RemoteClient {
     func enrollPeer(_ enrollment: PeerEnrollment, server: String) async throws -> [PeerGrant] {
         guard serverURL == URL(string: server) else { throw URLError(.networkConnectionLost) }
         guard supportsPeer else {
-            throw AgentError.providerUnavailable("请先完成此 Mac 的设备授权")
+            throw AgentError.providerUnavailable("当前 Server 连接无法使用 P2P")
         }
         let response = try await requestReply(type: "peer.enroll", payload: enrollment)
         return try decodePeerGrants(response)
@@ -291,7 +291,7 @@ actor RemoteClient {
 
     private func decodePeerGrants(_ response: IncomingRelayEnvelope) throws -> [PeerGrant] {
         guard response.type == "peer.authorizations" else {
-            throw AgentError.protocolFailure("Server 返回了无效的跨网授权响应")
+            throw AgentError.protocolFailure("Server 返回了无效的 P2P 发现结果")
         }
         return try decodePayload(response.payload, as: PeerAuthorizationSnapshot.self).grants
     }

@@ -61,14 +61,9 @@ Mac 打包还使用 CMake 3.28+、Ninja 和 OpenSSL 3 构建跨网连接辅助�
 
 ### Mac 和 Cardputer Zero 跨网直连
 
-两台 Mac 可用 `ws://局域网服务器地址:3006/ws/client` 连接同一台 TermRelay Server，并在「设置 → 跨网连接」分别点击「登记此 Mac」。目标 Mac 在「设置 → 工作区」添加要授权的目录。从 Mac 打开「在 Web 管理授权」，在局域网 Server 的页面批准控制方向和工作区。仅登记一台时，页面也会显示这台设备。局域网审批保存在运行中的 Server 内，Server 重启后 Mac 会自动重新登记，工作区需要重新批准。
+在被控 Mac 的「设置 → 跨网连接」打开 P2P。连接同一个 TermRelay Server 的设备随后会发现这台 Mac。Mac 从工具栏打开「远程设备」，掌机从设备列表选择 Mac，再打开已有的 ACP 会话。关闭 P2P 后，传入直连会断开，该 Mac 会从 P2P 发现结果中移除。
 
-通过公网使用时，请连接支持设备授权的 `wss://` 地址，先在「设置 → 连接与交互」完成设备授权，再登记设备并在公网 Web 页面批准工作区。两个控制方向可独立批准。
-两台 Mac 都可以从主窗口工具栏打开「远程设备」，选择另一台 Mac 的工作区和已有的 ACP 会话。
-直连窗口可读近期消息、发文字、停止当前轮次、调整会话提供的配置，以及处理单次审批。
-信令和授权依赖 Server，直连使用 WebRTC Data Channel。部分网络会阻断对等连接，目前未配置 TURN 中继。
-
-掌机需另行获得目标 Mac 的设备授权和工作区授权，详见 [Cardputer Zero 验收步骤](apps/cardputerzero/README.md#跨网授权和直连验证)。
+局域网 Mac 可以连接 `ws://局域网服务器地址:3006/ws/client`，掌机继续使用同一个 Server 的公网 WSS。P2P 可读近期消息、发文字和停止轮次，Mac 直连窗口还支持调整会话配置及处理单次工具审批。部分网络会阻断 WebRTC Data Channel，目前未配置 TURN 中继。详见 [Cardputer Zero 验收步骤](apps/cardputerzero/README.md#跨网直连)。
 
 ### 会话操作
 

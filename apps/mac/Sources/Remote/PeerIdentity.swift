@@ -9,6 +9,7 @@ struct PeerWorkspace: Codable, Sendable, Equatable {
 struct PeerEnrollment: Codable, Sendable, Equatable {
     let publicKey: String
     let workspaces: [PeerWorkspace]
+    let hostingEnabled: Bool
 }
 
 struct PeerGrant: Decodable, Identifiable, Sendable {
@@ -23,6 +24,7 @@ struct PeerGrant: Decodable, Identifiable, Sendable {
     let workspaceName: String
     let controller: Device
     let host: Device
+    var allowInternet: Bool? = nil
 }
 
 struct PeerAuthorizationSnapshot: Decodable, Sendable {

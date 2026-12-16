@@ -328,13 +328,19 @@ private:
         snapshot_.has_credential = !stored_.credential.empty();
         if (state != State::Connected) {
             snapshot_.peer_registration = PeerRegistration::Unavailable;
-            snapshot_.peer_grants = 0;
+            if (!snapshot_.peer_devices.empty()) {
+                snapshot_.peer_devices.clear();
+                ++listing_.revision;
+            }
         }
     }
-    void publish_peer_registration(PeerRegistration state, unsigned grants = 0) {
+    void publish_peer_registration(PeerRegistration state, std::vector<std::string> devices = {}) {
         std::lock_guard lock(mutex_);
         snapshot_.peer_registration = state;
-        snapshot_.peer_grants = grants;
+        if (snapshot_.peer_devices != devices) {
+            snapshot_.peer_devices = std::move(devices);
+            ++listing_.revision;
+        }
     }
     bool wait(std::chrono::milliseconds delay) {
         std::unique_lock lock(mutex_);
@@ -689,7 +695,12 @@ private:
                             peer_grants = grants;
 #endif
                             enrollment_id.clear();
-                            publish_peer_registration(PeerRegistration::Registered, static_cast<unsigned>(grants.size()));
+                            std::vector<std::string> devices;
+                            for (const auto& route : grants) {
+                                const auto id = route.at("host").at("id").get<std::string>();
+                                if (std::find(devices.begin(), devices.end(), id) == devices.end()) devices.push_back(id);
+                            }
+                            publish_peer_registration(PeerRegistration::Registered, std::move(devices));
                         }
                     } else if (confirmed && type == "protocol.error" && !enrollment_id.empty()
                                && message.at("payload").value("relatedMessageId", "") == enrollment_id) {

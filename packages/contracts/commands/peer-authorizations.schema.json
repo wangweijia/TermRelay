@@ -15,6 +15,7 @@
           "id": { "type": "string", "format": "uuid" },
           "workspaceId": { "type": "string", "maxLength": 128 },
           "workspaceName": { "type": "string", "maxLength": 128 },
+          "allowInternet": { "type": "boolean" },
           "controller": { "$ref": "#/$defs/device" },
           "host": { "$ref": "#/$defs/device" }
         },

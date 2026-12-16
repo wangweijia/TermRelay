@@ -6,7 +6,6 @@ import { copyText, selectCopyText } from '../clipboard';
 import { activeCredentials, activeKeys, availableTargets } from '../settings';
 import type { AITarget, ClientCredentialSummary, ProjectKey } from '../settings';
 import ControllerAuthorizations from '../components/ControllerAuthorizations.vue';
-import PeerAuthorizations from '../components/PeerAuthorizations.vue';
 
 const targets = ref<AITarget[]>([]);
 const targetsLoading = ref(false);
@@ -152,12 +151,6 @@ async function toggleNotifications() {
   finally { notificationBusy.value = false; }
 }
 function beforeUnload(event: BeforeUnloadEvent) { if (generated.value && !saved.value) event.preventDefault(); }
-function showPeerAuthorizations() {
-  const section = document.getElementById('peer-authorizations');
-  section?.focus({ preventScroll: true });
-  section?.scrollIntoView({ block: 'start' });
-}
-
 onBeforeRouteLeave(() => !generated.value || saved.value || window.confirm('Key 只显示一次。确定离开？未保存时需要重新生成。'));
 onMounted(() => {
   void refresh();
@@ -178,7 +171,6 @@ onBeforeUnmount(() => {
   <main class="settings-page">
     <div class="settings-page-heading">
       <div><h1>配置</h1><p>管理调用凭据、可用设备与通知。</p></div>
-      <a class="settings-jump" href="#peer-authorizations" @click.prevent="showPeerAuthorizations">设备跨网授权 ↓</a>
     </div>
     <div class="settings-grid">
     <section class="settings-card settings-ai">
@@ -235,8 +227,7 @@ onBeforeUnmount(() => {
       <p v-if="notificationsLoading && !notifications" class="settings-empty" role="status">正在读取通知配置…</p>
       <div v-if="notifications" class="notification-setting"><div><strong>{{ !notifications.configured ? '服务未配置' : notifications.enabled ? '已开启' : '已关闭' }}</strong><small v-if="!notifications.configured">请在 Server 环境中配置 Bark 服务。</small></div><button role="switch" :aria-checked="notifications.enabled" aria-label="审批通知" :disabled="notificationsLoading || notificationBusy || (!notifications.configured && !notifications.enabled)" @click="toggleNotifications">{{ notificationBusy ? '保存中…' : notifications.enabled ? '关闭通知' : '开启通知' }}</button></div>
     </section>
-    <ControllerAuthorizations @show-peer-authorizations="showPeerAuthorizations" />
-    <PeerAuthorizations />
+    <ControllerAuthorizations />
     </div>
   </main>
 </template>
@@ -245,9 +236,6 @@ onBeforeUnmount(() => {
 .settings-page { width: 100%; max-width: 1160px; margin: 0 auto; padding: 32px clamp(16px, 3vw, 36px); overflow: auto; flex: 1; min-height: 0; }
 .settings-page-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
 .settings-page-heading h1 { font-size: 24px; letter-spacing: -.03em; }
-.settings-jump { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; border: 1px solid #344251; border-radius: 7px; background: #19222c; color: #cce9dc; font-size: 13px; text-decoration: none; }
-.settings-jump:hover { border-color: #72e0a5; }
-.settings-jump:focus-visible { outline: 2px solid #72e0a5; outline-offset: 3px; }
 .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .settings-keys { grid-column: 1; grid-row: 1 / 3; }
 .settings-ai { grid-column: 2; grid-row: 1; }

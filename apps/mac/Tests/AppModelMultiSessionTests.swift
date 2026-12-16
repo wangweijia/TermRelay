@@ -73,7 +73,7 @@ final class AppModelMultiSessionTests: XCTestCase {
         model.setWorkspaceRemoteStart(true, for: model.workingDirectory)
         XCTAssertEqual(model.remoteStartDirectories, [model.workingDirectory.resolvingSymlinksInPath()])
         let workspace = try XCTUnwrap(model.remoteWorkspaceIDs.first)
-        XCTAssertEqual(model.peerEnrollmentWorkspaces.map(\.id), [workspace])
+        XCTAssertTrue(model.peerEnrollmentWorkspaces.isEmpty)
         let authorized = RemoteSessionStart(commandID: id, sessionID: id, workspaceID: workspace,
             toolKey: "shell", runtimeMode: "pty", displayName: "Remote", rows: 24, columns: 80)
         let created = await model.startRemoteSession(authorized)
@@ -95,7 +95,7 @@ final class AppModelMultiSessionTests: XCTestCase {
     }
 
     @MainActor
-    func testRestoringWorkspaceSettingsKeepsOnlyDirectoriesAuthorizedInTheSharedList() throws {
+    func testRestoringWorkspaceSettingsDoesNotEnablePeerHosting() throws {
         let suite = "AppModelRestoreWorkspaceSettings-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -116,10 +116,17 @@ final class AppModelMultiSessionTests: XCTestCase {
 
         let model = AppModel(defaults: defaults)
         XCTAssertEqual(model.remoteStartDirectories.map(\.path), [authorizedPath])
-        XCTAssertEqual(model.peerEnrollmentWorkspaces.map(\.id), [authorizedID])
+        XCTAssertTrue(model.peerEnrollmentWorkspaces.isEmpty)
 
         let directory = try XCTUnwrap(model.remoteStartDirectories.first)
+        model.peerHostingEnabled = true
+        let discovered = model.peerEnrollmentWorkspaces.map(\.id)
+        XCTAssertEqual(discovered.count, 1)
+        XCTAssertFalse(discovered.contains(authorizedID))
+        XCTAssertFalse(discovered.contains(peerOnlyID))
         model.setWorkspaceRemoteStart(false, for: directory)
+        XCTAssertEqual(AppModel(defaults: defaults).peerEnrollmentWorkspaces.map(\.id), discovered)
+        model.peerHostingEnabled = false
         XCTAssertTrue(AppModel(defaults: defaults).peerEnrollmentWorkspaces.isEmpty)
     }
 

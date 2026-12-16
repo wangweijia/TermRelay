@@ -15,7 +15,7 @@ struct Snapshot {
     unsigned device_count = 0;
     bool has_credential = false;
     PeerRegistration peer_registration = PeerRegistration::Unavailable;
-    unsigned peer_grants = 0;
+    std::vector<std::string> peer_devices;
 };
 struct DeviceSummary { std::string id, name, status, platform; };
 struct SessionSummary { std::string id, device_id, workspace_id, tool_key, name, runtime_mode, status; };

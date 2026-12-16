@@ -189,7 +189,6 @@ struct PeerWorkbenchView: View {
                 Label(connectionLabel, systemImage: workbench.connection == .direct ? "link.circle.fill" : "link")
                     .foregroundStyle(workbench.connection == .direct ? Color.green : Color.secondary)
                 Spacer()
-                Button("管理授权") { app.openPeerManagement() }
             }
             .padding(14)
 
@@ -220,11 +219,11 @@ struct PeerWorkbenchView: View {
                     }
                 }
             } else if app.outgoingPeerGrants.isEmpty {
-                ContentUnavailableView("暂无远端工作区授权", systemImage: "macbook",
-                                       description: Text("在两台 Mac 的设置中登记设备，再通过网页批准控制方向和工作区。"))
+                ContentUnavailableView("未发现开启 P2P 的 Mac", systemImage: "macbook",
+                                       description: Text("在被控 Mac 的「跨网连接」设置中打开 P2P，并让两端连接同一个服务。"))
             } else {
                 ContentUnavailableView(connectionLabel, systemImage: "point.3.connected.trianglepath.dotted",
-                                       description: Text("选择已授权的 Mac 工作区以打开远端会话。"))
+                                       description: Text("选择 Mac 的工作区以打开远端会话。"))
             }
 
             if let message = workbench.message {
