@@ -111,6 +111,15 @@ Git 远端地址、原始错误与凭据留在本机；不支持交互式认证�
 `tool.usage.request` / `tool.usage.result` 转发，只返回额度、重置时间及请求计数，不传账户身份或 CLI 凭据，
 不写数据库或会话日志。断开设备连接会终止待处理查询。
 
+Mac 跨网直连的第一阶段负责设备登记、工作区授权和信令。每台 Mac 独立通过已认证的
+`/ws/client-public` 提交 Ed25519 公钥和本机允许的工作区。私钥保存在 Keychain，工作区只上传不透明 ID
+和显示名称。Web 通过现有 Access 登录批准单向的控制授权，可在被控设备离线时操作。
+批准账号必须与两台设备的公网授权账号一致。撤销授权、撤销设备凭据或移除工作区后，Server 拒绝后续信令。
+
+`peer.signal` 经 Server 转发签名后的 WebRTC offer / answer。Server 按控制授权核对角色、公钥、协商 ID 和时效。
+下一阶段由 Mac 建立 Data Channel，校验对端签名和本机工作区范围，并在授权撤销后关闭通道。
+会话快照、实时 PTY / ACP 和原生远控界面仍待接入。
+
 Mac 普通 ACP 会话提供实验性的“共享预览与对话”原生面板。
 `PreviewSharingController` 负责启动与停止所属 Node helper、校验固定会话 / 设备 / 工作区绑定，
 并通过仅 loopback 的管理 API 展示反馈、自动派发排队任务及同步执行状态；会话结束与 App 退出时联动关闭。

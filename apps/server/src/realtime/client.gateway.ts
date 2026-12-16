@@ -1,5 +1,5 @@
 import { AttachmentsService } from '../sessions/attachments.service';
-import { Logger, Optional } from '@nestjs/common';
+import { HttpException, Logger, Optional } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import type WebSocket from 'ws';
 import { ClientConnectionAuthorizations } from '../client-auth/client-connection-authorizations';
 import { ControllerConnections } from '../client-auth/controller-connections';
+import { PeerAccessService } from '../client-auth/peer-access.service';
 import { SessionsService } from '../sessions/sessions.service';
 import { ShortcutsService } from '../shortcuts/shortcuts.service';
 import { FilePreviewService } from '../sessions/file-preview.service';
@@ -78,6 +79,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @Optional() private readonly controllers?: ControllerConnections,
     @Optional() private readonly workspaceGit?: WorkspaceGitService,
     @Optional() private readonly toolUsage?: ToolUsageService,
+    @Optional() private readonly peerAccess?: PeerAccessService,
   ) {}
 
   handleConnection(client: WebSocket): void {
@@ -184,6 +186,31 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       )
     ) {
       this.rejectUnregistered(client, result.message.envelope.messageId);
+      return;
+    }
+
+    if (result.message.type === 'peer.enroll' || result.message.type === 'peer.signal') {
+      const { envelope } = result.message;
+      const authorization = this.authorizations?.get(client);
+      const device = this.registry.getDevice(envelope.deviceId);
+      if (!this.isPublicGateway || !authorization || !this.peerAccess || device?.platform !== 'macOS') {
+        this.rejectUnregistered(client, envelope.messageId);
+        return;
+      }
+      try {
+        if (result.message.type === 'peer.enroll') {
+          await this.peerAccess.enroll(client, authorization, device.name, result.message.envelope.payload, envelope.messageId);
+        } else {
+          await this.peerAccess.relaySignal(client, authorization, result.message.envelope.payload);
+        }
+      } catch (error: unknown) {
+        if (error instanceof HttpException && error.getStatus() < 500) {
+          this.sendProtocolError(client, 'conflict', error.message, envelope.messageId);
+        } else {
+          this.logger.warn('Peer authorization or signaling is unavailable.');
+          this.sendProtocolError(client, 'internal_error', 'Peer connection service unavailable.', envelope.messageId);
+        }
+      }
       return;
     }
 
@@ -450,9 +477,9 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   private async handleSessionEvent(
     client: WebSocket,
-    message: Exclude<
+    message: Extract<
       ValidClientMessage,
-      { type: 'ai.capabilities' | 'ai.update' | 'device.register' | 'device.heartbeat' | 'command.ack' | 'attachment.result' | 'file.preview.result' | 'workspace.git.access' | 'workspace.git.result' | 'tool.usage.result' | 'session.sync' | 'session.todo' | 'session.history.list' | 'session.history.request' | 'session.history.delete' | 'shortcut.catalog' | 'shortcut.run.update' | 'shortcut.run.input.ack' }
+      { type: 'workspace.registered' | 'session.started' | 'session.ended' | 'terminal.output' | 'tool.event' }
     >,
   ): Promise<void> {
     const { envelope } = message;

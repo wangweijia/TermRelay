@@ -20,6 +20,8 @@ import { DevicesModule } from '../devices/devices.module';
 import { SessionsModule } from '../sessions/sessions.module';
 import { CommandRelayModule } from '../realtime/command-relay.module';
 import { ControllerConversationService } from './controller-conversation.service';
+import { PeerAccessController } from './peer-access.controller';
+import { PeerAccessService } from './peer-access.service';
 
 @Module({
   imports: [DevicesModule, SessionsModule, CommandRelayModule],
@@ -28,6 +30,7 @@ import { ControllerConversationService } from './controller-conversation.service
     ClientApprovalsController,
     DeviceCredentialsController,
     ControllerManagementController,
+    PeerAccessController,
   ],
   providers: [
     ClientAuthRepository,
@@ -39,6 +42,7 @@ import { ControllerConversationService } from './controller-conversation.service
     ControllerAuthRepository,
     ControllerConnections,
     ControllerConversationService,
+    PeerAccessService,
     { provide: CONTROLLER_AUTH_STORE, useExisting: ControllerAuthRepository },
     { provide: CLIENT_AUTH_STORE, useExisting: ClientAuthRepository },
     {
@@ -49,7 +53,7 @@ import { ControllerConversationService } from './controller-conversation.service
       }),
     },
   ],
-  exports: [ClientAuthService, ClientConnectionAuthorizations, ControllerAuthService, ControllerConnections],
+  exports: [ClientAuthService, ClientConnectionAuthorizations, ControllerAuthService, ControllerConnections, PeerAccessService],
 })
 export class ClientAuthModule {}
 

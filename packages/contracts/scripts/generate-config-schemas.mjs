@@ -72,8 +72,23 @@ const filePreviewSchemas = [
   ['workspaceGitResultSchema', 'events/workspace-git-result'],
   ['toolUsageRequestSchema', 'commands/tool-usage-request'],
   ['toolUsageResultSchema', 'events/tool-usage-result'],
+  ['peerEnrollSchema', 'events/peer-enroll'],
+  ['peerSignalSchema', 'events/peer-signal'],
+  ['peerAuthorizationsSchema', 'commands/peer-authorizations'],
 ];
 const filePreviewTypes = `export type WorkspaceGitAccess = 'off' | 'read' | 'write';
+export interface PeerWorkspace { id: string; name: string; }
+export interface PeerEnrollPayload { publicKey: string; workspaces: PeerWorkspace[]; }
+export interface PeerSignalPayload {
+  grantId: string; connectionId: string; kind: 'offer' | 'answer'; issuedAt: number; sdp: string; signature: string;
+}
+export interface PeerDevice { id: string; name: string; publicKey: string; }
+export interface PeerGrant {
+  id: string; workspaceId: string; workspaceName: string; controller: PeerDevice; host: PeerDevice;
+}
+export interface PeerAuthorizationsPayload { relatedMessageId?: string; grants: PeerGrant[]; }
+export interface PeerEnrollmentSummary { id: string; deviceId: string; name: string; workspaces: PeerWorkspace[]; }
+export interface PeerManagementSnapshot { devices: PeerEnrollmentSummary[]; grants: PeerGrant[]; }
 export type ToolUsageProvider = 'codex' | 'copilot';
 export interface ToolUsageRequestPayload { requestId: string; provider: ToolUsageProvider; }
 export interface ToolUsageWindow {

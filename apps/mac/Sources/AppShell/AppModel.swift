@@ -85,6 +85,9 @@ final class AppModel: ObservableObject {
             defaults.set(serverURL, forKey: Keys.serverURL)
             pairingTask?.cancel()
             refreshClientAuthorizationState()
+            peerGrants = []
+            peerRegistered = false
+            peerError = nil
         }
     }
 
@@ -94,6 +97,12 @@ final class AppModel: ObservableObject {
     private let credentialStore: any CredentialStoring
     private let pairingClient: ClientPairingClient
     private var remoteClient: RemoteClient?
+    @Published private(set) var peerWorkspacePaths: [String] = []
+    @Published private(set) var peerGrants: [PeerGrant] = []
+    @Published private(set) var peerRegistered = false
+    @Published private(set) var peerError: String?
+    private var peerEnrollmentTask: Task<Void, Never>?
+    private var peerEnrollmentRequested = false
     private var remoteSessionWorkspaces: [UUID: (id: String, directory: URL)] = [:]
     private var pendingAutoApproveSync: [UUID: Int] = [:]
     private var connectionStarted = false
@@ -119,6 +128,7 @@ final class AppModel: ObservableObject {
         self.credentialStore = credentialStore
         self.pairingClient = pairingClient
         self.quickActionStore = quickActionStore
+        peerWorkspacePaths = defaults.stringArray(forKey: Keys.peerWorkspacePaths) ?? []
         remoteWorkspaceIDs = Set(defaults.stringArray(forKey: "remoteWorkspaceIDs") ?? [])
         aiServiceEnabled = defaults.bool(forKey:"aiServiceEnabled")
         aiWorkingDirectory = defaults.string(forKey:"aiWorkingDirectory") ?? ""
@@ -157,9 +167,12 @@ final class AppModel: ObservableObject {
                         Task { await self.aiRuntime.connected(); await self.publishAICapabilities() }
                         self.refreshOpenGitProjects(force: true)
                         self.syncRemoteState()
+                        self.syncPeerEnrollment()
                         self.publishQuickActions()
                         Task { await self.refreshCopilotHistory() }
                     } else if state == .offline || state == .connecting {
+                        self.peerRegistered = false
+                        self.peerGrants = []
                         Task {
                             let externalIDs = self.sessions.filter({$0.projectID != nil}).map(\.id)
                             await self.aiRuntime.disconnected()
@@ -210,6 +223,12 @@ final class AppModel: ObservableObject {
             },
             sessionStartHandler: { [weak self] request in
                 await self?.startRemoteSession(request) ?? .rejected("app_unavailable", "Mac App is shutting down.")
+            },
+            peerAuthorizationHandler: { [weak self] grants in
+                Task { @MainActor [weak self] in
+                    guard let self, self.peerRegistered else { return }
+                    self.peerGrants = grants
+                }
             }
         )
     }
@@ -332,6 +351,84 @@ final class AppModel: ObservableObject {
 
     func useDefaultPublicServer() {
         serverURL = "wss://termrelay.example.com/ws/client-public"
+    }
+
+    var canRegisterPeerDevice: Bool {
+        serverURL.hasPrefix("wss://") && isPublicClientURL(serverURL) && connectionState == .connected
+    }
+
+    func registerPeerDevice() {
+        guard canRegisterPeerDevice, let account = clientCredentialAccount(for: serverURL) else { return }
+        defaults.set(true, forKey: account + ".peer-enrolled")
+        syncPeerEnrollment()
+    }
+
+    func openPeerManagement() {
+        guard let server = URL(string: serverURL),
+              let url = try? ClientPairingClient.apiURL(serverWebSocketURL: server, path: "/settings"),
+              var destination = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        destination.queryItems = [URLQueryItem(name: "peerDevice", value: deviceID.uuidString.lowercased())]
+        destination.fragment = "peer-authorizations"
+        if let url = destination.url { NSWorkspace.shared.open(url) }
+    }
+
+    func choosePeerWorkspace() {
+        guard peerWorkspacePaths.count < 32 else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "允许此工作区"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        guard !peerWorkspacePaths.contains(path) else { return }
+        peerWorkspacePaths.append(path)
+        persistPeerWorkspaces()
+    }
+
+    func removePeerWorkspace(_ path: String) {
+        peerWorkspacePaths.removeAll { $0 == path }
+        persistPeerWorkspaces()
+    }
+
+    private func persistPeerWorkspaces() {
+        defaults.set(peerWorkspacePaths, forKey: Keys.peerWorkspacePaths)
+        syncPeerEnrollment()
+    }
+
+    private func syncPeerEnrollment() {
+        guard canRegisterPeerDevice, let account = clientCredentialAccount(for: serverURL),
+              defaults.bool(forKey: account + ".peer-enrolled"), let remoteClient else { return }
+        peerEnrollmentRequested = true
+        guard peerEnrollmentTask == nil else { return }
+        peerEnrollmentTask = Task { [weak self] in
+            guard let self else { return }
+            defer { peerEnrollmentTask = nil }
+            while peerEnrollmentRequested, canRegisterPeerDevice {
+                peerEnrollmentRequested = false
+                let server = serverURL
+                guard let account = clientCredentialAccount(for: server),
+                      defaults.bool(forKey: account + ".peer-enrolled") else { return }
+                do {
+                    let identity = try PeerIdentity.load(account: account, store: credentialStore)
+                    let workspaces = peerWorkspacePaths.map { path in
+                        let url = URL(fileURLWithPath: path, isDirectory: true)
+                        let name = url.lastPathComponent.isEmpty ? "工作区" : url.lastPathComponent
+                        return PeerWorkspace(id: workspaceID(for: url), name: String(name.prefix(128)))
+                    }
+                    let grants = try await remoteClient.enrollPeer(PeerEnrollment(publicKey: identity.publicKey, workspaces: workspaces))
+                    if server == serverURL && canRegisterPeerDevice {
+                        peerRegistered = true
+                        peerError = nil
+                        peerGrants = grants
+                    }
+                } catch {
+                    if server == serverURL && canRegisterPeerDevice {
+                        peerError = error.localizedDescription
+                    }
+                }
+            }
+        }
     }
 
     func authorizeClient() {
@@ -1416,6 +1513,7 @@ final class AppModel: ObservableObject {
     private enum Keys {
         static let serverURL = "serverURL"
         static let workspaceIDs = "workspaceIDs"
+        static let peerWorkspacePaths = "peerWorkspacePaths"
         static let proxyConfigurations = "toolProxyConfigurations"
         static let toolExecutablePaths = "toolExecutablePaths"
         static let acpSendShortcut = "acpSendShortcut"

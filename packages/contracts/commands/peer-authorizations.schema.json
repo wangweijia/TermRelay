@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/peer-authorizations.schema.json",
+  "title": "peer.authorizations payload",
+  "type": "object",
+  "required": ["grants"],
+  "properties": {
+    "relatedMessageId": { "type": "string", "format": "uuid" },
+    "grants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "workspaceId", "workspaceName", "controller", "host"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "workspaceId": { "type": "string", "maxLength": 128 },
+          "workspaceName": { "type": "string", "maxLength": 128 },
+          "controller": { "$ref": "#/$defs/device" },
+          "host": { "$ref": "#/$defs/device" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "device": {
+      "type": "object",
+      "required": ["id", "name", "publicKey"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "publicKey": { "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

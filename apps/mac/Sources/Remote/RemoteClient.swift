@@ -12,6 +12,7 @@ actor RemoteClient {
     typealias ToolUsageHandler = @Sendable (UUID, ToolUsageProvider) async -> RelayToolUsageResult
     typealias AIHandler = @Sendable (String, JSONValue) async -> Void
     typealias SessionStartHandler = @Sendable (RemoteSessionStart) async -> RemoteCommandResult
+    typealias PeerAuthorizationHandler = @Sendable ([PeerGrant]) -> Void
 
     private let deviceID: UUID
     private let stateHandler: StateHandler
@@ -26,6 +27,7 @@ actor RemoteClient {
     private let toolUsageHandler: ToolUsageHandler
     private let aiHandler: AIHandler
     private let sessionStartHandler: SessionStartHandler
+    private let peerAuthorizationHandler: PeerAuthorizationHandler
     private var sessionStarts: [UUID: (RemoteSessionStart, Task<RemoteCommandResult, Never>)] = [:]
     private var externalSessions = Set<UUID>()
     private var serverURL: URL?
@@ -52,8 +54,8 @@ actor RemoteClient {
     private var sessionsAwaitingSync = Set<UUID>()
     private var sessionsFinalizingSync = Set<UUID>()
     private var sessionsWithLocalGap = Set<UUID>()
-    private var historyRequests: [UUID: CheckedContinuation<IncomingRelayEnvelope, Error>] = [:]
-    private var historyTimeouts: [UUID: Task<Void, Never>] = [:]
+    private var pendingReplies: [UUID: CheckedContinuation<IncomingRelayEnvelope, Error>] = [:]
+    private var replyTimeouts: [UUID: Task<Void, Never>] = [:]
     private let syncEveryEventCount = 64
     private let outbox: RelayOutboxStore
 
@@ -73,6 +75,7 @@ actor RemoteClient {
         },
         aiHandler: @escaping AIHandler = { _, _ in },
         sessionStartHandler: @escaping SessionStartHandler = { _ in .rejected("unavailable", "Remote creation is unavailable") },
+        peerAuthorizationHandler: @escaping PeerAuthorizationHandler = { _ in },
         outboxDirectory: URL? = nil
     ) {
         self.deviceID = deviceID
@@ -88,6 +91,7 @@ actor RemoteClient {
         self.toolUsageHandler = toolUsageHandler
         self.aiHandler = aiHandler
         self.sessionStartHandler = sessionStartHandler
+        self.peerAuthorizationHandler = peerAuthorizationHandler
         outbox = RelayOutboxStore(deviceID: deviceID, directory: outboxDirectory)
         let recovered = (try? outbox.load()) ?? []
         for event in recovered {
@@ -117,7 +121,7 @@ actor RemoteClient {
 
     func disconnect() {
         discardExternalEvents()
-        failHistoryRequests(URLError(.networkConnectionLost))
+        failPendingReplies(URLError(.networkConnectionLost))
         shouldRun = false
         generation += 1
         registered = false
@@ -177,14 +181,14 @@ actor RemoteClient {
         repeat {
             var payload: [String: JSONValue] = cursor.map { ["cursor": .string($0)] } ?? [:]
             if scope != "copilot" { payload["scope"] = .string(scope) }
-            let response = try await requestHistory(type: "session.history.list", payload: payload)
+            let response = try await requestReply(type: "session.history.list", payload: payload)
             guard response.type == "session.history.listed",
                   let object = response.payload.object,
                   let sessions = object["sessions"]?.array,
                   let hasMore = object["hasMore"]?.bool else {
                 throw AgentError.protocolFailure("Server 返回的历史会话列表无效")
             }
-            result += try sessions.map { try decodeHistory($0, as: RelayHistorySession.self) }
+            result += try sessions.map { try decodePayload($0, as: RelayHistorySession.self) }
             if !hasMore { return result }
             guard let nextCursor = object["nextCursor"]?.string,
                   seen.insert(nextCursor).inserted else {
@@ -203,7 +207,7 @@ actor RemoteClient {
         repeat {
             var payload: [String: JSONValue] = ["limit": .number(20)]
             if let beforeSeq { payload["beforeSeq"] = .number(Double(beforeSeq)) }
-            let response = try await requestHistory(
+            let response = try await requestReply(
                 type: "session.history.request",
                 sessionId: sessionID.uuidString.lowercased(),
                 payload: payload
@@ -215,7 +219,7 @@ actor RemoteClient {
                   let hasMore = object["hasMore"]?.bool else {
                 throw AgentError.protocolFailure("Server 返回的会话历史无效")
             }
-            let page = try items.map { try decodeHistory($0, as: RelayHistoryEvent.self) }
+            let page = try items.map { try decodePayload($0, as: RelayHistoryEvent.self) }
             guard !hasMore || (page.first.map { $0.seq < (beforeSeq ?? Int.max) } == true) else {
                 throw AgentError.protocolFailure("Server 历史分页没有推进")
             }
@@ -228,10 +232,10 @@ actor RemoteClient {
     }
 
     func deleteCopilotHistory(sessionID: UUID, purge: Bool) async throws {
-        let response = try await requestHistory(
+        let response = try await requestReply(
             type: "session.history.delete",
             sessionId: sessionID.uuidString.lowercased(),
-            payload: ["purge": .bool(purge)]
+            payload: ["purge": JSONValue.bool(purge)]
         )
         guard response.type == "session.history.deleted",
               response.sessionId?.caseInsensitiveCompare(sessionID.uuidString) == .orderedSame,
@@ -240,45 +244,56 @@ actor RemoteClient {
         }
     }
 
-    private func decodeHistory<T: Decodable>(_ value: JSONValue, as type: T.Type) throws -> T {
+    private func decodePayload<T: Decodable>(_ value: JSONValue, as type: T.Type) throws -> T {
         try JSONDecoder().decode(type, from: JSONEncoder().encode(value))
     }
 
-    private func requestHistory(
+    func enrollPeer(_ enrollment: PeerEnrollment) async throws -> [PeerGrant] {
+        guard serverURL?.scheme == "wss", serverURL?.path == "/ws/client-public", credential != nil else {
+            throw AgentError.providerUnavailable("跨网设备需要已授权的公网连接")
+        }
+        let response = try await requestReply(type: "peer.enroll", payload: enrollment)
+        guard response.type == "peer.authorizations" else {
+            throw AgentError.protocolFailure("Server 返回了无效的跨网授权响应")
+        }
+        return try decodePayload(response.payload, as: PeerAuthorizationSnapshot.self).grants
+    }
+
+    private func requestReply<Payload: Encodable & Sendable>(
         type: String,
         sessionId: String? = nil,
-        payload: [String: JSONValue]
+        payload: Payload
     ) async throws -> IncomingRelayEnvelope {
-        guard registered else { throw AgentError.providerUnavailable("先连接 Server 才能读取历史会话") }
+        guard registered else { throw AgentError.providerUnavailable("请先连接 TermRelay Server") }
         let id = UUID()
         return try await withCheckedThrowingContinuation { continuation in
-            historyRequests[id] = continuation
+            pendingReplies[id] = continuation
             Task {
                 do {
                     try await sendRaw(type: type, sessionId: sessionId, messageId: id, payload: payload)
-                    if historyRequests[id] != nil {
-                        historyTimeouts[id] = Task {
+                    if pendingReplies[id] != nil {
+                        replyTimeouts[id] = Task {
                             try? await Task.sleep(for: .seconds(20))
                             guard !Task.isCancelled else { return }
-                            historyTimeouts.removeValue(forKey: id)
-                            historyRequests.removeValue(forKey: id)?.resume(
-                                throwing: AgentError.protocolFailure("读取 Server 会话历史超时")
+                            replyTimeouts.removeValue(forKey: id)
+                            pendingReplies.removeValue(forKey: id)?.resume(
+                                throwing: AgentError.protocolFailure("等待 Server 响应超时")
                             )
                         }
                     }
                 } catch {
-                    historyTimeouts.removeValue(forKey: id)?.cancel()
-                    historyRequests.removeValue(forKey: id)?.resume(throwing: error)
+                    replyTimeouts.removeValue(forKey: id)?.cancel()
+                    pendingReplies.removeValue(forKey: id)?.resume(throwing: error)
                 }
             }
         }
     }
 
-    private func failHistoryRequests(_ error: Error) {
-        for timeout in historyTimeouts.values { timeout.cancel() }
-        historyTimeouts.removeAll()
-        for pending in historyRequests.values { pending.resume(throwing: error) }
-        historyRequests.removeAll()
+    private func failPendingReplies(_ error: Error) {
+        for timeout in replyTimeouts.values { timeout.cancel() }
+        replyTimeouts.removeAll()
+        for pending in pendingReplies.values { pending.resume(throwing: error) }
+        pendingReplies.removeAll()
     }
 
     private var todoSnapshots: [UUID: SessionTodo] = [:]
@@ -435,7 +450,7 @@ actor RemoteClient {
             let task = URLSession.shared.webSocketTask(with: request)
             socket = task
             registered = false
-            failHistoryRequests(URLError(.networkConnectionLost))
+            failPendingReplies(URLError(.networkConnectionLost))
             announcedSessions.removeAll()
             task.resume()
 
@@ -491,11 +506,11 @@ actor RemoteClient {
         }
         if let related = envelope.payload.object?["relatedMessageId"]?.string,
            let id = UUID(uuidString: related),
-           let pending = historyRequests.removeValue(forKey: id) {
-            historyTimeouts.removeValue(forKey: id)?.cancel()
+           let pending = pendingReplies.removeValue(forKey: id) {
+            replyTimeouts.removeValue(forKey: id)?.cancel()
             if envelope.type == "protocol.error" {
                 pending.resume(throwing: AgentError.protocolFailure(
-                    envelope.payload.object?["message"]?.string ?? "Server 拒绝了历史请求"
+                    envelope.payload.object?["message"]?.string ?? "Server 拒绝了请求"
                 ))
             } else {
                 pending.resume(returning: envelope)
@@ -504,6 +519,12 @@ actor RemoteClient {
         }
         if envelope.type == "client.authorization-revoked" {
             invalidateAuthorization()
+            return
+        }
+        if envelope.type == "peer.authorizations", registered, serverURL?.path == "/ws/client-public" {
+            if let snapshot = try? decodePayload(envelope.payload, as: PeerAuthorizationSnapshot.self) {
+                peerAuthorizationHandler(snapshot.grants)
+            }
             return
         }
         if envelope.type == "device.registered" {

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/peer-enroll.schema.json",
+  "title": "peer.enroll payload",
+  "type": "object",
+  "required": ["publicKey", "workspaces"],
+  "properties": {
+    "publicKey": { "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" },
+    "workspaces": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^workspace-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

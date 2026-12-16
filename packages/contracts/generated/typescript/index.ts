@@ -1811,6 +1811,18 @@ export const shortcutRunInputAckSchema = {
 } as const;
 
 export type WorkspaceGitAccess = 'off' | 'read' | 'write';
+export interface PeerWorkspace { id: string; name: string; }
+export interface PeerEnrollPayload { publicKey: string; workspaces: PeerWorkspace[]; }
+export interface PeerSignalPayload {
+  grantId: string; connectionId: string; kind: 'offer' | 'answer'; issuedAt: number; sdp: string; signature: string;
+}
+export interface PeerDevice { id: string; name: string; publicKey: string; }
+export interface PeerGrant {
+  id: string; workspaceId: string; workspaceName: string; controller: PeerDevice; host: PeerDevice;
+}
+export interface PeerAuthorizationsPayload { relatedMessageId?: string; grants: PeerGrant[]; }
+export interface PeerEnrollmentSummary { id: string; deviceId: string; name: string; workspaces: PeerWorkspace[]; }
+export interface PeerManagementSnapshot { devices: PeerEnrollmentSummary[]; grants: PeerGrant[]; }
 export type ToolUsageProvider = 'codex' | 'copilot';
 export interface ToolUsageRequestPayload { requestId: string; provider: ToolUsageProvider; }
 export interface ToolUsageWindow {
@@ -4153,5 +4165,170 @@ export const toolUsageResultSchema = {
     }
   },
   "additionalProperties": false
+} as const;
+
+export const peerEnrollSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/peer-enroll.schema.json",
+  "title": "peer.enroll payload",
+  "type": "object",
+  "required": [
+    "publicKey",
+    "workspaces"
+  ],
+  "properties": {
+    "publicKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{43}=$"
+    },
+    "workspaces": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^workspace-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+} as const;
+
+export const peerSignalSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/peer-signal.schema.json",
+  "title": "peer.signal payload",
+  "type": "object",
+  "required": [
+    "grantId",
+    "connectionId",
+    "kind",
+    "issuedAt",
+    "sdp",
+    "signature"
+  ],
+  "properties": {
+    "grantId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f-]{36}$"
+    },
+    "connectionId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f-]{36}$"
+    },
+    "kind": {
+      "enum": [
+        "offer",
+        "answer"
+      ]
+    },
+    "issuedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "sdp": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{86}==$"
+    }
+  },
+  "additionalProperties": false
+} as const;
+
+export const peerAuthorizationsSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/peer-authorizations.schema.json",
+  "title": "peer.authorizations payload",
+  "type": "object",
+  "required": [
+    "grants"
+  ],
+  "properties": {
+    "relatedMessageId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "grants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "workspaceName",
+          "controller",
+          "host"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspaceId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "workspaceName": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "controller": {
+            "$ref": "#/$defs/device"
+          },
+          "host": {
+            "$ref": "#/$defs/device"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "device": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "publicKey"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "publicKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]{43}=$"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
 } as const;
 export * from "./ai.js";

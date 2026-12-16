@@ -7,6 +7,7 @@ struct AppSettingsView: View {
     var body: some View {
         TabView {
             connectionSettings.tabItem { Label("连接与交互", systemImage:"network") }
+            peerSettings.tabItem { Label("跨网连接", systemImage:"point.3.connected.trianglepath.dotted") }
             workspaceSettings.tabItem { Label("工作区", systemImage:"folder") }
             aiSettings.tabItem { Label("AI 服务", systemImage:"sparkles") }
             ToolUsageSettings().tabItem { Label("用量", systemImage:"gauge.with.dots.needle.50percent") }
@@ -14,6 +15,43 @@ struct AppSettingsView: View {
         }
         .padding(16)
         .frame(width:620,height:600)
+    }
+
+    private var peerSettings: some View {
+        Form {
+            Section("设备登记") {
+                LabeledContent("本机状态", value: appModel.peerRegistered ? "已登记" : "尚未登记或离线")
+                HStack {
+                    Button(appModel.peerRegistered ? "刷新登记" : "登记此 Mac") { appModel.registerPeerDevice() }
+                        .disabled(!appModel.canRegisterPeerDevice)
+                    Button("在 Web 管理授权") { appModel.openPeerManagement() }
+                        .disabled(!appModel.canRegisterPeerDevice)
+                }
+                Text("使用公网连接登记每台 Mac，再在 Web 批准控制方向。两端可以在不同时间登记。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let error = appModel.peerError { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            Section("本机可被授权的工作区") {
+                ForEach(appModel.peerWorkspacePaths, id: \.self) { path in
+                    LabeledContent {
+                        Button("移除", role: .destructive) { appModel.removePeerWorkspace(path) }
+                    } label: {
+                        Text(path).textSelection(.enabled)
+                    }
+                }
+                Button("添加工作区…") { appModel.choosePeerWorkspace() }
+                    .disabled(appModel.peerWorkspacePaths.count >= 32)
+                Text("Web 只能批准这里列出的工作区。移除目录会撤销对应的跨网授权。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("已批准的跨网授权") {
+                if appModel.peerGrants.isEmpty { Text("暂无已批准的授权").foregroundStyle(.secondary) }
+                ForEach(appModel.peerGrants) { grant in
+                    LabeledContent("\(grant.controller.name) → \(grant.host.name)", value: grant.workspaceName)
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
 
     private var connectionSettings: some View {
