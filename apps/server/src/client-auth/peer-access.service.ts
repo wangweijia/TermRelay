@@ -271,7 +271,7 @@ export class PeerAccessService {
     const result = await this.db.query<{ affectedRows: number }>(`INSERT INTO ${table} (id, controller_id, host_id, workspace_id)
       SELECT ?, c.credential_id, h.credential_id, ? FROM peer_endpoints c
         JOIN peer_endpoints h ON h.credential_id = ? AND CAST(h.kind AS BINARY) = _binary'mac'
-      WHERE c.credential_id = ? AND c.kind = ? AND c.device_id <> h.device_id
+      WHERE c.credential_id = ? AND CAST(c.kind AS BINARY) = CAST(? AS BINARY) AND c.device_id <> h.device_id
         AND c.owner = CAST(? AS BINARY) AND h.owner = CAST(? AS BINARY)
         AND (CAST(c.kind AS BINARY) = _binary'mac' OR JSON_CONTAINS(c.device_ids, JSON_QUOTE(h.device_id)))
         AND JSON_CONTAINS(JSON_EXTRACT(h.workspaces, '$[*].id'), JSON_QUOTE(?))
@@ -324,7 +324,9 @@ export class PeerAccessService {
     const now = this.validateSignalTime(authorization.credentialId, payload);
     const sendingOffer = payload.kind === 'offer';
     const kind = 'role' in authorization ? 'cardputer' : 'mac';
-    const sender = sendingOffer ? 'g.controller_id = ? AND g.controller_kind = ?' : "g.host_id = ? AND ? = 'mac'";
+    const sender = sendingOffer
+      ? 'g.controller_id = ? AND CAST(g.controller_kind AS BINARY) = CAST(? AS BINARY)'
+      : "g.host_id = ? AND ? = 'mac'";
     const [grant] = await this.db.query<GrantRow[]>(`${GRANTS} AND g.id = ? AND ${sender}`,
       [payload.grantId, authorization.credentialId, kind]);
     if (!grant) throw new ForbiddenException('Peer authorization is no longer active.');
@@ -374,7 +376,8 @@ export class PeerAccessService {
 
   private async grantsForCredential(credentialId: string, kind: PeerKind = 'mac'): Promise<PeerGrant[]> {
     const rows = await this.db.query<GrantRow[]>(
-      `${GRANTS} AND ((g.controller_id = ? AND g.controller_kind = ?) OR (g.host_id = ? AND ? = 'mac'))
+      `${GRANTS} AND ((g.controller_id = ? AND CAST(g.controller_kind AS BINARY) = CAST(? AS BINARY))
+        OR (g.host_id = ? AND ? = 'mac'))
         ORDER BY g.created_at DESC`, [credentialId, kind, credentialId, kind],
     );
     return rows.map(toGrant);

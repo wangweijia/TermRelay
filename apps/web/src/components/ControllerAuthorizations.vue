@@ -75,6 +75,7 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearIn
       <footer><button type="button" :disabled="busy || loading" @click="decide(item, 'deny')">拒绝</button><button type="button" class="approve" :disabled="busy || loading || !selected[item.id]?.length" @click="decide(item, 'approve')">授权</button></footer>
     </article>
     <h3>已授权掌机 <small>{{ active.length }}</small></h3>
+    <p v-if="active.length">为已授权掌机开启工作区直连，请前往<a class="peer-link" href="#peer-authorizations">设备跨网授权</a>。</p>
     <p v-if="!active.length">暂无已授权掌机</p>
     <article v-for="item in active" :key="item.id">
       <div class="identity"><strong>{{ item.deviceName }}</strong><small>永久有效 · {{ item.approvedBy }}</small><small>最近连接：{{ item.lastUsedAt ? new Date(item.lastUsedAt).toLocaleString() : '尚未连接' }}</small><code>{{ item.installationId }}</code></div>
@@ -89,6 +90,7 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearIn
 header, footer { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 h2 { font-size: 15px; margin: 0; } h3 { font-size: 13px; margin: 22px 0 12px; }
 small, p { color: #91a0ae; font-size: 12px; } small { font-weight: normal; }
+.peer-link { color: #8ebdff; }
 article { border-top: 1px solid #27313d; padding: 16px 0; overflow-wrap: anywhere; }
 .identity { display: grid; gap: 5px; font-size: 13px; } code { display: block; color: #91a0ae; font-size: 11px; overflow-wrap: anywhere; }
 fieldset { margin: 14px 0; padding: 10px 0; border: 0; font-size: 12px; }
