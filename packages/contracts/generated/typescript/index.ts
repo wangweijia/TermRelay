@@ -4186,7 +4186,6 @@ export const peerEnrollSchema = {
     },
     "workspaces": {
       "type": "array",
-      "maxItems": 32,
       "items": {
         "type": "object",
         "required": [

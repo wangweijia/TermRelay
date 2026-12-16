@@ -3,12 +3,6 @@ import XCTest
 
 final class AppModelMultiSessionTests: XCTestCase {
     @MainActor
-    private func makeModel(defaults: UserDefaults, suite: String) -> AppModel {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-        return AppModel(defaults: defaults, quickActionStore: QuickActionStore(directory: directory))
-    }
-
-    @MainActor
     func testRemoteSubdirectoryUsesExistingChildAndRejectsEscapes() async throws {
         let suite = "AppModelRemoteSubdirectory-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -20,10 +14,9 @@ final class AppModelMultiSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("outside"), withDestinationURL: root.deletingLastPathComponent())
         try Data().write(to: root.appendingPathComponent("file"))
-        let model = makeModel(defaults: defaults, suite: suite)
-        model.addWorkspace(root)
-        let workspace = try XCTUnwrap(model.workspaces.first?.id)
-        model.setWorkspaceRemoteStart(true, id: workspace)
+        let model = AppModel(defaults: defaults)
+        model.setWorkspaceRemoteStart(true, for: root)
+        let workspace = try XCTUnwrap(model.remoteWorkspaceIDs.first)
         for path in ["../outside", "/tmp", "missing", "file", "outside", "projects/../../escape", "projects//my-app"] {
             let id = UUID()
             let request = RemoteSessionStart(commandID: id, sessionID: id, workspaceID: workspace,
@@ -38,7 +31,7 @@ final class AppModelMultiSessionTests: XCTestCase {
         let result = await model.startRemoteSession(request)
         XCTAssertTrue(result.succeeded, result.message ?? "")
         XCTAssertEqual(model.terminalSession(id: id)?.directory.path, child.path)
-        XCTAssertEqual(model.workspaces.filter(\.remoteStart).map(\.path), [root.path])
+        XCTAssertEqual(model.remoteStartDirectories.map(\.path), [root.path])
 
         func create(in parent: String?, name: String) async -> (UUID, RemoteCommandResult) {
             let id = UUID()
@@ -58,7 +51,7 @@ final class AppModelMultiSessionTests: XCTestCase {
         XCTAssertTrue(created.succeeded, created.message ?? "")
         XCTAssertEqual(model.terminalSession(id: createdID)?.directory.path, root.appendingPathComponent("projects/\(name)").path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("projects/\(name)").path))
-        XCTAssertEqual(model.workspaces.filter(\.remoteStart).map(\.path), [root.path])
+        XCTAssertEqual(model.remoteStartDirectories.map(\.path), [root.path])
         await model.terminateAllSessions()
     }
 
@@ -67,7 +60,7 @@ final class AppModelMultiSessionTests: XCTestCase {
         let suite = "AppModelRemoteStart-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let model = makeModel(defaults: defaults, suite: suite)
+        let model = AppModel(defaults: defaults)
         model.sessionName = "Unchanged local draft"
         model.selectedTool = .copilot
         let id = UUID()
@@ -76,11 +69,11 @@ final class AppModelMultiSessionTests: XCTestCase {
         let rejected = await model.startRemoteSession(request)
         XCTAssertFalse(rejected.succeeded)
         XCTAssertTrue(model.sessions.isEmpty)
-        XCTAssertTrue(model.workspaces.isEmpty)
-        model.addWorkspace(model.workingDirectory)
-        let workspace = try XCTUnwrap(model.workspaces.first?.id)
-        XCTAssertFalse(try XCTUnwrap(model.workspaces.first).remoteStart)
-        model.setWorkspaceRemoteStart(true, id: workspace)
+        XCTAssertTrue(model.remoteStartDirectories.isEmpty)
+        model.setWorkspaceRemoteStart(true, for: model.workingDirectory)
+        XCTAssertEqual(model.remoteStartDirectories, [model.workingDirectory.resolvingSymlinksInPath()])
+        let workspace = try XCTUnwrap(model.remoteWorkspaceIDs.first)
+        XCTAssertEqual(model.peerEnrollmentWorkspaces.map(\.id), [workspace])
         let authorized = RemoteSessionStart(commandID: id, sessionID: id, workspaceID: workspace,
             toolKey: "shell", runtimeMode: "pty", displayName: "Remote", rows: 24, columns: 80)
         let created = await model.startRemoteSession(authorized)
@@ -91,8 +84,9 @@ final class AppModelMultiSessionTests: XCTestCase {
         XCTAssertEqual(model.terminalSession(id: id)?.state, .running)
         XCTAssertEqual(model.selectedTool, .copilot)
         XCTAssertEqual(model.sessionName, "Unchanged local draft")
-        model.setWorkspaceRemoteStart(false, id: workspace)
-        XCTAssertFalse(try XCTUnwrap(model.workspaces.first).remoteStart)
+        model.setWorkspaceRemoteStart(false, for: model.workingDirectory)
+        XCTAssertTrue(model.remoteStartDirectories.isEmpty)
+        XCTAssertTrue(model.peerEnrollmentWorkspaces.isEmpty)
         XCTAssertEqual(model.terminalSession(id: id)?.state, .running)
         let duplicate = await model.startRemoteSession(authorized)
         XCTAssertFalse(duplicate.succeeded)
@@ -101,67 +95,60 @@ final class AppModelMultiSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoringWorkspaceSettingsKeepsOnlyDirectoriesAuthorizedInTheSharedList() throws {
+        let suite = "AppModelRestoreWorkspaceSettings-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let outdatedID = "workspace-\(UUID().uuidString.lowercased())"
+        let authorizedID = "workspace-\(UUID().uuidString.lowercased())"
+        let peerOnlyID = "workspace-\(UUID().uuidString.lowercased())"
+        let authorizedPath = "/tmp/authorized"
+        let peerOnlyPath = "/tmp/peer-only"
+        defaults.set(["/tmp/removed": outdatedID], forKey: "workspaceIDs")
+        defaults.set([outdatedID], forKey: "remoteWorkspaceIDs")
+        defaults.set([peerOnlyPath], forKey: "peerWorkspacePaths")
+        defaults.set(try JSONSerialization.data(withJSONObject: [
+            "workspaces": [
+                ["id": authorizedID, "path": authorizedPath, "remoteStart": true, "peerAccess": false],
+                ["id": peerOnlyID, "path": peerOnlyPath, "remoteStart": false, "peerAccess": true],
+            ],
+        ]), forKey: "workspaceSettings")
+
+        let model = AppModel(defaults: defaults)
+        XCTAssertEqual(model.remoteStartDirectories.map(\.path), [authorizedPath])
+        XCTAssertEqual(model.peerEnrollmentWorkspaces.map(\.id), [authorizedID])
+
+        let directory = try XCTUnwrap(model.remoteStartDirectories.first)
+        model.setWorkspaceRemoteStart(false, for: directory)
+        XCTAssertTrue(AppModel(defaults: defaults).peerEnrollmentWorkspaces.isEmpty)
+    }
+
+    @MainActor
     func testRemoteWorkspaceSettingsPersistIndependentlyOfLocalSessionDraft() throws {
         let suite = "AppModelWorkspaceSettings-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let model = makeModel(defaults: defaults, suite: suite)
+        let model = AppModel(defaults: defaults)
         let localDirectory = model.workingDirectory
         model.sessionName = "Local draft"
         model.selectedTool = .copilot
         let first = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath()
         let second = first.appendingPathComponent("TermRelay-workspace")
 
-        model.addWorkspace(second)
-        model.addWorkspace(first)
-        model.addWorkspace(first)
-        let firstID = try XCTUnwrap(model.workspaces.first(where: { $0.path == first.path })?.id)
-        let secondID = try XCTUnwrap(model.workspaces.first(where: { $0.path == second.path })?.id)
-        model.setWorkspaceRemoteStart(true, id: firstID)
-        model.setWorkspaceRemoteStart(true, id: secondID)
-        XCTAssertEqual(model.workspaces.filter(\.remoteStart).map(\.path), [first.path, second.path].sorted())
+        model.setWorkspaceRemoteStart(true, for: second)
+        model.setWorkspaceRemoteStart(true, for: first)
+        model.setWorkspaceRemoteStart(true, for: first)
+        XCTAssertEqual(model.remoteStartDirectories.map(\.path), [first.path, second.path].sorted())
         XCTAssertTrue(model.sessions.isEmpty)
         XCTAssertEqual(model.workingDirectory, localDirectory)
         XCTAssertEqual(model.sessionName, "Local draft")
         XCTAssertEqual(model.selectedTool, .copilot)
 
-        let restored = makeModel(defaults: defaults, suite: suite)
-        XCTAssertEqual(restored.workspaces, model.workspaces)
-        restored.setWorkspaceRemoteStart(false, id: firstID)
-        XCTAssertEqual(restored.workspaces.filter(\.remoteStart).map(\.id), [secondID])
-        XCTAssertEqual(makeModel(defaults: defaults, suite: suite).workspaces, restored.workspaces)
-    }
-
-    @MainActor
-    func testUnifiedWorkspaceMigrationPreservesIdentifiersAndKeepsPermissionsIndependent() throws {
-        let suite = "AppModelWorkspaceMigration-\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let shared = "/tmp/legacy-shared-project"
-        let launchOnly = "/tmp/legacy-remote-project"
-        let codexOnly = "/tmp/legacy-codex-project"
-        let unrelated = "/tmp/visited-project"
-        let sharedID = "workspace-\(UUID().uuidString.lowercased())"
-        let launchID = "workspace-\(UUID().uuidString.lowercased())"
-        defaults.set([shared: sharedID, launchOnly: launchID, unrelated: "visit"], forKey: "workspaceIDs")
-        defaults.set([shared], forKey: "peerWorkspacePaths")
-        defaults.set([sharedID, launchID], forKey: "remoteWorkspaceIDs")
-        defaults.set(codexOnly, forKey: "aiWorkingDirectory")
-
-        let model = makeModel(defaults: defaults, suite: suite)
-        XCTAssertEqual(Set(model.workspaces.map(\.path)), [shared, launchOnly, codexOnly])
-        XCTAssertEqual(model.workspaces.first { $0.id == sharedID }?.peerAccess, true)
-        XCTAssertEqual(model.workspaces.filter(\.remoteStart).map(\.id).sorted(), [sharedID, launchID].sorted())
-        XCTAssertEqual(model.workspaceSettings.codexWorkspace?.path, codexOnly)
-
-        model.setWorkspacePeerAccess(false, id: sharedID)
-        XCTAssertEqual(model.workspaces.first { $0.id == sharedID }?.remoteStart, true)
-        model.setCodexWorkspace(launchID)
-        model.removeWorkspace(launchID)
-        let restored = makeModel(defaults: defaults, suite: suite)
-        XCTAssertEqual(restored.workspaces, model.workspaces)
-        XCTAssertEqual(restored.workspaces.first { $0.id == sharedID }?.peerAccess, false)
-        XCTAssertNil(restored.workspaceSettings.codexWorkspaceID)
+        let restored = AppModel(defaults: defaults)
+        XCTAssertEqual(restored.remoteStartDirectories, model.remoteStartDirectories)
+        restored.setWorkspaceRemoteStart(false, for: first)
+        XCTAssertEqual(restored.remoteStartDirectories, [second])
+        XCTAssertEqual(AppModel(defaults: defaults).remoteStartDirectories, [second])
     }
 
     @MainActor
@@ -170,7 +157,7 @@ final class AppModelMultiSessionTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let model = makeModel(defaults: defaults, suite: suiteName)
+        let model = AppModel(defaults: defaults)
         model.sessionName = "后端服务"
         let firstID = try XCTUnwrap(model.startLocalTerminal())
         let first = try XCTUnwrap(model.terminalSession(id: firstID))

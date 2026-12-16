@@ -52,22 +52,13 @@ struct WorkspaceGitView: View {
                 }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
+                if allowsDirectorySelection {
+                    Button("选择目录…", action: chooseDirectory).disabled(busy)
+                }
                 Button("刷新（Fetch）", action: refresh).disabled(busy)
                 Button("关闭", action: close)
                     .keyboardShortcut(diff == nil ? .cancelAction : nil)
                     .disabled(busy)
-            }
-            if allowsDirectorySelection {
-                WorkspacePicker(directory: Binding(
-                    get: { directory },
-                    set: { selected in
-                        directory = selected
-                        root = nil
-                        commitMessage = ""
-                        refresh()
-                    }
-                ))
-                .disabled(busy)
             }
             Text((root ?? directory).path)
                 .font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
@@ -208,6 +199,19 @@ struct WorkspaceGitView: View {
     private func names(_ names: [String]?) -> String {
         guard let names, !names.isEmpty else { return "无" }
         return names.joined(separator: "、")
+    }
+
+    private func chooseDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.directoryURL = root ?? directory
+        if panel.runModal() == .OK, let url = panel.url {
+            directory = url
+            root = nil
+            commitMessage = ""
+            refresh()
+        }
     }
 
     private func refresh() {

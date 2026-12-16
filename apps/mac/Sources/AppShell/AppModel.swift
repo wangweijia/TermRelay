@@ -40,8 +40,7 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(acpSendShortcut.rawValue, forKey: Keys.acpSendShortcut) }
     }
     @Published var sessionName = ""
-    @Published private(set) var workspaceSettings: WorkspaceSettings
-    @Published var settingsSection: AppSettingsSection = .connection
+    @Published private(set) var remoteWorkspaceIDs: Set<String> = []
     private var hasSelectedWorkingDirectory = false
     private var openGitDirectories: Set<URL> = []
     private var openGitProjects: [String: (root: URL, directories: Set<URL>)] = [:]
@@ -54,6 +53,12 @@ final class AppModel: ObservableObject {
     @Published var aiServiceEnabled: Bool {
         didSet {
             defaults.set(aiServiceEnabled,forKey:"aiServiceEnabled")
+            Task { await publishAICapabilities() }
+        }
+    }
+    @Published var aiWorkingDirectory: String {
+        didSet {
+            defaults.set(aiWorkingDirectory,forKey:"aiWorkingDirectory")
             Task { await publishAICapabilities() }
         }
     }
@@ -128,18 +133,16 @@ final class AppModel: ObservableObject {
         self.credentialStore = credentialStore
         self.pairingClient = pairingClient
         self.quickActionStore = quickActionStore
+        Self.restoreWorkspacePreferences(from: defaults)
+        remoteWorkspaceIDs = Set(defaults.stringArray(forKey: Keys.remoteWorkspaceIDs) ?? [])
         aiServiceEnabled = defaults.bool(forKey:"aiServiceEnabled")
-        let loadedQuickActions: [QuickAction]
+        aiWorkingDirectory = defaults.string(forKey:"aiWorkingDirectory") ?? ""
         do {
-            loadedQuickActions = try startupTiming.measure("quickActions.load") { try quickActionStore.load() }
+            quickActions = try startupTiming.measure("quickActions.load") { try quickActionStore.load() }
         } catch {
-            loadedQuickActions = []
-            let message = "无法读取快捷任务：\(error.localizedDescription)"
-            quickActionLoadError = message
-            errorMessage = message
+            quickActionLoadError = "无法读取快捷任务：\(error.localizedDescription)"
+            errorMessage = quickActionLoadError
         }
-        quickActions = loadedQuickActions
-        workspaceSettings = WorkspaceSettings.load(from: defaults, shortcutDirectories: loadedQuickActions.map(\.directory))
         proxyConfigurations = Self.loadProxyConfigurations(from: defaults)
         toolExecutablePaths = defaults.dictionary(forKey: Keys.toolExecutablePaths) as? [String: String] ?? [:]
         acpSendShortcut = defaults.string(forKey: Keys.acpSendShortcut)
@@ -270,11 +273,6 @@ final class AppModel: ObservableObject {
             })
             return AILaunchContext(adapter:adapter,environment:environment)
         }
-        if let path = configuration.directory {
-            guard let workspace = workspaceSettings.codexWorkspace, workspace.path == path, workspace.isAvailable else {
-                throw AgentError.providerUnavailable("外部 Codex 工作区不可用，或已在本机取消授权")
-            }
-        }
         let sandbox: AIRuntimeSandbox?
         let binary: URL
         if configuration.directory == nil {
@@ -296,9 +294,8 @@ final class AppModel: ObservableObject {
     private func publishAICapabilities() async {
         guard serverURL.hasSuffix("/ws/client"), let remoteClient else { return }
         do {
-            let workspace = workspaceSettings.codexWorkspace
             let configurations: [AIExecutionConfiguration] = aiServiceEnabled ? [
-                AIExecutionConfiguration(provider:"codex",capacity:4,directory:workspace?.isAvailable == true ? workspace?.path : nil),
+                AIExecutionConfiguration(provider:"codex",capacity:4,directory:aiWorkingDirectory.isEmpty ? nil:aiWorkingDirectory),
                 AIExecutionConfiguration(provider:"dsh",capacity:4,directory:nil),
             ] : []
             try await aiRuntime.configure(configurations)
@@ -310,6 +307,13 @@ final class AppModel: ObservableObject {
             errorMessage = "AI 服务：\(error.localizedDescription)"
             await remoteClient.publishAI(type:"ai.capabilities",payload:AiCapabilities(providers:[]))
         }
+    }
+
+    func chooseAIWorkingDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
+        panel.message = "选择允许外部 Codex 会话操作的工作目录。目录只保存在这台 Mac。"
+        if panel.runModal() == .OK, let url = panel.url { aiWorkingDirectory = url.resolvingSymlinksInPath().path }
     }
 
     private func announceAI(_ create: AiCreate, directory: URL, adapter: any StructuredAgentAdapter) async {
@@ -396,11 +400,25 @@ final class AppModel: ObservableObject {
         if let url = destination.url { NSWorkspace.shared.open(url) }
     }
 
-    private var peerWorkspaces: [WorkspaceSettings.Workspace] {
-        workspaceSettings.workspaces.filter(\.peerAccess)
+    var peerEnrollmentWorkspaces: [PeerWorkspace] {
+        let identifiers = registeredWorkspaceIDs
+        return remoteStartDirectories.compactMap { directory in
+            guard let id = identifiers[directory.path] else { return nil }
+            let name = directory.lastPathComponent
+            return PeerWorkspace(id: id, name: name.isEmpty || name == "/" ? "工作区" : String(name.unicodeScalars.prefix(128)))
+        }
     }
 
-    private var allowedPeerWorkspaceIDs: Set<String> { Set(peerWorkspaces.filter(\.isAvailable).map(\.id)) }
+    private var allowedPeerWorkspaceIDs: Set<String> {
+        Set(registeredWorkspaceIDs.compactMap { path, id in
+            guard remoteWorkspaceIDs.contains(id) else { return nil }
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            var isDirectory: ObjCBool = false
+            guard directory.resolvingSymlinksInPath().path == path,
+                  FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+            return id
+        })
+    }
 
     var outgoingPeerGrants: [PeerGrant] {
         peerGrants.filter { $0.controller.id == deviceID.uuidString.lowercased() }
@@ -467,7 +485,7 @@ final class AppModel: ObservableObject {
     }
 
     private func peerSessions(workspaceID: String) -> [ManagedSession] {
-        let ids = defaults.dictionary(forKey: WorkspaceSettings.identityKey) as? [String: String] ?? [:]
+        let ids = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
         return sessions.filter { session in
             session.projectID == nil && session.runtimeMode == .acp
                 && (remoteSessionWorkspaces[session.id]?.id ?? ids[session.directory.path]) == workspaceID
@@ -543,11 +561,8 @@ final class AppModel: ObservableObject {
                       defaults.bool(forKey: account + ".peer-enrolled") else { return }
                 do {
                     let identity = try PeerIdentity.load(account: account, store: credentialStore)
-                    let workspaces = peerWorkspaces.map { workspace in
-                        let name = workspace.directory.lastPathComponent
-                        return PeerWorkspace(id: workspace.id, name: name.isEmpty ? "工作区" : String(name.prefix(128)))
-                    }
-                    let grants = try await remoteClient.enrollPeer(PeerEnrollment(publicKey: identity.publicKey, workspaces: workspaces))
+                    let enrollment = PeerEnrollment(publicKey: identity.publicKey, workspaces: peerEnrollmentWorkspaces)
+                    let grants = try await remoteClient.enrollPeer(enrollment)
                     if server == serverURL && canRegisterPeerDevice {
                         peerRegistered = true
                         peerError = nil
@@ -720,15 +735,21 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func selectWorkingDirectory(_ directory: URL) {
-        guard workspaceSettings.workspace(at: directory)?.isAvailable == true else { return }
-        workingDirectory = directory
+    func chooseWorkingDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = workingDirectory
+        panel.prompt = "选择目录"
+        if panel.runModal() == .OK, let url = panel.url {
+            workingDirectory = url
+        }
     }
 
     func createWorkingDirectory(_ name: String) throws {
-        let directory = try SessionDirectory.createFolder(name, in: workingDirectory.resolvingSymlinksInPath())
-        addWorkspace(directory)
-        selectWorkingDirectory(directory)
+        workingDirectory = try SessionDirectory.createFolder(name, in: workingDirectory.resolvingSymlinksInPath())
     }
 
     @discardableResult
@@ -854,10 +875,9 @@ final class AppModel: ObservableObject {
         guard let remoteClient else { return }
         do {
             let records = try await remoteClient.listCopilotHistory()
-            let directories = defaults.dictionary(forKey: WorkspaceSettings.identityKey) as? [String: String] ?? [:]
+            let directories = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
             let pathsByID = Dictionary(directories.sorted { $0.key < $1.key }.map { ($0.value, $0.key) },
                                        uniquingKeysWith: { first, _ in first })
-                .merging(workspaceSettings.workspaces.map { ($0.id, $0.path) }) { _, registered in registered }
             copilotHistory = records.compactMap { record in
                 guard record.toolKey == BuiltInTool.copilot.rawValue,
                       record.runtimeMode == SessionRuntimeMode.acp.rawValue,
@@ -1048,9 +1068,8 @@ final class AppModel: ObservableObject {
         terminalSessions[id]
     }
 
-    func saveQuickAction(_ draft: QuickAction) throws {
+    func saveQuickAction(_ action: QuickAction) throws {
         if let quickActionLoadError { throw QuickActionError.invalid(quickActionLoadError) }
-        let action = try shortcutInWorkspace(draft)
         try action.validate()
         var actions = quickActions
         if let index = actions.firstIndex(where: { $0.id == action.id }) {
@@ -1089,7 +1108,7 @@ final class AppModel: ObservableObject {
             throw QuickActionError.invalid("快捷任务不存在。")
         }
         let runID = UUID()
-        try quickActionRunner.start(shortcutInWorkspace(action), runID: runID)
+        try quickActionRunner.start(action, runID: runID)
         return runID
     }
 
@@ -1132,7 +1151,7 @@ final class AppModel: ObservableObject {
                 return
             }
             do {
-                try quickActionRunner.start(shortcutInWorkspace(action), runID: runID)
+                try quickActionRunner.start(action, runID: runID)
             } catch {
                 quickActionRunner.fail(runID: runID, shortcutID: shortcutID,
                                        message: error.localizedDescription)
@@ -1142,19 +1161,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func shortcutInWorkspace(_ action: QuickAction) throws -> QuickAction {
-        let directory = action.directory.standardizedFileURL.resolvingSymlinksInPath()
-        guard let workspace = workspaceSettings.workspace(at: directory), workspace.isAvailable else {
-            throw QuickActionError.invalid("请在「设置 → 工作区」添加该目录，或为此快捷任务选择一个可用工作区。")
-        }
-        var action = action
-        action.directory = workspace.directory
-        return action
-    }
-
     private func publishQuickActions() {
         guard let remoteClient else { return }
-        let entries = quickActions.compactMap { try? shortcutInWorkspace($0) }.map { action in
+        let entries = quickActions.map { action in
             QuickActionCatalogEntry(
                 id: action.id.uuidString.lowercased(), revision: action.revision,
                 name: action.name, description: action.description,
@@ -1349,90 +1358,40 @@ final class AppModel: ObservableObject {
         return .completed
     }
 
-    var workspaces: [WorkspaceSettings.Workspace] {
-        workspaceSettings.workspaces.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    private var registeredWorkspaceIDs: [String: String] {
+        defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
     }
 
-    func chooseWorkspaceToAdd() {
+    var remoteStartDirectories: [URL] {
+        registeredWorkspaceIDs.compactMap { path, id in remoteWorkspaceIDs.contains(id) ? path : nil }
+            .sorted().map { URL(fileURLWithPath: $0) }
+    }
+
+    func chooseRemoteStartDirectory() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.directoryURL = workingDirectory
-        panel.prompt = "添加工作区"
-        if panel.runModal() == .OK, let url = panel.url { addWorkspace(url) }
-    }
-
-    func addWorkspace(_ directory: URL) {
-        let directory = directory.standardizedFileURL.resolvingSymlinksInPath()
-        guard directory.isFileURL, workspaceSettings.workspace(at: directory) == nil else { return }
-        var settings = workspaceSettings
-        settings.workspaces.append(.init(id: workspaceID(for: directory), path: directory.path))
-        applyWorkspaceSettings(settings)
-    }
-
-    func removeWorkspace(_ id: String) {
-        guard let workspace = workspaces.first(where: { $0.id == id }) else { return }
-        var settings = workspaceSettings
-        settings.workspaces.removeAll { $0.id == id }
-        if settings.codexWorkspaceID == id { settings.codexWorkspaceID = nil }
-        applyWorkspaceSettings(settings)
-        if workingDirectory.path == workspace.path {
-            workingDirectory = workspaces.first(where: \.isAvailable)?.directory ?? FileManager.default.homeDirectoryForCurrentUser
-            hasSelectedWorkingDirectory = workspaces.contains { $0.path == workingDirectory.path }
-            refreshOpenGitProjects()
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        panel.prompt = "授权目录"
+        panel.message = "允许 Web / 手机在所选目录新建会话。不会创建会话或更改本地新建会话的工作目录。"
+        if panel.runModal() == .OK, let url = panel.url {
+            setWorkspaceRemoteStart(true, for: url)
         }
     }
 
-    func setWorkspaceRemoteStart(_ enabled: Bool, id: String) {
-        var settings = workspaceSettings
-        guard let index = settings.workspaces.firstIndex(where: { $0.id == id }) else { return }
-        settings.workspaces[index].remoteStart = enabled
-        applyWorkspaceSettings(settings)
-    }
-
-    var canEnableWorkspacePeerAccess: Bool {
-        workspaceSettings.workspaces.filter(\.peerAccess).count < WorkspaceSettings.peerLimit
-    }
-
-    func setWorkspacePeerAccess(_ enabled: Bool, id: String) {
-        var settings = workspaceSettings
-        guard let index = settings.workspaces.firstIndex(where: { $0.id == id }),
-              !enabled || settings.workspaces[index].peerAccess || canEnableWorkspacePeerAccess else { return }
-        settings.workspaces[index].peerAccess = enabled
-        applyWorkspaceSettings(settings)
-    }
-
-    func setCodexWorkspace(_ id: String?) {
-        guard id == nil || workspaceSettings.workspaces.contains(where: { $0.id == id }) else { return }
-        var settings = workspaceSettings
-        settings.codexWorkspaceID = id
-        applyWorkspaceSettings(settings)
-    }
-
-    private func applyWorkspaceSettings(_ settings: WorkspaceSettings) {
-        let previous = workspaceSettings
-        guard settings != previous else { return }
-        workspaceSettings = settings
-        settings.save(to: defaults)
-
-        if Set(previous.workspaces.filter(\.peerAccess).map(\.id)) != Set(settings.workspaces.filter(\.peerAccess).map(\.id)) {
-            updatePeerGrants(peerGrants)
-            syncPeerEnrollment()
+    func setWorkspaceRemoteStart(_ enabled: Bool, for directory: URL) {
+        let directory = directory.resolvingSymlinksInPath()
+        let id = workspaceID(for: directory)
+        if enabled {
+            guard remoteWorkspaceIDs.insert(id).inserted else { return }
+        } else {
+            guard remoteWorkspaceIDs.remove(id) != nil else { return }
         }
-        if previous.codexWorkspaceID != settings.codexWorkspaceID {
-            Task { await publishAICapabilities() }
-        }
-        let oldRemote = Set(previous.workspaces.filter(\.remoteStart).map(\.directory))
-        let newRemote = Set(settings.workspaces.filter(\.remoteStart).map(\.directory))
-        let changedRemote = oldRemote.symmetricDifference(newRemote)
-        if !changedRemote.isEmpty {
-            Task {
-                for directory in changedRemote { await publishWorkspace(directory) }
-            }
-        }
-        if previous.workspaces.map(\.id) != settings.workspaces.map(\.id) { publishQuickActions() }
+        defaults.set(remoteWorkspaceIDs.sorted(), forKey: Keys.remoteWorkspaceIDs)
+        updatePeerGrants(peerGrants)
+        syncPeerEnrollment()
+        Task { await publishWorkspace(directory) }
     }
 
     private func refreshOpenGitProjects(force: Bool = false) {
@@ -1498,7 +1457,7 @@ final class AppModel: ObservableObject {
     }
 
     private func remoteLaunchOptions(for directory: URL) -> [RelayLaunchOption] {
-        guard let workspace = workspaceSettings.workspace(at: directory), workspace.remoteStart, workspace.isAvailable else { return [] }
+        guard remoteWorkspaceIDs.contains(workspaceID(for: directory)) else { return [] }
         var options: [RelayLaunchOption] = []
         if toolAvailability(for: .shell).isAvailable {
             options.append(RelayLaunchOption(toolKey: "shell", runtimeMode: "pty"))
@@ -1513,7 +1472,10 @@ final class AppModel: ObservableObject {
     }
 
     private func publishRemoteWorkspaces() async {
-        for workspace in workspaces where workspace.remoteStart { await publishWorkspace(workspace.directory) }
+        let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
+        for (path, id) in identifiers where remoteWorkspaceIDs.contains(id) {
+            await publishWorkspace(URL(fileURLWithPath: path))
+        }
     }
 
     private func publishWorkspace(_ directory: URL) async {
@@ -1522,15 +1484,18 @@ final class AppModel: ObservableObject {
     }
 
     func startRemoteSession(_ request: RemoteSessionStart) async -> RemoteCommandResult {
-        guard let workspace = workspaceSettings.workspaces.first(where: { $0.id == request.workspaceID && $0.remoteStart }),
+        let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
+        guard remoteWorkspaceIDs.contains(request.workspaceID),
+              let path = identifiers.first(where: { $0.value == request.workspaceID })?.key,
               sessions.allSatisfy({ $0.id != request.sessionID }),
               let tool = BuiltInTool(rawValue: request.toolKey) else {
             return .rejected("unauthorized_workspace", "工作区未在本机授权远程创建，或会话 ID 已存在")
         }
-        let path = workspace.path
-        let root = workspace.directory
+        let root = URL(fileURLWithPath: path)
         var isDirectory: ObjCBool = false
-        guard remoteLaunchOptions(for: root).contains(RelayLaunchOption(toolKey: request.toolKey, runtimeMode: request.runtimeMode)) else {
+        guard root.resolvingSymlinksInPath().path == path,
+              FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue,
+              remoteLaunchOptions(for: root).contains(RelayLaunchOption(toolKey: request.toolKey, runtimeMode: request.runtimeMode)) else {
             return .rejected("unavailable", "工作区路径已变化，或工具/模式不可用")
         }
         guard activeSessionCount < 8 else { return .rejected("limit", "最多同时运行 8 个会话") }
@@ -1651,12 +1616,11 @@ final class AppModel: ObservableObject {
     }
 
     private func workspaceID(for directory: URL) -> String {
-        if let workspace = workspaceSettings.workspace(at: directory) { return workspace.id }
-        var identifiers = defaults.dictionary(forKey: WorkspaceSettings.identityKey) as? [String: String] ?? [:]
+        var identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
         if let existing = identifiers[directory.path] { return existing }
-        let identifier = WorkspaceSettings.newID()
+        let identifier = "workspace-\(UUID().uuidString.lowercased())"
         identifiers[directory.path] = identifier
-        defaults.set(identifiers, forKey: WorkspaceSettings.identityKey)
+        defaults.set(identifiers, forKey: Keys.workspaceIDs)
         return identifier
     }
 
@@ -1689,20 +1653,48 @@ final class AppModel: ObservableObject {
     private func attachmentWorkspace(sessionID: UUID, workspaceID: String) async -> URL? {
         if let active = filePreviewWorkspace(sessionID: sessionID, workspaceID: workspaceID) { return active }
         guard let original = await AttachmentStore.shared.workspace(sessionID: sessionID),
-              let identifiers = defaults.dictionary(forKey: WorkspaceSettings.identityKey) as? [String: String],
+              let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String],
               (remoteSessionWorkspaces[sessionID]?.id ?? identifiers[original.path]) == workspaceID else { return nil }
         return original
     }
 
     private func filePreviewWorkspace(sessionID: UUID, workspaceID: String) -> URL? {
         guard let session = sessions.first(where: { $0.id == sessionID }),
-              let identifiers = defaults.dictionary(forKey: WorkspaceSettings.identityKey) as? [String: String],
+              let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String],
               (remoteSessionWorkspaces[sessionID]?.id ?? identifiers[session.directory.path]) == workspaceID else { return nil }
         return session.directory
     }
 
+    private struct PreviousWorkspaceSettings: Decodable {
+        struct Entry: Decodable {
+            let id: String
+            let path: String
+            let remoteStart: Bool
+        }
+
+        let workspaces: [Entry]
+        let codexWorkspaceID: String?
+    }
+
+    private static func restoreWorkspacePreferences(from defaults: UserDefaults) {
+        let previousKey = "workspaceSettings"
+        guard let data = defaults.data(forKey: previousKey),
+              let previous = try? JSONDecoder().decode(PreviousWorkspaceSettings.self, from: data) else { return }
+
+        let authorized = previous.workspaces.filter { $0.remoteStart && $0.path.hasPrefix("/") }
+        var identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
+        for workspace in authorized { identifiers[workspace.path] = workspace.id }
+        defaults.set(identifiers, forKey: Keys.workspaceIDs)
+        defaults.set(Array(Set(authorized.map(\.id))).sorted(), forKey: Keys.remoteWorkspaceIDs)
+        let codex = previous.workspaces.first { $0.id == previous.codexWorkspaceID && $0.path.hasPrefix("/") }
+        defaults.set(codex?.path ?? "", forKey: "aiWorkingDirectory")
+        defaults.removeObject(forKey: previousKey)
+    }
+
     private enum Keys {
         static let serverURL = "serverURL"
+        static let workspaceIDs = "workspaceIDs"
+        static let remoteWorkspaceIDs = "remoteWorkspaceIDs"
         static let proxyConfigurations = "toolProxyConfigurations"
         static let toolExecutablePaths = "toolExecutablePaths"
         static let acpSendShortcut = "acpSendShortcut"

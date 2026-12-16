@@ -41,6 +41,7 @@ const GRANTS = 'SELECT g.* FROM peer_active_grants g WHERE 1 = 1';
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const SIGNAL_LIFETIME_MS = 60_000;
 const MAX_NEGOTIATIONS = 1_024;
+const MAX_WORKSPACE_CATALOG_BYTES = 64 * 1024;
 
 @Injectable()
 export class PeerAccessService {
@@ -60,11 +61,14 @@ export class PeerAccessService {
     client: WebSocket, authorization: ClientConnectionAuthorization, name: string,
     payload: PeerEnrollPayload, messageId: string,
   ): Promise<void> {
+    const workspaces = JSON.stringify(payload.workspaces);
+    if (Buffer.byteLength(workspaces, 'utf8') > MAX_WORKSPACE_CATALOG_BYTES) {
+      throw new BadRequestException('Peer workspace catalog exceeds 64 KiB.');
+    }
     if (!decodeBase64(payload.publicKey, 32) ||
       new Set(payload.workspaces.map(workspace => workspace.id)).size !== payload.workspaces.length) {
       throw new BadRequestException('Invalid peer key or duplicate workspaces.');
     }
-    const workspaces = JSON.stringify(payload.workspaces);
     const credentialId = authorization.credentialId;
     const affected = await this.db.transaction(async manager => {
       const credentials = await manager.query<{ id: string }[]>(

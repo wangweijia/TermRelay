@@ -65,7 +65,12 @@ struct QuickActionManageView: View {
                     }
                     TextField("名称（例如：部署项目）", text: $draft.name)
                     TextField("说明", text: $draft.description)
-                    WorkspacePicker(directory: $draft.directory)
+                    HStack {
+                        Text(draft.directory.path)
+                            .lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("选择工作目录…") { chooseDirectory() }
+                    }
                     Text("命令（由本机 /bin/zsh -f -c 执行，不加载用户配置）")
                         .font(.callout.weight(.medium))
                     TextEditor(text: $draft.command)
@@ -174,5 +179,13 @@ struct QuickActionManageView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func chooseDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.directoryURL = draft.directory
+        if panel.runModal() == .OK, let url = panel.url { draft.directory = url }
     }
 }

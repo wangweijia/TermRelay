@@ -53,16 +53,12 @@ final class QuickActionTests: XCTestCase {
         var action = QuickAction.draft(directory: directory)
         action.name = "部署"
         action.command = "true"
-        XCTAssertThrowsError(try model.saveQuickAction(action))
-        model.addWorkspace(directory)
         try model.saveQuickAction(action)
         XCTAssertEqual(model.quickActions.first?.revision, 1)
         action.description = "第二版"
         try model.saveQuickAction(action)
         XCTAssertEqual(model.quickActions.first?.revision, 2)
         XCTAssertEqual(try store.load().first?.description, "第二版")
-        model.removeWorkspace(try XCTUnwrap(model.workspaces.first?.id))
-        XCTAssertThrowsError(try model.runQuickAction(id: action.id))
         try model.deleteQuickAction(id: action.id)
         XCTAssertTrue(model.quickActions.isEmpty)
         XCTAssertTrue(try store.load().isEmpty)

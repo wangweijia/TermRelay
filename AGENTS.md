@@ -21,7 +21,7 @@
 - Keep application packaging resources in `apps/<app>/packaging/`, server deployment resources in `deploy/server/`, and release artifacts in root `dist/termrelay-<app>/`; package `dist/` is for compiled code.
 - Expose platform release builds through root `release:mac`, `release:linux`, and `release:server` commands. Do not add a second implementation at a legacy script path.
 - `apps/mac` is a Swift Package Manager app, not an Xcode project. Mac builds require a full Xcode toolchain with `metal`; Command Line Tools alone are insufficient. Preserve actor isolation: UI state belongs on `@MainActor`, while remote and structured-agent runtimes use actors and `Sendable` boundaries.
-- Mac features use the directory catalog in Settings → Workspaces. Manage directory registration and per-workspace permissions there. Feature screens may select an existing workspace or inherit the active session directory.
+- Mac local sessions may open any directory the user chooses. P2P uses only the directories authorized in Settings → Workspaces, without a second directory list or a P2P workspace toggle.
 - Mac process changes must preserve ownership-based cleanup, PTY fallback when structured startup fails, ordered session/event IDs, and bounded output buffering.
 - `apps/server` is NestJS with Fastify, native WebSockets, TypeORM, CommonJS output, and Node's built-in test runner. Tests are colocated as `*.spec.ts`.
 - `apps/web` is Vue 3 with Pinia and Vite. Its production output is served by the server; do not design it as an independently deployed service.

@@ -16,7 +16,10 @@ test('every supported client message preserves its validated type, envelope and 
       'payload' | 'sessionId' | 'seq' | 'commandId'
     >;
   } = {
-    'peer.enroll': { payload: { publicKey: Buffer.alloc(32).toString('base64'), workspaces: [] } },
+    'peer.enroll': { payload: {
+      publicKey: Buffer.alloc(32).toString('base64'),
+      workspaces: Array.from({ length: 40 }, (_, index) => ({ id: `workspace-${randomUUID()}`, name: `Project ${index}` })),
+    } },
     'peer.grants.get': { payload: {} },
     'peer.signal': { payload: { grantId: randomUUID(), connectionId: randomUUID(), kind: 'offer',
       issuedAt: Date.now(), sdp: 'v=0', signature: Buffer.alloc(64).toString('base64') } },
