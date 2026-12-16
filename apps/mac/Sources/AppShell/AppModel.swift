@@ -96,6 +96,8 @@ final class AppModel: ObservableObject {
     private let defaults: UserDefaults
     private let credentialStore: any CredentialStoring
     private let pairingClient: ClientPairingClient
+    private let startupTiming: StartupTiming
+    private var recordedFirstConnection = false
     private var remoteClient: RemoteClient?
     @Published private(set) var peerWorkspacePaths: [String] = []
     @Published private(set) var peerGrants: [PeerGrant] = []
@@ -123,8 +125,10 @@ final class AppModel: ObservableObject {
         credentialStore: any CredentialStoring = KeychainCredentialStore(),
         pairingClient: ClientPairingClient = ClientPairingClient(),
         quickActionStore: QuickActionStore = QuickActionStore(),
-        previewSharing: PreviewSharingController? = nil
+        previewSharing: PreviewSharingController? = nil,
+        startupTiming: StartupTiming = .disabled
     ) {
+        self.startupTiming = startupTiming
         self.previewSharing = previewSharing ?? PreviewSharingController()
         self.defaults = defaults
         self.credentialStore = credentialStore
@@ -135,7 +139,7 @@ final class AppModel: ObservableObject {
         aiServiceEnabled = defaults.bool(forKey:"aiServiceEnabled")
         aiWorkingDirectory = defaults.string(forKey:"aiWorkingDirectory") ?? ""
         do {
-            quickActions = try quickActionStore.load()
+            quickActions = try startupTiming.measure("quickActions.load") { try quickActionStore.load() }
         } catch {
             quickActionLoadError = "无法读取快捷任务：\(error.localizedDescription)"
             errorMessage = quickActionLoadError
@@ -153,10 +157,12 @@ final class AppModel: ObservableObject {
             serverURL = developmentServerURL
             defaults.set(developmentServerURL, forKey: Keys.serverURL)
         }
-        deviceID = DeviceIdentity.load(defaults:defaults)
-        dshAPIKeyConfigured = ((try? credentialStore.read(account: Keys.dshAPIKeyAccount)) ?? nil)?
+        deviceID = startupTiming.measure("deviceIdentity.load") { DeviceIdentity.load(defaults: defaults) }
+        dshAPIKeyConfigured = ((try? startupTiming.measure("keychain.dsh") {
+            try credentialStore.read(account: Keys.dshAPIKeyAccount)
+        }) ?? nil)?
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        refreshClientAuthorizationState()
+        startupTiming.measure("keychain.clientAuthorization") { refreshClientAuthorizationState() }
         remoteClient = RemoteClient(
             deviceID: deviceID,
             stateHandler: { [weak self] state, message in
@@ -166,6 +172,10 @@ final class AppModel: ObservableObject {
                     if let message { self.errorMessage = message }
                     else if state == .connected { self.errorMessage = nil }
                     if state == .connected {
+                        if !self.recordedFirstConnection {
+                            self.recordedFirstConnection = true
+                            self.startupTiming.mark("server.firstConnected")
+                        }
                         Task { await self.aiRuntime.connected(); await self.publishAICapabilities() }
                         self.refreshOpenGitProjects(force: true)
                         self.syncRemoteState()
@@ -242,7 +252,8 @@ final class AppModel: ObservableObject {
                     await peerControllerConnection.rejectNegotiation(id)
                     await peerConnection.rejectNegotiation(id)
                 }
-            }
+            },
+            startupTiming: startupTiming
         )
     }
 
@@ -337,16 +348,21 @@ final class AppModel: ObservableObject {
     func connectToServer() {
         guard !connectionStarted else { return }
         connectionStarted = true
-        reconnectToServer()
+        startupTiming.mark("server.initialConnect")
+        reconnectToServer(startupTiming: startupTiming)
     }
 
     func reconnectToServer() {
+        reconnectToServer(startupTiming: .disabled)
+    }
+
+    private func reconnectToServer(startupTiming: StartupTiming) {
         connectionStarted = true
         guard let remoteClient else { return }
         let url = serverURL
         let credential: String?
         do {
-            credential = try clientCredential(for: url)
+            credential = try startupTiming.measure("keychain.connectCredential") { try clientCredential(for: url) }
         } catch {
             connectionState = .offline
             errorMessage = error.localizedDescription

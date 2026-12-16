@@ -17,7 +17,7 @@ enum FullDiskAccessOnboarding {
     }
 
     @MainActor
-    static func requestIfNeeded(defaults: UserDefaults = .standard) {
+    static func requestIfNeeded(defaults: UserDefaults = .standard, startupTiming: StartupTiming = .disabled) {
         guard claimFirstPresentation(defaults: defaults) else { return }
 
         DispatchQueue.main.async {
@@ -28,7 +28,8 @@ enum FullDiskAccessOnboarding {
             alert.addButton(withTitle: "打开系统设置")
             alert.addButton(withTitle: "暂不")
 
-            if alert.runModal() == .alertFirstButtonReturn {
+            let response = startupTiming.measure("fullDiskAccess.alert") { alert.runModal() }
+            if response == .alertFirstButtonReturn {
                 NSWorkspace.shared.open(systemSettingsURL)
             }
         }

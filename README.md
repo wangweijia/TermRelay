@@ -51,6 +51,14 @@ Mac 打包还使用 CMake 3.28+、Ninja 和 OpenSSL 3 构建跨网连接辅助�
 
 个人使用时，打包会在首次需要时创建本地签名证书（macOS 可能要求确认钥匙串操作），以后复用同一张证书，不回退到 ad-hoc 签名。退出旧版再覆盖 `/Applications/TermRelay.app`；从 ad-hoc 版升级可能还要重新授权一次。之后请保留登录钥匙串里的证书和私钥，并保持默认 Bundle ID `com.termrelay.mac`。打包会校验新包是否符合 `/Applications` 或 `~/Applications` 中同 Bundle ID 的正式签名版本的签名要求，不匹配就停止。稳定签名可保留已有的 macOS 授权，不会自动授予新的权限或续期服务端设备授权。
 
+**排查 Mac 启动慢**：打开包含启动计时的新版后，可以从本机统一日志查看最近一次启动：
+
+```bash
+/usr/bin/log show --last 10m --style compact --predicate 'subsystem == "com.termrelay.mac" AND category == "Startup"'
+```
+
+也可以在启动前运行同一过滤条件的 `/usr/bin/log stream --style compact --predicate 'subsystem == "com.termrelay.mac" AND category == "Startup"'` 实时观察。`total_ms` 从 App 代码开始执行计时，不含系统加载或 `swift run` 编译；`duration_ms` 是该阶段耗时（父子阶段不要相加）。`mainWindow.onAppear` 是 SwiftUI 主窗口出现的回调，不是首帧上屏时刻。日志仅记录阶段名、耗时和队列计数，不记录凭据、文件路径或会话内容。
+
 ### Mac 和 Cardputer Zero 跨网直连
 
 两台 Mac 使用公网地址连接同一台 TermRelay Server，并分别在「设置 → 跨网连接」登记和添加本机可被控制的工作区。

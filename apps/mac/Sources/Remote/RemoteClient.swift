@@ -82,7 +82,8 @@ actor RemoteClient {
         peerAuthorizationHandler: @escaping PeerAuthorizationHandler = { _ in },
         peerSignalHandler: @escaping PeerSignalHandler = { _ in },
         peerSignalRejected: @escaping @Sendable (UUID) -> Void = { _ in },
-        outboxDirectory: URL? = nil
+        outboxDirectory: URL? = nil,
+        startupTiming: StartupTiming = .disabled
     ) {
         self.deviceID = deviceID
         self.stateHandler = stateHandler
@@ -101,7 +102,8 @@ actor RemoteClient {
         self.peerSignalHandler = peerSignalHandler
         self.peerSignalRejected = peerSignalRejected
         outbox = RelayOutboxStore(deviceID: deviceID, directory: outboxDirectory)
-        let recovered = (try? outbox.load()) ?? []
+        let recovered = (try? outbox.load(startupTiming: startupTiming)) ?? []
+        let indexing = startupTiming.begin("outbox.index")
         for event in recovered {
             pendingEvents[event.sessionID, default: []].append(event)
             nextSequenceBySession[event.sessionID] = max(
@@ -109,6 +111,7 @@ actor RemoteClient {
                 event.sequence + 1
             )
         }
+        startupTiming.end("outbox.index", since: indexing)
     }
 
     func connect(to value: String, credential: String? = nil) {

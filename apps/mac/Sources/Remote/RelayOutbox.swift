@@ -54,22 +54,29 @@ struct RelayOutboxStore: Sendable {
         }
     }
 
-    func load() throws -> [RelayPendingEvent] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )
-        .filter { $0.pathExtension == "json" }
-        .compactMap { url in
-            do { return try JSONDecoder().decode(RelayPendingEvent.self, from: Data(contentsOf: url)) }
-            catch { return nil }
+    func load(startupTiming: StartupTiming = .disabled) throws -> [RelayPendingEvent] {
+        let files = try startupTiming.measure("outbox.enumerate") {
+            guard FileManager.default.fileExists(atPath: directory.path) else { return [URL]() }
+            return try FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ).filter { $0.pathExtension == "json" }
         }
-        .sorted {
-            $0.sessionID == $1.sessionID
-                ? $0.sequence < $1.sequence
-                : $0.sessionID.uuidString < $1.sessionID.uuidString
+        startupTiming.mark("outbox.files", count: files.count)
+        let events: [RelayPendingEvent] = startupTiming.measure("outbox.readDecode") {
+            files.compactMap { url in
+                do { return try JSONDecoder().decode(RelayPendingEvent.self, from: Data(contentsOf: url)) }
+                catch { return nil }
+            }
+        }
+        startupTiming.mark("outbox.events", count: events.count)
+        return startupTiming.measure("outbox.sort") {
+            events.sorted {
+                $0.sessionID == $1.sessionID
+                    ? $0.sequence < $1.sequence
+                    : $0.sessionID.uuidString < $1.sessionID.uuidString
+            }
         }
     }
 
