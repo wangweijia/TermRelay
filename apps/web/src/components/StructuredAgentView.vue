@@ -31,6 +31,9 @@ const shortcutOptions: { value: SendShortcut; label: string }[] = [
 const props = withDefaults(defineProps<{
   sessionId: string;
   events: SessionEventRecord[];
+  configuration?: SessionEventRecord;
+  configurationUpdating?: boolean;
+  sessionTurnActive?: boolean;
   interactive: boolean;
   sendTurn: (text: string, attachments?: string[], useTodo?: boolean) => TurnReceipt | undefined;
   turnReceipts?: TurnReceipt[];
@@ -163,9 +166,7 @@ function openFileLink(event: MouseEvent): void {
 }
 const manualModel = ref('');
 const configOptions = computed<ConfigOption[]>(() => {
-  const event = [...props.events].reverse().find((item) => item.type === 'tool.event' && item.payload.kind === 'config.updated');
-  if (!event) return [];
-  const data = event.payload.data as Record<string, unknown> | undefined;
+  const data = props.configuration?.payload.data as Record<string, unknown> | undefined;
   if (!data) return [];
   return records(data.options).filter((option) => ['model', 'effort'].includes(text(option, 'id'))).map((option) => ({
     id: text(option, 'id'), name: text(option, 'name'), currentValue: text(option, 'currentValue'),
@@ -179,6 +180,8 @@ const customAnswers = reactive<Record<string, string>>({});
 const timeline = shallowRef<TimelineItem[]>([]);
 const timelineById = new Map<string, TimelineItem>();
 const turnActive = ref(false);
+const configurationDisabled = computed(() => !props.interactive || props.configurationUpdating || sending.value
+  || (props.sessionTurnActive ?? turnActive.value) || !!props.todo?.running);
 defineExpose({ turnActive });
 const awaitingHuman = ref(false);
 const turnCompleted = ref(false);
@@ -379,6 +382,7 @@ function decisionLabel(value: Decision): string { return ({ allowOnce: '允许�
 const queueOccupied = computed(() => turnActive.value || !!(
   props.todo?.running || props.todo?.pending.length));
 const canSubmit = computed(() => props.interactive && !sending.value && !uploading.value
+  && !props.configurationUpdating
   && (!queueOccupied.value || (!!props.todo && !draftAttachments.value.length))
   && draftAttachments.value.every(item => item.state === 'ready')
   && (!!prompt.value.trim() || !!draftAttachments.value.length));
@@ -396,12 +400,14 @@ function submitTurn(): void {
   else attachmentError.value = '消息未发送，已保留文字和附件。';
 }
 function setOption(option: ConfigOption, event: Event): void {
-  const value = (event.target as HTMLSelectElement).value;
-  if (value !== option.currentValue) emit('setConfiguration', option.id, value);
+  const select = event.target as HTMLSelectElement;
+  const value = select.value;
+  select.value = option.currentValue;
+  if (!configurationDisabled.value && value !== option.currentValue) emit('setConfiguration', option.id, value);
 }
 function submitManualModel(): void {
   const value = manualModel.value.trim();
-  if (!props.interactive || props.external || queueOccupied.value || sending.value || !/^[\w.\-]{1,128}$/.test(value)) return;
+  if (configurationDisabled.value || props.external || queueOccupied.value || !/^[\w.\-]{1,128}$/.test(value)) return;
   if (hasUnconfirmedTurn.value && !window.confirm('此会话有发送结果尚未确认的消息，设备可能已开始执行。仍要发送一条新消息吗？')) return;
   const receipt = props.sendTurn(`/model --session ${value}`, [], false);
   if (receipt) modelSubmission.value = { commandId: receipt.commandId, value: manualModel.value };
@@ -620,20 +626,21 @@ function submitAnswers(item: TimelineItem): void {
       <button type="button" :disabled="!interactive || !turnActive" @click="emit('interrupt')">中断当前任务</button>
     </p>
     <form v-if="!external" class="agent-composer" @submit.prevent="submitTurn" @dragover.prevent @drop="dropFiles">
-      <div v-if="configOptions.length" class="agent-config" aria-label="会话配置">
+      <div v-if="configOptions.length" class="agent-config" role="group" aria-label="会话配置" :aria-busy="configurationUpdating">
         <template v-for="option in configOptions" :key="option.id">
           <label v-if="option.choices.length" class="shortcut-picker">
             <span>{{ option.name }}</span>
-            <select :value="option.currentValue" :disabled="!interactive || turnActive" @change="setOption(option, $event)">
+            <select :value="option.currentValue" :disabled="configurationDisabled" @change="setOption(option, $event)">
               <option v-for="choice in option.choices" :key="choice.value" :value="choice.value">{{ choice.name }}</option>
             </select>
           </label>
           <div v-else-if="option.id === 'model'" class="manual-model">
             <label for="agent-manual-model">模型 ID</label>
-            <input id="agent-manual-model" v-model="manualModel" maxlength="128" placeholder="模型 ID" :disabled="!interactive || queueOccupied || sending" @keydown.enter.prevent="submitManualModel">
-            <button type="button" :disabled="!interactive || queueOccupied || sending || !/^[\w.\-]{1,128}$/.test(manualModel.trim())" @click="submitManualModel">切换</button>
+            <input id="agent-manual-model" v-model="manualModel" maxlength="128" placeholder="模型 ID" :disabled="configurationDisabled || queueOccupied" @keydown.enter.prevent="submitManualModel">
+            <button type="button" :disabled="configurationDisabled || queueOccupied || !/^[\w.\-]{1,128}$/.test(manualModel.trim())" @click="submitManualModel">切换</button>
           </div>
         </template>
+        <small v-if="configurationUpdating" role="status">正在更新会话配置…</small>
       </div>
       <div class="draft-attachments">
         <div v-for="item in draftAttachments" :key="item.metadata.id" class="draft-attachment">

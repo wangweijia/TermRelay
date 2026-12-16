@@ -468,6 +468,19 @@ export class SessionRepository {
     return events.map(toEventRecord);
   }
 
+  async latestConfiguration(sessionId: string): Promise<SessionEventRecord | undefined> {
+    if (!this.dataSource) return undefined;
+    // Configuration is current session state even after its transcript event expires.
+    const event = await this.dataSource.getRepository(SessionEventEntity).createQueryBuilder('event')
+      .where('event.sessionId = :sessionId', { sessionId })
+      .andWhere("event.type = 'tool.event'")
+      .andWhere("JSON_UNQUOTE(JSON_EXTRACT(event.payload, '$.kind')) = 'config.updated'")
+      .orderBy('event.seq', 'DESC')
+      .limit(1)
+      .getOne();
+    return event ? toEventRecord(event) : undefined;
+  }
+
   async listHumanRequests(sessionId: string, beforeSeq: number | undefined, limit: number,
     request?: { kind: string; id: string; turnId: string }): Promise<SessionEventRecord[]> {
     if (!this.dataSource) return [];

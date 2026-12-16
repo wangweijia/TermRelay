@@ -81,6 +81,27 @@ test('buffers live events while the history snapshot is loading', async () => {
   gateway.onModuleDestroy();
 });
 
+test('includes the latest ACP configuration even when it precedes the replay range', async () => {
+  const sessions = new FakeSessionsService();
+  sessions.session.runtimeMode = 'acp';
+  sessions.configuration = {
+    seq: 1,
+    type: 'tool.event',
+    payload: { kind: 'config.updated', data: { options: [{ id: 'model', currentValue: 'model-a' }] } },
+    createdAt: new Date(1_001).toISOString(),
+  };
+  const gateway = new BrowserGateway(new BrowserProtocolValidator(), sessions as unknown as SessionsService);
+  const socket = new FakeSocket();
+  gateway.handleConnection(socket.asWebSocket());
+
+  await gateway.handleMessage(socket.asWebSocket(), envelope('session.subscribe', { afterSeq: 500 }));
+
+  assert.equal(socket.messages[0]?.data.type, 'session.subscribed');
+  assert.deepEqual(socket.messages[0]?.data.payload.events, []);
+  assert.deepEqual(socket.messages[0]?.data.payload.configuration, sessions.configuration);
+  assert.equal(socket.messages[0]?.data.payload.latestSeq, 500);
+});
+
 test('rejects subscriptions for mismatched sessions', async () => {
   const sessions = new FakeSessionsService();
   const gateway = new BrowserGateway(
@@ -209,6 +230,7 @@ class FakeSessionsService {
     updatedAt: new Date(1_000).toISOString(),
   };
   beforeHistory?: Promise<void>;
+  configuration?: SessionEventRecord;
   private listener?: SessionEventListener;
   private stateListener?: SessionStateListener;
 
@@ -228,6 +250,10 @@ class FakeSessionsService {
 
   async findById(id: string): Promise<SessionRecord | undefined> {
     return id === this.session.id ? this.session : undefined;
+  }
+
+  async latestConfiguration(): Promise<SessionEventRecord | undefined> {
+    return this.configuration;
   }
 
   async listEvents(

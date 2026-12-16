@@ -260,6 +260,11 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
     return this.sessions.listHumanRequests(sessionId, beforeSeq, limit);
   }
 
+  async latestConfiguration(sessionId: string): Promise<SessionEventRecord | undefined> {
+    await this.waitForWrites();
+    return this.sessions.latestConfiguration(sessionId);
+  }
+
   async findHumanRequest(sessionId: string, request: { kind: string; id: string; turnId: string }): Promise<SessionEventRecord | undefined> {
     await this.waitForWrites();
     return (await this.sessions.listHumanRequests(sessionId, undefined, 1, request))[0];

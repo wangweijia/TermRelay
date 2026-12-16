@@ -89,6 +89,7 @@ export interface SessionSubscribedPayload {
   session: SessionRecord;
   events: SessionEventRecord[];
   latestSeq: number;
+  configuration?: SessionEventRecord;
 }
 
 export interface SessionUpdatedPayload {

@@ -9,6 +9,7 @@ import SessionStartPanel from '../components/SessionStartPanel.vue';
 import WorkspaceGitPanel from '../components/WorkspaceGitPanel.vue';
 import FinishedSessionCleanup from '../components/FinishedSessionCleanup.vue';
 import SessionTodo from '../components/SessionTodo.vue';
+import ToolUsagePanel from '../components/ToolUsagePanel.vue';
 import { useWorkspaceSession } from '../router/useWorkspaceSession';
 import type { SessionRecord } from '../types';
 
@@ -171,6 +172,7 @@ onBeforeUnmount(() => {
     <Teleport to="#app-header-actions" defer>
       <button type="button" @click="sessionStartOpen = true">新建会话</button>
       <button type="button" @click="shortcutsOpen = true">快捷任务</button>
+      <ToolUsagePanel />
       <div class="connection-pill" :data-state="relay.connectionState" role="status">
         <span />{{ connectionLabel }}
       </div>
@@ -318,6 +320,9 @@ onBeforeUnmount(() => {
                 :key="relay.selectedSession.id"
                 :session-id="relay.selectedSession.id"
                 :events="relay.selectedEvents"
+                :configuration="relay.configurationBySession[relay.selectedSession.id]"
+                :configuration-updating="!!relay.pendingConfigurations[relay.selectedSession.id]"
+                :session-turn-active="relay.selectedSession.turnActive"
                 :interactive="relay.selectedSessionInteractive"
                 :external="relay.selectedSession.origin === 'external'"
                 :scroll-revision="relay.scrollToLatestRevision"

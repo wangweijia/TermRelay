@@ -46,6 +46,8 @@ export const useRelayStore = defineStore('relay', {
     pendingApprovals: [] as PendingApprovalRecord[],
     resolvingApprovals: {} as Record<string, boolean>,
     updatingAutoApprove: {} as Record<string, boolean>,
+    configurationBySession: {} as Record<string, SessionEventRecord>,
+    pendingConfigurations: {} as Record<string, { commandId: string; messageId: string; deviceId: string }>,
     notificationSettings: { enabled: false, configured: false } as NotificationSettings,
     selectedSessionId: undefined as string | undefined,
     eventsBySession: {} as Record<string, SessionEventRecord[]>,
@@ -117,6 +119,7 @@ export const useRelayStore = defineStore('relay', {
       this.socket?.close(1000, 'page closed');
       this.socket = undefined;
       this.connectionState = 'disconnected';
+      this.pendingConfigurations = {};
       this.sessionsLoaded = false;
       this.clearSessionSelection();
     },
@@ -161,6 +164,8 @@ export const useRelayStore = defineStore('relay', {
         }
         for (const id of removed) {
           delete this.eventsBySession[id];
+          delete this.configurationBySession[id];
+          delete this.pendingConfigurations[id];
           delete this.hasOlderBySession[id];
           delete this.lastSeqBySession[id];
           pendingRealtimeEvents.delete(id);
@@ -223,6 +228,7 @@ export const useRelayStore = defineStore('relay', {
         if (cached) {
           const cachedEvents = cached.events.slice(-MAX_HISTORY_EVENTS);
           this.eventsBySession[sessionId] = cachedEvents;
+          this.rememberConfiguration(sessionId, cachedEvents);
           this.hasOlderBySession[sessionId] = (cachedEvents[0]?.seq ?? 0) > 0;
           this.lastSeqBySession[sessionId] = cached.lastSeq;
           this.error = undefined;
@@ -232,6 +238,7 @@ export const useRelayStore = defineStore('relay', {
         const history = await loadHistory(sessionId);
         if (version !== this.selectionVersion) return;
         this.eventsBySession[sessionId] = mergeEvents([], history);
+        this.rememberConfiguration(sessionId, history);
         this.hasOlderBySession[sessionId] = history.length === INITIAL_HISTORY_EVENTS
           && (history[0]?.seq ?? 0) > 0;
         this.lastSeqBySession[sessionId] = history.at(-1)?.seq ?? -1;
@@ -266,6 +273,7 @@ export const useRelayStore = defineStore('relay', {
         const page = (await response.json()) as SessionEventRecord[];
         if (sessionId !== this.selectedSessionId) return;
         this.eventsBySession[sessionId] = mergeEvents(page, current);
+        this.rememberConfiguration(sessionId, page);
         this.hasOlderBySession[sessionId] = page.length === limit
           && (page[0]?.seq ?? 0) > 0
           && this.eventsBySession[sessionId]!.length < MAX_HISTORY_EVENTS;
@@ -297,6 +305,8 @@ export const useRelayStore = defineStore('relay', {
         this.sessions = this.sessions.filter((item) => item.id !== sessionId);
         this.removeSessionTurnReceipts(new Set([sessionId]));
         delete this.eventsBySession[sessionId];
+        delete this.configurationBySession[sessionId];
+        delete this.pendingConfigurations[sessionId];
         delete this.hasOlderBySession[sessionId];
         delete this.lastSeqBySession[sessionId];
         pendingRealtimeEvents.delete(sessionId);
@@ -339,6 +349,7 @@ export const useRelayStore = defineStore('relay', {
         if (this.socket !== socket) return;
         this.socket = undefined;
         this.connectionState = 'disconnected';
+        this.pendingConfigurations = {};
         for (const record of Object.values(this.turnReceipts)) if (record.state === 'waiting') record.state = 'unknown';
         this.persistTurnReceipts();
         this.scheduleReconnect();
@@ -434,6 +445,9 @@ export const useRelayStore = defineStore('relay', {
         this.error = '连接已关闭，消息未发送。';
         return undefined;
       }
+      if (type === 'tool.config.set') {
+        this.pendingConfigurations[sessionId] = { commandId, messageId: envelope.messageId, deviceId: session.deviceId };
+      }
       this.commandStatus = `命令 ${shortId(commandId)} 已发送`;
       return commandId;
     },
@@ -520,7 +534,9 @@ export const useRelayStore = defineStore('relay', {
     },
 
     setToolConfiguration(id: string, value: string): void {
-      this.sendCommand('tool.config.set', { id, value });
+      const session = this.selectedSession;
+      if (!session || this.pendingConfigurations[session.id] || session.turnActive) return;
+      this.sendCommandForSession(session.id, 'tool.config.set', { id, value });
     },
 
     interruptToolTurn(): void {
@@ -588,6 +604,9 @@ export const useRelayStore = defineStore('relay', {
         if (!envelope || envelope.protocolVersion !== '2') return;
         if (envelope.type === 'protocol.error') {
           const payload = envelope.payload as { message?: string; code?: string; relatedMessageId?: string };
+          const configuration = Object.entries(this.pendingConfigurations)
+            .find(([, pending]) => pending.messageId === payload.relatedMessageId);
+          if (configuration) delete this.pendingConfigurations[configuration[0]];
           const turn = applyTurnProtocolError(Object.values(this.turnReceipts), payload);
           this.persistTurnReceipts();
           this.error = payload.message ?? '实时订阅被 Server 拒绝。';
@@ -596,6 +615,13 @@ export const useRelayStore = defineStore('relay', {
         }
         if (envelope.type === 'command.ack') {
           const payload = envelope.payload as unknown as CommandAckPayload;
+          const sessionId = envelope.sessionId;
+          const configuration = sessionId ? this.pendingConfigurations[sessionId] : undefined;
+          if (sessionId && configuration?.commandId === payload.commandId
+            && configuration.deviceId === envelope.deviceId && payload.status !== 'accepted') {
+            this.flushRealtimeEvents();
+            delete this.pendingConfigurations[sessionId];
+          }
           const receipt = this.turnReceipts[payload.commandId.toLowerCase()];
           if (receipt && (envelope.commandId?.toLowerCase() !== receipt.commandId || envelope.deviceId !== receipt.deviceId || envelope.sessionId !== receipt.sessionId)) return;
           this.commandStatus = `命令 ${shortId(payload.commandId)}：${payload.status}`;
@@ -625,6 +651,8 @@ export const useRelayStore = defineStore('relay', {
         if (envelope.type === 'session.subscribed') {
           const payload = envelope.payload as unknown as SessionSubscribedPayload;
           this.replaceSession(payload.session);
+          if (payload.configuration) this.rememberConfiguration(payload.session.id, [payload.configuration]);
+          this.rememberConfiguration(payload.session.id, payload.events);
           this.eventsBySession[payload.session.id] = mergeEvents(
             this.eventsBySession[payload.session.id] ?? [],
             payload.events.slice(-MAX_HISTORY_EVENTS),
@@ -672,6 +700,18 @@ export const useRelayStore = defineStore('relay', {
       });
     },
 
+    rememberConfiguration(sessionId: string, events: SessionEventRecord[]): void {
+      const currentSeq = this.configurationBySession[sessionId]?.seq ?? -1;
+      for (let index = events.length - 1; index >= 0; index--) {
+        const event = events[index]!;
+        if (event.seq <= currentSeq) break;
+        if (event.type === 'tool.event' && event.payload.kind === 'config.updated') {
+          this.configurationBySession[sessionId] = event;
+          break;
+        }
+      }
+    },
+
     flushRealtimeEvents(): void {
       if (realtimeFlushFrame !== undefined) {
         window.cancelAnimationFrame(realtimeFlushFrame);
@@ -680,6 +720,7 @@ export const useRelayStore = defineStore('relay', {
       for (const [sessionId, pending] of pendingRealtimeEvents) {
         const incoming = [...pending.values()].sort((left, right) => left.seq - right.seq);
         if (!incoming.length) continue;
+        this.rememberConfiguration(sessionId, incoming);
         this.eventsBySession[sessionId] = mergeEvents(
           this.eventsBySession[sessionId] ?? [],
           incoming,
@@ -752,6 +793,7 @@ export const useRelayStore = defineStore('relay', {
         const sessionId = this.historyAccessOrder.shift();
         if (!sessionId || sessionId === this.selectedSessionId) continue;
         delete this.eventsBySession[sessionId];
+        delete this.configurationBySession[sessionId];
         delete this.hasOlderBySession[sessionId];
         dirtyCacheSessions.delete(sessionId);
       }

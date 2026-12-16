@@ -36,6 +36,7 @@ interface SessionSubscribedPayload {
   session: SessionRecord;
   events: SessionEventRecord[];
   latestSeq: number;
+  configuration?: SessionEventRecord;
 }
 
 @WebSocketGateway({ path: '/ws/web' })
@@ -213,7 +214,13 @@ export class BrowserGateway
     subscriptions.set(sessionId, subscription);
 
     try {
-      const events = await this.loadReplayEvents(sessionId, afterSeq);
+      const [events, configuration] = await Promise.all([
+        this.loadReplayEvents(sessionId, afterSeq),
+        session.runtimeMode === 'acp' && session.origin !== 'external'
+          ? this.sessions.latestConfiguration(sessionId)
+          : undefined,
+      ]);
+      if (subscriptions.get(sessionId) !== subscription) return;
       if (!events) {
         subscriptions.delete(sessionId);
         this.sendProtocolError(
@@ -237,7 +244,7 @@ export class BrowserGateway
         sessionId,
         seq: latestSeq,
         sentAt: new Date().toISOString(),
-        payload: { session, events, latestSeq },
+        payload: { session, events, latestSeq, ...(configuration ? { configuration } : {}) },
       });
       subscription.lastSeq = latestSeq;
       subscription.ready = true;
