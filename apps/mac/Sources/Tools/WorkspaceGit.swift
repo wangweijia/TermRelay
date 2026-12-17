@@ -75,7 +75,7 @@ struct WorkspaceGitRequest: Decodable, Sendable {
     }
 }
 
-enum WorkspaceGitAction: Sendable {
+enum WorkspaceGitAction: Codable, Sendable {
     case status, overview(fetch: Bool, stageAll: Bool = false), diff(String, staged: Bool)
     case stage(String), stageAll, unstage(String), commit(String, token: String)
     case pull(WorkspaceGitTarget), push(WorkspaceGitTarget)
@@ -88,7 +88,7 @@ enum WorkspaceGitAction: Sendable {
     }
 }
 
-struct WorkspaceGitOutput: Sendable {
+struct WorkspaceGitOutput: Codable, Sendable {
     var snapshot: WorkspaceGitSnapshot?
     var diff: String?
     var root: URL?

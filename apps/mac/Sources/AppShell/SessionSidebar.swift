@@ -2,145 +2,246 @@ import AppKit
 import SwiftUI
 
 struct SessionSidebar: View {
-    @Environment(\.displayScale) private var displayScale
+    @EnvironmentObject private var app: AppModel
+    @EnvironmentObject private var peer: PeerWorkbench
     let sessions: [ManagedSession]
-    let copilotHistory: [CopilotHistorySession]
-    let terminalSessions: [UUID: LocalTerminalSession]
-    let structuredSessions: [UUID: LocalStructuredAgentSession]
+    @Binding var showsRemote: Bool
     @Binding var selection: UUID?
     @Binding var tab: SessionSidebarTab
-    let addAction: () -> Void
-    let shortcutAction: () -> Void
     let closeAction: (UUID) -> Void
     let deleteHistoryAction: (CopilotHistorySession) -> Void
-    private var listedSessions: [ManagedSession] {
-        sessions.filter(tab.contains)
-    }
+    let closePeerSession: (PeerSessionSummary) -> Void
+    let openPeerWindow: (PeerGrant, PeerSessionSummary) -> Void
+    @State private var localExpanded = true
+    @State private var expandedDevices: Set<String> = []
+    @State private var expandedWorkspaces: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("会话")
-                    .font(.headline)
+                Text("设备与会话").font(.headline)
                 Spacer()
-                Button(action: shortcutAction) {
-                    Image(systemName: "bolt.square")
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.borderless)
-                .help("管理快捷任务")
-                .accessibilityLabel("管理快捷任务")
-                Button(action: addAction) {
-                    Image(systemName: "plus")
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.borderless)
-                .help("创建新会话")
-                .keyboardShortcut("n", modifiers: [.command])
-                .accessibilityLabel("创建新会话")
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .overlay(alignment: .bottom) { horizontalSeparator }
+            .frame(height: sessionHeaderHeight)
+            .overlay(alignment: .bottom) { Divider() }
 
-            Picker("会话列表", selection: $tab) {
-                ForEach(SessionSidebarTab.allCases, id: \.self) { item in
-                    Text(item.rawValue).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    branch("本机", icon: "desktopcomputer", expanded: localExpanded, selected: !showsRemote,
+                           toggle: { localExpanded.toggle() }) {
+                        localExpanded = true
+                        showsRemote = false
+                    }
+                    if localExpanded {
+                        localSessions.padding(.leading, 18)
+                    }
 
-            if tab != .history && listedSessions.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "rectangle.stack.badge.plus")
-                        .font(.title2)
-                        .foregroundStyle(.tertiary)
-                    Text("暂无会话")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    if tab == .active { Button("创建会话", action: addAction)
-                        .buttonStyle(.link)
-                    } else { Text("由项目 API 创建").font(.caption).foregroundStyle(.secondary) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if tab == .history && copilotHistory.isEmpty {
-                ContentUnavailableView(
-                    "暂无历史会话",
-                    systemImage: "clock.arrow.circlepath",
-                    description: Text("连接 Server 后可查看这台 Mac 的 Copilot 历史。")
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(selection: $selection) {
-                    if tab != .history {
-                        ForEach(listedSessions.sorted { ($0.projectID ?? "") < ($1.projectID ?? "") }) { session in
-                            ClosableSessionSidebarRow(
-                                session: session,
-                                terminalSession: terminalSessions[session.id],
-                                structuredSession: structuredSessions[session.id],
-                                isSelected: selection == session.id,
-                                closeAction: { closeAction(session.id) }
-                            )
-                            .tag(session.id)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    closeAction(session.id)
-                                } label: {
-                                    Label(session.projectID != nil && structuredSessions[session.id] == nil ? "删除历史" : "关闭会话", systemImage: "xmark")
-                                }
-                                .disabled(session.projectID != nil && structuredSessions[session.id] == nil && session.state != .finished && session.state != .failed)
+                    ForEach(devices) { device in
+                        branch(device.name, icon: "macbook", expanded: expandedDevices.contains(device.id),
+                               selected: showsRemote && device.grants.contains { $0.id == peer.grantID },
+                               toggle: { toggleDevice(device) }) {
+                            expandedDevices.insert(device.id)
+                            if let grant = device.grants.first(where: { $0.id == peer.grantID }) ?? device.grants.first {
+                                select(grant)
                             }
                         }
-                    } else {
-                        ForEach(copilotHistory) { archive in
-                            HistorySidebarRow(
-                                archive: archive,
-                                isSelected: selection == archive.id,
-                                deleteAction: { deleteHistoryAction(archive) }
-                            )
-                            .tag(archive.id)
-                            .contextMenu {
-                                if archive.status == "finished" || archive.status == "failed" {
-                                    Button(role: .destructive) {
-                                        deleteHistoryAction(archive)
-                                    } label: {
-                                        Label("删除历史", systemImage: "trash")
-                                    }
+                        if expandedDevices.contains(device.id) {
+                            ForEach(device.grants) { grant in
+                                let selected = peer.grantID == grant.id
+                                branch(grant.workspaceName, icon: "folder",
+                                       expanded: expandedWorkspaces.contains(grant.id), selected: showsRemote && selected,
+                                       toggle: { toggleWorkspace(grant) }, select: { select(grant) })
+                                .padding(.leading, 18)
+                                if expandedWorkspaces.contains(grant.id) {
+                                    remoteSessions(in: grant).padding(.leading, 36)
                                 }
                             }
                         }
                     }
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+                .padding(8)
             }
+            .frame(maxHeight: .infinity)
 
             ConnectionFooter()
-                .overlay(alignment: .top) { horizontalSeparator }
+                .overlay(alignment: .top) { Divider() }
         }
         .frame(maxHeight: .infinity)
         .background(Color(nsColor: .controlBackgroundColor))
+        .transaction { $0.disablesAnimations = true }
+        .onChange(of: peer.grantID, initial: true) {
+            if let grant = app.outgoingPeerGrants.first(where: { $0.id == peer.grantID }) {
+                expandedDevices.insert(grant.host.id)
+                expandedWorkspaces.insert(grant.id)
+            }
+        }
+    }
+
+    @ViewBuilder private var localSessions: some View {
+        Picker("本机会话类型", selection: $tab) {
+            ForEach(SessionSidebarTab.allCases, id: \.self) { item in
+                Text(item.rawValue).tag(item)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.vertical, 4)
+        .padding(.trailing, 5)
+
+        if tab == .history {
+            ForEach(app.copilotHistory) { archive in
+                HistorySidebarRow(archive: archive, isSelected: selection == archive.id && !showsRemote,
+                                  selectAction: { selectLocal(archive.id) }, deleteAction: { deleteHistoryAction(archive) })
+            }
+        } else {
+            ForEach(sessions.filter(tab.contains)) { session in
+                ClosableSessionSidebarRow(session: session, terminalSession: app.terminalSessions[session.id],
+                                          structuredSession: app.structuredSession(id: session.id),
+                                          isSelected: selection == session.id && !showsRemote,
+                                          selectAction: { selectLocal(session.id) }, closeAction: { closeAction(session.id) })
+            }
+        }
+    }
+
+    @ViewBuilder private func remoteSessions(in grant: PeerGrant) -> some View {
+        let children = peer.sessions(in: grant.id)
+        let isConnected = peer.grantID == grant.id && peer.connection == .direct
+        ForEach(children) { session in
+            let isSelected = showsRemote && isConnected && peer.selectedSession == session.id
+            row(selected: isSelected) {
+                select(grant, sessionID: session.id)
+            } label: {
+                SessionSidebarRowContent(title: session.name, toolKey: session.toolKey ?? "ACP",
+                                         status: status(for: session, isSelected: isSelected))
+            }
+            .contextMenu {
+                Button("在新窗口打开") { openPeerWindow(grant, session) }
+                if isConnected, peer.workspaceFeatures != nil {
+                    Button("关闭会话", role: .destructive) { closePeerSession(session) }
+                }
+            }
+        }
+        if children.isEmpty {
+            if isConnected {
+                Text("暂无会话").font(.caption).foregroundStyle(.secondary).padding(.vertical, 4)
+            } else {
+                Button("连接查看会话") { select(grant) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func status(for session: PeerSessionSummary, isSelected: Bool) -> SessionDisplayStatus {
+        if session.runtimeMode == .pty {
+            if isSelected, let terminal = peer.terminal { return .terminal(terminal.state) }
+            if let state = session.state.flatMap(SessionState.init(rawValue:)) { return .terminal(state) }
+        } else {
+            if isSelected, let conversation = peer.conversation { return conversation.displayStatus }
+            if let state = session.state.flatMap(StructuredSessionState.init(rawValue:)) { return .agent(state) }
+        }
+        return .init(label: "在线", color: .secondary)
+    }
+
+    private func branch(_ name: String, icon: String, expanded: Bool, selected: Bool,
+                        toggle: @escaping () -> Void, select: @escaping () -> Void) -> some View {
+        HStack(spacing: 3) {
+            Button(action: toggle) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(expanded ? "收起\(name)" : "展开\(name)")
+            row(selected: selected, select: select) {
+                Label(name, systemImage: icon)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func row<Label: View>(selected: Bool, select: @escaping () -> Void,
+                                  @ViewBuilder label: () -> Label) -> some View {
+        Button(action: select) {
+            label()
+                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                .padding(.horizontal, 5)
+                .contentShape(Rectangle())
+                .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private struct Device: Identifiable {
+        let id: String
+        let name: String
+        let grants: [PeerGrant]
+    }
+
+    private var devices: [Device] {
+        Dictionary(grouping: app.outgoingPeerGrants, by: \.host.id)
+            .compactMap { id, grants in
+                guard let host = grants.first?.host else { return nil }
+                return Device(id: id, name: host.name, grants: grants.sorted {
+                    ($0.workspaceName, $0.id) < ($1.workspaceName, $1.id)
+                })
+            }
+            .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+
+    private func selectLocal(_ id: UUID) {
+        selection = id
+        showsRemote = false
+    }
+
+    private func select(_ grant: PeerGrant, sessionID: UUID? = nil) {
+        expandedDevices.insert(grant.host.id)
+        expandedWorkspaces.insert(grant.id)
+        showsRemote = true
+        Task { await peer.connect(grant.id, select: sessionID, using: app) }
+    }
+
+    private func toggleDevice(_ device: Device) {
+        if !expandedDevices.insert(device.id).inserted { expandedDevices.remove(device.id) }
+    }
+
+    private func toggleWorkspace(_ grant: PeerGrant) {
+        if !expandedWorkspaces.insert(grant.id).inserted {
+            expandedWorkspaces.remove(grant.id)
+        }
     }
 
     private struct HistorySidebarRow: View {
         let archive: CopilotHistorySession
         let isSelected: Bool
+        let selectAction: () -> Void
         let deleteAction: () -> Void
         @State private var isHovered = false
 
         var body: some View {
             HStack(spacing: 8) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(archive.displayName).lineLimit(1)
-                    Text(archive.status == "failed" ? "失败 · Copilot" : "已结束 · Copilot")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Button(action: selectAction) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(archive.displayName).lineLimit(1)
+                            Text(archive.status == "failed" ? "失败 · Copilot" : "已结束 · Copilot")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                Spacer(minLength: 4)
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 if archive.status == "finished" || archive.status == "failed" {
                     Button(action: deleteAction) {
                         Image(systemName: "trash")
@@ -154,18 +255,12 @@ struct SessionSidebar: View {
                 }
             }
             .padding(.vertical, 3)
+            .padding(.horizontal, 5)
+            .background(isSelected ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 5))
             .onHover { isHovered = $0 }
         }
     }
 
-    private var horizontalSeparator: some View {
-        Rectangle()
-            .fill(Color(nsColor: .separatorColor))
-            .frame(height: separatorWidth)
-            .allowsHitTesting(false)
-    }
-
-    private var separatorWidth: CGFloat { 1 / displayScale }
 }
 
 private struct ClosableSessionSidebarRow: View {
@@ -173,17 +268,19 @@ private struct ClosableSessionSidebarRow: View {
     let terminalSession: LocalTerminalSession?
     let structuredSession: LocalStructuredAgentSession?
     let isSelected: Bool
+    let selectAction: () -> Void
     let closeAction: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 4) {
-            SessionSidebarRow(
-                session: session,
-                terminalSession: terminalSession,
-                structuredSession: structuredSession
-            )
-            Spacer(minLength: 4)
+            Button(action: selectAction) {
+                SessionSidebarRow(session: session, terminalSession: terminalSession, structuredSession: structuredSession)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             Button(action: closeAction) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
@@ -197,6 +294,8 @@ private struct ClosableSessionSidebarRow: View {
             .help(session.state == .finished || session.state == .failed ? "删除历史" : "关闭会话")
             .accessibilityLabel(session.projectID != nil && structuredSession == nil ? "删除历史" : "关闭会话")
         }
+        .padding(.horizontal, 5)
+        .background(isSelected ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .onHover { isHovered = $0 }
     }
 }
@@ -351,7 +450,8 @@ private struct ConnectionFooter: View {
             .buttonStyle(.borderless)
             .help("设置")
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .frame(height: 58)
     }
 }
 

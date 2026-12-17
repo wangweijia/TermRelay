@@ -35,7 +35,7 @@ struct AttachmentTransfer: Codable, Sendable {
     let final: Bool?
 }
 
-struct AttachmentTransferResult: Encodable, Sendable {
+struct AttachmentTransferResult: Codable, Sendable {
     let requestId: String
     let status: String
     var attachment: ChatAttachment? = nil

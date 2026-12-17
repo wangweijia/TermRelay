@@ -30,6 +30,8 @@ final class LocalTerminalSession: NSObject, ObservableObject {
     private let stateHandler: ((UUID, SessionState) -> Void)?
     private var outputBatcher: TerminalOutputBatcher!
     private var hasStarted = false
+    private var peerOutput = Data()
+    private var peerOutputEnd: UInt64 = 0
 
     init(
         id: UUID = UUID(),
@@ -69,25 +71,13 @@ final class LocalTerminalSession: NSObject, ObservableObject {
         super.init()
 
         terminalView.processDelegate = self
-        terminalView.optionAsMetaKey = true
-        terminalView.nativeForegroundColor = NSColor(
-            calibratedRed: 0.88,
-            green: 0.90,
-            blue: 0.94,
-            alpha: 1
-        )
-        terminalView.nativeBackgroundColor = NSColor(
-            calibratedRed: 0.075,
-            green: 0.085,
-            blue: 0.105,
-            alpha: 1
-        )
-        terminalView.caretColor = .systemGreen
+        configureTerminalAppearance(terminalView)
 
         outputBatcher = TerminalOutputBatcher(sessionID: id) { [weak self] batch, snapshot in
             relayOutputHandler(batch)
             DispatchQueue.main.async { [weak self] in
                 self?.probeSnapshot = snapshot
+                self?.recordPeerOutput(batch.bytes)
             }
         }
         terminalView.outputHandler = { [weak outputBatcher] data in
@@ -120,6 +110,22 @@ final class LocalTerminalSession: NSObject, ObservableObject {
         guard state == .running else { return }
         let bytes = [UInt8](data)
         terminalView.send(source: terminalView, data: bytes[...])
+    }
+
+    private func recordPeerOutput(_ data: Data) {
+        peerOutput.append(data)
+        peerOutputEnd += UInt64(data.count)
+        if peerOutput.count > 256 * 1_024 {
+            peerOutput.removeFirst(peerOutput.count - 256 * 1_024)
+        }
+    }
+
+    func peerOutputPage(after offset: UInt64?) -> PeerTerminalPage {
+        let first = peerOutputEnd - UInt64(peerOutput.count)
+        let reset = offset.map { $0 < first || $0 > peerOutputEnd } ?? true
+        let start = reset ? first : offset ?? first
+        let data = Data(peerOutput.dropFirst(Int(start - first)).prefix(24 * 1_024))
+        return PeerTerminalPage(start: start, next: start + UInt64(data.count), reset: reset, data: data, state: state)
     }
 
     func resize(columns: Int, rows: Int) {
@@ -169,4 +175,21 @@ extension LocalTerminalSession: LocalProcessTerminalViewDelegate {
             state = exitCode == 0 ? .finished : .failed
         }
     }
+}
+
+@MainActor func configureTerminalAppearance(_ view: TerminalView) {
+    view.optionAsMetaKey = true
+    view.nativeForegroundColor = NSColor(
+        calibratedRed: 0.88,
+        green: 0.90,
+        blue: 0.94,
+        alpha: 1
+    )
+    view.nativeBackgroundColor = NSColor(
+        calibratedRed: 0.075,
+        green: 0.085,
+        blue: 0.105,
+        alpha: 1
+    )
+    view.caretColor = .systemGreen
 }

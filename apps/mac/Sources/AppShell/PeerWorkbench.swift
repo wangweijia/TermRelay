@@ -7,10 +7,18 @@ final class PeerWorkbench: ObservableObject {
     @Published private(set) var connection = Connection.disconnected
     @Published private(set) var grantID: String?
     @Published private(set) var sessions: [PeerSessionSummary] = []
+    @Published private var cachedSessions: [String: [PeerSessionSummary]] = [:]
+    @Published private(set) var workspaceFeatures: PeerWorkspaceFeatures?
     @Published private(set) var conversation: PeerConversation?
+    @Published private(set) var terminal: PeerTerminalScreen?
     @Published private(set) var message: String?
     @Published var selectedSession: UUID?
+    @Published var inputSelections: [String: [String: String]] = [:]
+    @Published var inputCustomAnswers: [String: [String: String]] = [:]
     @Published private var drafts: [DraftKey: String] = [:]
+    @Published private var attachmentDrafts: [DraftKey: [ChatAttachment]] = [:]
+    @Published private(set) var preparingAttachments = false
+    private let attachmentCacheID = UUID()
 
     private struct DraftKey: Hashable {
         let grantID: String
@@ -28,30 +36,163 @@ final class PeerWorkbench: ObservableObject {
         }
     }
 
+    var draftAttachments: [ChatAttachment] {
+        guard let grantID, let selectedSession else { return [] }
+        return attachmentDrafts[DraftKey(grantID: grantID, sessionID: selectedSession)] ?? []
+    }
+
+    func addAttachments(_ urls: [URL], workspace: PeerGrant) async {
+        await uploadAttachments(workspace: workspace, count: urls.count) { index in
+            try await AttachmentStore.shared.importFile(sessionID: self.attachmentCacheID, source: urls[index])
+        }
+    }
+
+    func pasteImage(_ data: Data, workspace: PeerGrant) async {
+        await uploadAttachments(workspace: workspace, count: 1) { _ in
+            try await AttachmentStore.shared.importData(sessionID: self.attachmentCacheID,
+                name: "粘贴图片.png", mime: "image/png", data: data)
+        }
+    }
+
+    private func uploadAttachments(workspace: PeerGrant, count: Int, importFile: (Int) async throws -> ChatAttachment) async {
+        guard !preparingAttachments, workspace.id == grantID, workspaceFeatures != nil, connection == .direct,
+              let selectedSession, conversation?.sessionId == selectedSession else { return }
+        let key = DraftKey(grantID: workspace.id, sessionID: selectedSession)
+        preparingAttachments = true
+        message = nil
+        defer { preparingAttachments = false }
+        for index in 0..<count {
+            guard attachmentDrafts[key, default: []].count < 8 else { message = "每条消息最多 8 个附件。"; return }
+            do {
+                let attachment = try await importFile(index)
+                guard let id = UUID(uuidString: attachment.id) else { continue }
+                do {
+                    var offset = 0
+                    while offset < attachment.size {
+                        let read = AttachmentTransfer(requestId: UUID(), workspaceId: workspace.workspaceId,
+                                                      operation: "read", attachmentId: id, offset: offset,
+                                                      attachment: nil, data: nil, final: nil)
+                        let chunk = await AttachmentStore.shared.transfer(sessionID: attachmentCacheID, request: read)
+                        guard let data = chunk.data.flatMap({ Data(base64Encoded: $0) }), !data.isEmpty else {
+                            throw PeerOperationError.rejected(chunk.message ?? "无法读取本机附件。")
+                        }
+                        for index in stride(from: 0, to: data.count, by: 24 * 1_024) {
+                            let bytes = Data(data.dropFirst(index).prefix(24 * 1_024))
+                            let upload = AttachmentTransfer(requestId: UUID(), workspaceId: workspace.workspaceId, operation: "upload",
+                                                            attachmentId: id, offset: offset, attachment: attachment,
+                                                            data: bytes.base64EncodedString(), final: offset + bytes.count == attachment.size)
+                            _ = try await transfer(upload, grantID: workspace.id, sessionID: selectedSession)
+                            offset += bytes.count
+                        }
+                    }
+                    attachmentDrafts[key, default: []].append(attachment)
+                } catch {
+                    try? await AttachmentStore.shared.removeDraft(sessionID: attachmentCacheID, id: id)
+                    let delete = AttachmentTransfer(requestId: UUID(), workspaceId: workspace.workspaceId, operation: "delete",
+                                                    attachmentId: id, offset: 0, attachment: nil, data: nil, final: nil)
+                    _ = try? await transfer(delete, grantID: workspace.id, sessionID: selectedSession)
+                    throw error
+                }
+            } catch {
+                message = error.localizedDescription
+                return
+            }
+        }
+    }
+
+    func removeAttachment(_ attachment: ChatAttachment, workspace: PeerGrant) async {
+        guard !preparingAttachments, let selectedSession, let id = UUID(uuidString: attachment.id) else { return }
+        let key = DraftKey(grantID: workspace.id, sessionID: selectedSession)
+        let delete = AttachmentTransfer(requestId: UUID(), workspaceId: workspace.workspaceId, operation: "delete",
+                                        attachmentId: id, offset: 0, attachment: nil, data: nil, final: nil)
+        do {
+            _ = try await transfer(delete, grantID: workspace.id, sessionID: selectedSession)
+            attachmentDrafts[key]?.removeAll { $0.id == attachment.id }
+            try? await AttachmentStore.shared.removeDraft(sessionID: attachmentCacheID, id: id)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func localAttachmentThumbnail(_ attachment: ChatAttachment) async -> (available: Bool, data: Data?) {
+        guard let id = UUID(uuidString: attachment.id) else { return (false, nil) }
+        return await AttachmentStore.shared.thumbnail(sessionID: attachmentCacheID, id: id)
+    }
+
+    func attachmentThumbnail(_ attachment: ChatAttachment, workspace: PeerGrant,
+                             sessionID: UUID) async -> (available: Bool, data: Data?) {
+        guard let id = UUID(uuidString: attachment.id) else { return (false, nil) }
+        let read = AttachmentTransfer(requestId: UUID(), workspaceId: workspace.workspaceId, operation: "thumbnail",
+                                      attachmentId: id, offset: 0, attachment: nil, data: nil, final: nil)
+        guard let result = try? await transfer(read, grantID: workspace.id, sessionID: sessionID) else {
+            return (false, nil)
+        }
+        return (true, result.data.flatMap { Data(base64Encoded: $0) })
+    }
+
+    private func transfer(_ request: AttachmentTransfer, grantID: String, sessionID: UUID) async throws -> AttachmentTransferResult {
+        let response = try await transport.call(PeerReadRequest(type: "session.attachment", requestId: request.requestId,
+                                                               sessionId: sessionID, attachment: request), grantID: grantID)
+        guard let result = response.attachmentResult, result.status == "ok" else {
+            throw PeerOperationError.rejected(response.attachmentResult?.message ?? "远端附件不可用。")
+        }
+        return result
+    }
+
     private struct Command {
         let request: PeerCommandRequest
         let grantID: String
         var awaitingUntil: Date?
+        var waiter: CheckedContinuation<RemoteCommandResult, Never>?
     }
 
     @Published private var pending: Command?
     private var pendingRead: (id: UUID, sessionID: UUID?, deadline: Date)?
+    private let controllerID = UUID()
+    private let transport = MacPeerConnection()
     private var connectionGeneration = UUID()
+    private var selectAfterList: UUID?
+    private var nextListRefresh = Date.distantPast
+    private var terminalInputBuffer: [PeerTerminalInput] = []
+    private var terminalInputTask: Task<Void, Never>?
+
+    var selectedSummary: PeerSessionSummary? { sessions.first { $0.id == selectedSession } }
+    var isTerminalSelected: Bool { selectedSummary?.runtimeMode == .pty }
+
+    func sessions(in grantID: String) -> [PeerSessionSummary] {
+        cachedSessions[grantID] ?? []
+    }
+
+    func retainWorkspaceRows(_ allowed: Set<String>) {
+        let retained = cachedSessions.filter { allowed.contains($0.key) }
+        if retained.count != cachedSessions.count { cachedSessions = retained }
+    }
 
     var canOperate: Bool { connection == .direct && pending == nil }
     var canCheck: Bool { connection == .direct && canDismissReceipt && pending?.grantID == grantID }
     var canDismissReceipt: Bool { pending != nil && pending?.awaitingUntil == nil }
 
-    func connect(_ grantID: String, using app: AppModel) async {
-        guard self.grantID != grantID || connection == .disconnected else { return }
+    func connect(_ grantID: String, select sessionID: UUID? = nil, using app: AppModel) async {
+        if self.grantID == grantID, connection != .disconnected {
+            if let sessionID {
+                if connection == .direct, sessions.contains(where: { $0.id == sessionID }) {
+                    selectedSession = sessionID
+                    await selectSession(using: app)
+                } else {
+                    selectAfterList = sessionID
+                }
+            }
+            return
+        }
         let generation = UUID()
         connectionGeneration = generation
         markUnknown()
         connection = .connecting
         self.grantID = grantID
         resetConversation()
+        selectAfterList = sessionID
         message = nil
-        let started = await app.connectPeerWorkspace(grantID) { [weak self, weak app] event in
+        let started = await app.connectPeerWorkspace(grantID, controllerID: controllerID, controller: transport) { [weak self, weak app] event in
             Task { @MainActor [weak self, weak app] in
                 guard let self, let app, connectionGeneration == generation else { return }
                 await self.receive(event, using: app)
@@ -68,25 +209,37 @@ final class PeerWorkbench: ObservableObject {
         connection = .disconnected
         resetConversation()
         markUnknown()
-        await app.disconnectPeerWorkspace()
+        await app.disconnectPeerWorkspace(controllerID: controllerID)
     }
 
     private func resetConversation() {
         sessions = []
+        workspaceFeatures = nil
+        selectAfterList = nil
         selectedSession = nil
         conversation = nil
+        terminal = nil
+        nextListRefresh = .distantPast
         pendingRead = nil
+        terminalInputTask?.cancel()
+        terminalInputTask = nil
+        terminalInputBuffer.removeAll()
+        inputSelections.removeAll()
+        inputCustomAnswers.removeAll()
     }
 
     func refresh(using app: AppModel, list: Bool = false) async {
         if let deadline = pending?.awaitingUntil, deadline <= .now { markUnknown() }
         guard connection == .direct else { return }
         if let pendingRead, pendingRead.deadline > .now { return }
-        let sessionID = list ? nil : selectedSession
-        let request = PeerReadRequest(type: sessionID == nil ? "sessions.list" : "session.read",
-                                      requestId: UUID(), sessionId: sessionID)
+        let sessionID = list || nextListRefresh <= .now ? nil : selectedSession
+        if sessionID == nil { nextListRefresh = .now.addingTimeInterval(3) }
+        let type = sessionID == nil ? "sessions.list" : (isTerminalSelected ? "terminal.read" : "session.read")
+        let request = PeerReadRequest(type: type, requestId: UUID(), sessionId: sessionID,
+                                      terminalOffset: isTerminalSelected ? terminal?.offset : nil,
+                                      supportsTerminal: true, supportsTimeline: true)
         pendingRead = (request.requestId, sessionID, .now.addingTimeInterval(8))
-        if !(await app.sendPeerRequest(request)), pendingRead?.id == request.requestId {
+        if !(await transport.request(request)), pendingRead?.id == request.requestId {
             pendingRead = nil
             message = "无法读取远端会话"
         }
@@ -94,17 +247,92 @@ final class PeerWorkbench: ObservableObject {
 
     func selectSession(using app: AppModel) async {
         if conversation?.sessionId != selectedSession { conversation = nil }
+        if terminal?.sessionID != selectedSession { terminal = nil }
         if pendingRead?.sessionID != selectedSession { pendingRead = nil }
         await refresh(using: app)
     }
 
-    func send(_ request: PeerCommandRequest, using app: AppModel) async {
-        guard canOperate, let grantID, request.sessionId == selectedSession,
-              request.sessionId == conversation?.sessionId else { return }
-        pending = Command(request: request, grantID: grantID, awaitingUntil: .now.addingTimeInterval(15))
+    @discardableResult
+    func send(_ request: PeerCommandRequest, using app: AppModel,
+              waiter: CheckedContinuation<RemoteCommandResult, Never>? = nil) async -> Bool {
+        guard canOperate, let grantID else {
+            waiter?.resume(returning: .rejected("busy", "当前远端会话不可操作。"))
+            return false
+        }
+        let supported: Bool
+        switch request.type {
+        case "session.create":
+            supported = workspaceFeatures != nil
+        case "session.close", "session.stop", "terminal.probe":
+            supported = workspaceFeatures != nil && sessions.contains { $0.id == request.sessionId }
+        default:
+            supported = request.sessionId == selectedSession && request.sessionId == conversation?.sessionId
+        }
+        guard supported else {
+            waiter?.resume(returning: .rejected("unavailable", "该会话或操作已不可用。"))
+            return false
+        }
+        let timeout: TimeInterval = request.type == "session.create" ? 60 : 15
+        pending = Command(request: request, grantID: grantID, awaitingUntil: .now.addingTimeInterval(timeout), waiter: waiter)
         message = "等待远端确认…"
-        if !(await app.sendPeerRequest(request)), pending?.request.commandId == request.commandId {
+        if !(await transport.request(request)), pending?.request.commandId == request.commandId {
             markUnknown()
+        }
+        return true
+    }
+
+    func sendAndWait(_ request: PeerCommandRequest, using app: AppModel) async -> RemoteCommandResult {
+        guard let encoded = try? JSONEncoder().encode(request), encoded.count <= peerRequestByteLimit else {
+            return .rejected("too_large", "内容超过直连长度上限，请缩短后提交。")
+        }
+        return await withCheckedContinuation { continuation in
+            Task { await send(request, using: app, waiter: continuation) }
+        }
+    }
+
+    func createSession(_ launch: PeerSessionLaunch, grantID: String, using app: AppModel) async -> Bool {
+        guard self.grantID == grantID else { return false }
+        return await send(.init(type: "session.create", sessionId: UUID(), commandId: UUID(), launch: launch), using: app)
+    }
+
+    func closeSession(_ sessionID: UUID, using app: AppModel) async {
+        await send(.init(type: "session.close", sessionId: sessionID, commandId: UUID()), using: app)
+    }
+
+    func runGit(_ action: WorkspaceGitAction, root: URL?, grantID: String, sessionID: UUID?) async throws -> WorkspaceGitOutput {
+        guard self.grantID == grantID, connection == .direct, workspaceFeatures != nil else { throw PeerOperationError.disconnected }
+        return try await transport.runGit(PeerGitOperation(action: action, expectedRoot: root), grantID: grantID, sessionID: sessionID)
+    }
+
+    func shortcuts(_ request: PeerShortcutRequest, grantID: String) async throws -> [PeerShortcutSummary] {
+        guard self.grantID == grantID, workspaceFeatures != nil else { throw PeerOperationError.disconnected }
+        let result = try await transport.call(PeerReadRequest(type: "workspace.shortcuts", requestId: UUID(),
+                                                             shortcut: request), grantID: grantID)
+        return result.shortcuts ?? []
+    }
+
+    func subdirectories(_ path: String?, grantID: String) async throws -> [String] {
+        guard self.grantID == grantID, workspaceFeatures != nil else { throw PeerOperationError.disconnected }
+        let response = try await transport.call(PeerReadRequest(type: "workspace.directories", requestId: UUID(),
+                                                               subdirectory: path), grantID: grantID)
+        return response.subdirectories ?? []
+    }
+
+    func sendTerminalInput(_ input: PeerTerminalInput) {
+        guard connection == .direct, input.sessionId == selectedSession, terminal?.isFeeding == false else { return }
+        guard terminalInputBuffer.count < 64 else {
+            message = "终端输入缓冲区已满。请减小粘贴内容。"
+            return
+        }
+        terminalInputBuffer.append(input)
+        guard terminalInputTask == nil else { return }
+        terminalInputTask = Task { [weak self] in
+            while let self, !Task.isCancelled, !terminalInputBuffer.isEmpty {
+                let input = terminalInputBuffer.removeFirst()
+                guard input.sessionId == selectedSession else { continue }
+                if !(await transport.request(input)), !Task.isCancelled { message = "远端终端未接收输入。" }
+            }
+            if !Task.isCancelled { self?.terminalInputTask = nil }
         }
     }
 
@@ -112,7 +340,7 @@ final class PeerWorkbench: ObservableObject {
         guard canCheck, let request = pending?.request else { return }
         pending?.awaitingUntil = .now.addingTimeInterval(15)
         message = "正在查询原操作…"
-        if !(await app.sendPeerRequest(PeerCommandRequest(type: "turn.status", sessionId: request.sessionId,
+        if !(await transport.request(PeerCommandRequest(type: "turn.status", sessionId: request.sessionId,
                                                           commandId: request.commandId))),
            pending?.request.commandId == request.commandId {
             markUnknown()
@@ -128,6 +356,9 @@ final class PeerWorkbench: ObservableObject {
     private func markUnknown() {
         guard pending != nil else { return }
         pending?.awaitingUntil = nil
+        let waiter = pending?.waiter
+        pending?.waiter = nil
+        waiter?.resume(returning: .rejected("unknown", "操作结果未知，请在远端工作区查询原操作。"))
         message = "操作结果未知。可在同一远端工作区查询原操作。"
     }
 
@@ -146,18 +377,31 @@ final class PeerWorkbench: ObservableObject {
             guard let request = pendingRead, response.requestId == request.id else { return }
             pendingRead = nil
             if let items = response.sessions {
-                sessions = items
-                if !items.contains(where: { $0.id == selectedSession }) {
+                if sessions != items { sessions = items }
+                if let grantID, cachedSessions[grantID] != items { cachedSessions[grantID] = items }
+                workspaceFeatures = response.workspaceFeatures
+                if let id = selectAfterList {
+                    selectAfterList = nil
+                    selectedSession = items.contains(where: { $0.id == id }) ? id : nil
+                    if conversation?.sessionId != id { conversation = nil }
+                    if selectedSession == nil { message = "该会话已关闭或不在当前工作区内。" }
+                } else if !items.contains(where: { $0.id == selectedSession }) {
                     selectedSession = items.first?.id
                     conversation = nil
                 }
+                if terminal?.sessionID != selectedSession { terminal = nil }
                 if selectedSession != nil { await refresh(using: app) }
+            } else if let page = response.terminal, let sessionID = request.sessionID, sessionID == selectedSession {
+                let screen = terminal ?? PeerTerminalScreen(sessionID: sessionID)
+                screen.apply(page)
+                if terminal == nil { terminal = screen }
             } else if let snapshot = response.conversation, snapshot.sessionId == selectedSession {
                 conversation = snapshot
             } else if let error = response.error {
                 message = error
                 if request.sessionID == selectedSession {
                     conversation = nil
+                    terminal = nil
                     selectedSession = nil
                 }
             }
@@ -169,337 +413,29 @@ final class PeerWorkbench: ObservableObject {
             switch acknowledgement.status {
             case "completed":
                 let key = DraftKey(grantID: pending.grantID, sessionID: request.sessionId)
-                if request.type == "turn.start", request.text == drafts[key] { drafts[key] = nil }
+                if ["turn.start", "todo.add"].contains(request.type), request.text == drafts[key] { drafts[key] = nil }
+                if let ids = request.attachmentIDs {
+                    attachmentDrafts[key]?.removeAll { ids.contains($0.id) }
+                    Task { [attachmentCacheID] in
+                        for id in ids.compactMap(UUID.init(uuidString:)) {
+                            try? await AttachmentStore.shared.removeDraft(sessionID: attachmentCacheID, id: id)
+                        }
+                    }
+                }
                 message = nil
                 self.pending = nil
-                await refresh(using: app)
+                pending.waiter?.resume(returning: .completed)
+                if request.type == "session.create" { selectAfterList = request.sessionId }
+                let listChanged = request.type == "session.create" || request.type == "session.close"
+                if listChanged { pendingRead = nil }
+                await refresh(using: app, list: listChanged)
             case "rejected":
                 self.pending = nil
                 message = acknowledgement.message ?? "远端拒绝该操作"
+                pending.waiter?.resume(returning: .rejected("rejected", acknowledgement.message ?? "远端拒绝该操作"))
             default:
                 markUnknown()
             }
         }
-    }
-}
-
-struct PeerDeviceSidebar: View {
-    @EnvironmentObject private var app: AppModel
-    @ObservedObject var workbench: PeerWorkbench
-    @Binding var showsRemote: Bool
-
-    var body: some View {
-        let groups = deviceGroups
-        let workspaceCount = groups.first(where: { isSelected($0.grants) && $0.grants.count > 1 })?.grants.count ?? 0
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                deviceButton("本机", icon: "desktopcomputer", selected: !showsRemote) {
-                    showsRemote = false
-                }
-                ForEach(groups, id: \.id) { device in
-                    let name = groups.contains { $0.id != device.id && $0.name == device.name }
-                        ? "\(device.name) · \(device.id.suffix(6))" : device.name
-                    deviceButton(name, icon: "macbook", selected: isSelected(device.grants)) {
-                        showsRemote = true
-                        if let grant = device.grants.first(where: { $0.id == workbench.grantID }) ?? device.grants.first {
-                            Task { await workbench.connect(grant.id, using: app) }
-                        }
-                    }
-                    .disabled(workbench.connection == .connecting)
-
-                    if isSelected(device.grants), device.grants.count > 1 {
-                        ForEach(device.grants) { grant in
-                            deviceButton(grant.workspaceName, icon: "folder", selected: grant.id == workbench.grantID) {
-                                Task { await workbench.connect(grant.id, using: app) }
-                            }
-                            .padding(.leading, 18)
-                            .disabled(workbench.connection == .connecting)
-                        }
-                    }
-                }
-            }
-            .padding(8)
-        }
-        .frame(height: min(CGFloat(1 + groups.count + workspaceCount) * 34 + 12, 180))
-    }
-
-    private struct DeviceGroup {
-        let id: String
-        let name: String
-        let grants: [PeerGrant]
-    }
-
-    private var deviceGroups: [DeviceGroup] {
-        Dictionary(grouping: app.outgoingPeerGrants, by: \.host.id)
-            .compactMap { id, grants in
-                guard let host = grants.first?.host else { return nil }
-                return DeviceGroup(id: id, name: host.name, grants: grants.sorted {
-                    $0.workspaceName == $1.workspaceName ? $0.id < $1.id : $0.workspaceName < $1.workspaceName
-                })
-            }
-            .sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
-    }
-
-    private func isSelected(_ grants: [PeerGrant]) -> Bool {
-        showsRemote && grants.contains { $0.id == workbench.grantID }
-    }
-
-    private func deviceButton(_ name: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(name, systemImage: icon)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(selected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct PeerSessionSidebar: View {
-    @EnvironmentObject private var app: AppModel
-    @ObservedObject var workbench: PeerWorkbench
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("会话").font(.headline)
-                Spacer()
-                if workbench.connection == .direct {
-                    Button { Task { await workbench.refresh(using: app, list: true) } } label: {
-                        Image(systemName: "arrow.clockwise").frame(width: 20, height: 20)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("刷新会话列表")
-                    .accessibilityLabel("刷新会话列表")
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .overlay(alignment: .bottom) { Divider() }
-
-            List(workbench.sessions, selection: $workbench.selectedSession) { session in
-                SessionSidebarRowContent(
-                    title: session.name,
-                    toolKey: session.toolKey ?? "ACP",
-                    status: status(for: session)
-                )
-                .tag(session.id)
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-        }
-        .onChange(of: workbench.selectedSession) { Task { await workbench.selectSession(using: app) } }
-    }
-
-    private func status(for session: PeerSessionSummary) -> SessionDisplayStatus {
-        if let conversation = workbench.conversation, conversation.sessionId == session.id {
-            return conversation.displayStatus
-        }
-        if let state = session.state.flatMap(StructuredSessionState.init(rawValue:)) { return .agent(state) }
-        return SessionDisplayStatus(label: "在线", color: .secondary)
-    }
-}
-
-struct PeerWorkbenchView: View {
-    @EnvironmentObject private var app: AppModel
-    @ObservedObject var workbench: PeerWorkbench
-    @State private var confirmDiscard = false
-
-    private var selectedGrant: PeerGrant? {
-        app.outgoingPeerGrants.first { $0.id == workbench.grantID }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            SessionHeader(
-                title: workbench.sessions.first { $0.id == workbench.selectedSession }?.name
-                    ?? selectedGrant?.host.name ?? "远端会话",
-                directory: [selectedGrant?.host.name, selectedGrant?.workspaceName].compactMap { $0 }.joined(separator: " · "),
-                mode: workbench.conversation == nil ? "P2P" : "ACP",
-                status: workbench.conversation?.displayStatus ?? connectionStatus
-            ) {
-                if workbench.connection == .disconnected {
-                    if let selectedGrant {
-                        Button("重新连接") { Task { await workbench.connect(selectedGrant.id, using: app) } }
-                    }
-                } else {
-                    Button("断开直连") { Task { await workbench.disconnect(using: app) } }
-                }
-            }
-
-            if let message = workbench.message {
-                HStack {
-                    Text(message).font(.callout).textSelection(.enabled)
-                    Spacer()
-                    if workbench.canCheck {
-                        Button("查询原操作") { Task { await workbench.check(using: app) } }
-                    }
-                    if workbench.canDismissReceipt {
-                        Button("清除记录…") { confirmDiscard = true }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                Divider()
-            }
-
-            if let conversation = workbench.conversation {
-                conversationView(conversation)
-                    .id(conversation.sessionId)
-            } else if workbench.connection == .direct {
-                ContentUnavailableView(
-                    workbench.sessions.isEmpty ? "暂无远端 ACP 会话" : "选择一个远端 ACP 会话",
-                    systemImage: "bubble.left.and.bubble.right"
-                )
-            } else {
-                ContentUnavailableView(connectionStatus.label, systemImage: "link",
-                                       description: Text("从左侧选择开启 P2P 的 Mac。"))
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(2)) } catch { break }
-                await workbench.refresh(using: app)
-            }
-        }
-        .confirmationDialog("清除未知结果的操作记录？", isPresented: $confirmDiscard) {
-            Button("清除记录", role: .destructive) { workbench.dismissReceipt() }
-        } message: {
-            Text("远端可能已经执行该操作。清除后将无法从此窗口查询原回执。")
-        }
-    }
-
-    private var connectionStatus: SessionDisplayStatus {
-        switch workbench.connection {
-        case .connecting: .init(label: "连接中", color: .orange)
-        case .direct: .init(label: "已连接", color: .green)
-        case .disconnected: .init(label: "未连接", color: .secondary)
-        }
-    }
-
-    private func conversationView(_ conversation: PeerConversation) -> some View {
-        let draftRequest = promptRequest(sessionID: conversation.sessionId)
-        let tooLong = !draftRequest.promptFits
-        let canSend = workbench.canOperate && conversation.ready && !tooLong
-            && !workbench.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let send = {
-            guard workbench.canOperate, workbench.conversation?.ready == true else { return }
-            let request = promptRequest(sessionID: conversation.sessionId)
-            guard request.promptFits, let text = request.text,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            submit(request)
-        }
-
-        return VStack(spacing: 0) {
-            AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running) {
-                ForEach(conversation.messages) { item in
-                    AgentMessageBubble(
-                        message: AgentMessageViewState(id: item.id, role: item.role == "user" ? .user : .assistant,
-                                                       text: item.text, isStreaming: false, sourceID: item.id, turnID: nil),
-                        sessionID: conversation.sessionId, allowsFileLinks: false
-                    )
-                }
-            }
-            .overlay(alignment: .topTrailing) { approvalPanel(for: conversation) }
-
-            AgentComposer(
-                sendHelp: "发送快捷键 \(app.acpSendShortcut.displayName)",
-                canSend: canSend,
-                canInterrupt: workbench.canOperate && conversation.activeTurnId != nil,
-                send: send,
-                interrupt: {
-                    guard let turnID = conversation.activeTurnId else { return }
-                    submit(.init(type: "turn.interrupt", sessionId: conversation.sessionId,
-                                 commandId: UUID(), turnId: turnID))
-                }
-            ) {
-                let options = conversation.options.filter { !$0.choices.isEmpty }
-                if !options.isEmpty {
-                    AgentConfigurationBar {
-                        ForEach(options) { option in
-                            AgentConfigurationPicker(
-                                option: AgentConfigOption(id: option.id, name: option.name, currentValue: option.value,
-                                                          choices: option.choices.map { .init(value: $0.value, name: $0.name) }),
-                                disabled: !workbench.canOperate || !conversation.ready
-                            ) { value in
-                                submit(.init(type: "config.set", sessionId: conversation.sessionId,
-                                             commandId: UUID(), optionId: option.id, value: value))
-                            }
-                        }
-                    }
-                }
-                if tooLong {
-                    Text("消息超过直连长度上限。请分段发送。")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } input: {
-                AgentPromptEditor(text: $workbench.draft, shortcut: app.acpSendShortcut, send: send)
-            } settings: {
-                EmptyView()
-            }
-        }
-    }
-
-    private func approvalPanel(for conversation: PeerConversation) -> some View {
-        AgentApprovalPanel(ids: conversation.approvals.map(\.id)) {
-            ForEach(conversation.approvals) { approval in
-                AgentCard(title: approval.title, icon: "checkmark.shield") {
-                    if let detail = approval.detail {
-                        AgentApprovalDetail(text: detail)
-                    }
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                        if approval.canDeny {
-                            Button("拒绝", role: .destructive) {
-                                resolve(approval, decision: "deny", sessionID: conversation.sessionId)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        if approval.canAllowOnce {
-                            Button("允许一次") {
-                                resolve(approval, decision: "allowOnce", sessionID: conversation.sessionId)
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
-                    .disabled(!workbench.canOperate)
-                }
-            }
-        }
-        .padding(.top, 8)
-        .padding(.trailing, 16)
-    }
-
-    private func promptRequest(sessionID: UUID) -> PeerCommandRequest {
-        .init(type: "turn.start", sessionId: sessionID, commandId: UUID(), text: workbench.draft)
-    }
-
-    private func submit(_ request: PeerCommandRequest) {
-        Task { await workbench.send(request, using: app) }
-    }
-
-    private func resolve(_ approval: PeerConversation.Approval, decision: String, sessionID: UUID) {
-        submit(.init(type: "approval.resolve", sessionId: sessionID, commandId: UUID(),
-                     approvalId: approval.id, turnId: approval.turnId, decision: decision))
-    }
-}
-
-private extension PeerConversation {
-    var displayStatus: SessionDisplayStatus {
-        if let state = state.flatMap(StructuredSessionState.init(rawValue:)) { return .agent(state) }
-        if !approvals.isEmpty { return .agent(.awaitingApproval) }
-        if activeTurnId != nil { return .agent(.running) }
-        return ready ? .agent(.ready) : .init(label: "不可发送", color: .secondary)
-    }
-
-    var running: Bool {
-        if let state = state.flatMap(StructuredSessionState.init(rawValue:)) { return state == .running }
-        return activeTurnId != nil && approvals.isEmpty
     }
 }

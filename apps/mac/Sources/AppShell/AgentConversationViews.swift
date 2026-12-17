@@ -156,6 +156,7 @@ struct AgentMessageBubble: View {
     let message: AgentMessageViewState
     let sessionID: UUID
     var allowsFileLinks = true
+    var loadAttachment: ((ChatAttachment) async -> (available: Bool, data: Data?))? = nil
 
     var body: some View {
         HStack {
@@ -168,7 +169,13 @@ struct AgentMessageBubble: View {
                                   allowsFileLinks: allowsFileLinks)
                 if message.role == .user {
                     ForEach(message.attachments) { attachment in
-                        ChatAttachmentCard(attachment: attachment, sessionID: sessionID)
+                        if allowsFileLinks || loadAttachment != nil {
+                            ChatAttachmentCard(attachment: attachment, sessionID: sessionID, loadThumbnail: loadAttachment)
+                        } else {
+                            Label(attachment.name, systemImage: "paperclip")
+                                .font(.caption)
+                                .textSelection(.enabled)
+                        }
                     }
                 }
                 ForEach(message.images.indices, id: \.self) { index in

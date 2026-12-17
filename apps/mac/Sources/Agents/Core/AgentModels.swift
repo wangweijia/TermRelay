@@ -76,7 +76,7 @@ struct AgentSessionReference: Codable, Sendable, Equatable {
     let opaqueID: String
 }
 
-struct AgentImage: Sendable, Equatable {
+struct AgentImage: Codable, Sendable, Equatable {
     let data: String
     let mimeType: String
 
@@ -148,7 +148,7 @@ enum AutoApprovalPolicy {
     }
 }
 
-struct ApprovalRequest: Sendable, Equatable {
+struct ApprovalRequest: Codable, Sendable, Equatable {
     let approvalID: String
     let turnID: String
     let itemID: String?
@@ -174,7 +174,7 @@ struct UserInputQuestion: Codable, Sendable, Equatable {
     let isSecret: Bool
 }
 
-struct UserInputRequest: Sendable, Equatable {
+struct UserInputRequest: Codable, Sendable, Equatable {
     let requestID: String
     let turnID: String
     let itemID: String

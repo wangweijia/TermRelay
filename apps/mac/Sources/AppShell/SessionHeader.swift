@@ -13,26 +13,27 @@ struct SessionHeader<Actions: View>: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline).lineLimit(1).help(title)
-                Text(directory)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(directory)
+                HStack(spacing: 8) {
+                    Text(mode)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, alignment: .leading)
+                    HStack(spacing: 5) {
+                        Circle().fill(status.color).frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(status.label).font(.caption).lineLimit(1)
+                    }
+                    .frame(width: 68, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    Text(directory)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(directory)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 6) {
-                Text(mode).font(.caption.monospaced()).foregroundStyle(.secondary)
-                Circle().fill(status.color).frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-                Text(status.label).font(.caption)
-            }
-            .fixedSize()
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-            .accessibilityElement(children: .combine)
 
             HStack(spacing: 6) { actions }
                 .buttonStyle(.bordered)
@@ -40,7 +41,7 @@ struct SessionHeader<Actions: View>: View {
                 .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: sessionHeaderHeight)
+        .frame(height: sessionHeaderHeight)
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .bottom) { Divider() }
     }

@@ -1,0 +1,95 @@
+import Foundation
+import XCTest
+@testable import TermRelay
+
+final class PeerWorkbenchTransportTests: XCTestCase {
+    func testDirectChannelCarriesGitFragmentsAndTerminalBytes() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TERMRELAY_PEER_HELPER"] != nil,
+                          "Set TERMRELAY_PEER_HELPER to a bundled termrelay-peer executable for the loopback probe.")
+        let controller = MacPeerConnection()
+        let host = MacPeerConnection()
+        let identity = try PeerIdentity.load(account: "peer-probe", store: ProbePeerKeyStore())
+        let device: [String: String] = ["id": UUID().uuidString, "name": "Probe", "publicKey": identity.publicKey]
+        let grant = try JSONDecoder().decode(PeerGrant.self, from: JSONSerialization.data(withJSONObject: [
+            "id": UUID().uuidString.lowercased(), "workspaceId": "workspace", "workspaceName": "Probe",
+            "host": device, "controller": device,
+        ]))
+        let ready = expectation(description: "Direct channel ready")
+        let terminalRead = expectation(description: "Terminal bytes received")
+        let terminalInput = expectation(description: "Terminal input received")
+        let createAck = expectation(description: "Remote session creation acknowledged")
+        let sessionID = UUID()
+        let create = PeerCommandRequest(type: "session.create", sessionId: sessionID, commandId: UUID(),
+                                        launch: .init(toolKey: "shell", displayName: nil, subdirectory: nil, newFolder: nil))
+        let diff = String(repeating: "+ 中文 / changed line\n", count: 5_000)
+        let parent = URL(fileURLWithPath: "/probe")
+        let started = await controller.connect(grant: grant, identity: identity, send: { signal in
+            await host.accept(signal, identity: identity, grant: grant, send: { answer in
+                await controller.acceptAnswer(answer)
+                return true
+            }, read: { request in
+                var result = PeerReadResponse(type: "peer.read.result", requestId: request.requestId)
+                if request.type == "workspace.git" {
+                    result.gitOutput = WorkspaceGitOutput(diff: diff, root: parent)
+                }
+                if request.type == "terminal.read" {
+                    result.terminal = PeerTerminalPage(start: 0, next: 3, reset: true, data: Data([0x1b, 0x5b, 0x32]), state: .running)
+                }
+                if request.type == "session.attachment" {
+                    result.attachmentResult = AttachmentTransferResult(requestId: request.requestId, status: "ok", data: "iVBORw==")
+                }
+                return result
+            }, execute: { request in
+                XCTAssertEqual(request.type, create.type)
+                XCTAssertEqual(request.sessionId, create.sessionId)
+                XCTAssertEqual(request.launch?.toolKey, "shell")
+                return .completed
+            }, terminalInput: { input in
+                XCTAssertEqual(input.sessionId, sessionID)
+                XCTAssertEqual(input.bytes, Data([3]))
+                terminalInput.fulfill()
+            })
+            return true
+        }, event: { event in
+            switch event {
+            case .connected: ready.fulfill()
+            case .read(let response):
+                XCTAssertEqual(response.terminal?.data, Data([0x1b, 0x5b, 0x32]))
+                terminalRead.fulfill()
+            case .acknowledgement(let response):
+                XCTAssertEqual(UUID(uuidString: response.commandId), create.commandId)
+                XCTAssertEqual(response.status, "completed")
+                createAck.fulfill()
+            case .closed: break
+            }
+        })
+        XCTAssertTrue(started)
+        await fulfillment(of: [ready], timeout: 10)
+        do {
+            let request = PeerGitOperation(action: .diff("example", staged: false), expectedRoot: parent)
+            let output = try await controller.runGit(request, grantID: grant.id, sessionID: sessionID)
+            XCTAssertEqual(output.diff, diff)
+            XCTAssertEqual(output.root, parent)
+            let attachment = try await controller.call(PeerReadRequest(type: "session.attachment", requestId: UUID(),
+                                                                       sessionId: sessionID), grantID: grant.id)
+            XCTAssertEqual(attachment.attachmentResult?.data, "iVBORw==")
+            let created = await controller.request(create)
+            let outputRequested = await controller.request(PeerReadRequest(type: "terminal.read", requestId: UUID(), sessionId: sessionID))
+            let sent = await controller.request(PeerTerminalInput(sessionId: sessionID, bytes: Data([3])))
+            XCTAssertTrue(created && outputRequested && sent)
+            await fulfillment(of: [createAck, terminalRead, terminalInput], timeout: 5)
+        } catch {
+            await controller.disconnect()
+            await host.disconnect()
+            throw error
+        }
+        await controller.disconnect()
+        await host.disconnect()
+    }
+}
+
+private struct ProbePeerKeyStore: CredentialStoring {
+    func read(account: String) throws -> String? { Data(repeating: 4, count: 32).base64EncodedString() }
+    func write(_ value: String, account: String) throws {}
+    func delete(account: String) throws {}
+}

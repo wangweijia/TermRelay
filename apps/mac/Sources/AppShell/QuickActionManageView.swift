@@ -189,3 +189,119 @@ struct QuickActionManageView: View {
         if panel.runModal() == .OK, let url = panel.url { draft.directory = url }
     }
 }
+
+struct PeerShortcutView: View {
+    @Environment(\.dismiss) private var dismiss
+    let workspace: PeerGrant
+    let call: (PeerShortcutRequest) async throws -> [PeerShortcutSummary]
+    @State private var shortcuts: [PeerShortcutSummary] = []
+    @State private var selectedID: UUID?
+    @State private var error: String?
+    @State private var operating = false
+    @State private var confirmRun = false
+
+    private var selected: PeerShortcutSummary? { shortcuts.first { $0.id == selectedID } }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("快捷任务").font(.headline)
+                List(shortcuts, selection: $selectedID) { shortcut in
+                    Text(shortcut.name).tag(shortcut.id)
+                }
+                .listStyle(.plain)
+            }
+            .padding()
+            .frame(width: 240)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(selected?.name ?? workspace.workspaceName).font(.title3.bold())
+                    Spacer()
+                    Button("完成") { dismiss() }
+                }
+                if let selected {
+                    if !selected.description.isEmpty { Text(selected.description).foregroundStyle(.secondary) }
+                    Button("运行") {
+                        if selected.requiresConfirmation { confirmRun = true }
+                        else { run(selected) }
+                    }
+                    .disabled(operating || selected.latestRun?.status == "running")
+                    if let latest = selected.latestRun {
+                        Divider()
+                        HStack {
+                            Text("最近一次：\(latest.status)")
+                            if let exitCode = latest.exitCode { Text("退出码 \(exitCode)") }
+                            Spacer()
+                            if latest.status == "running" {
+                                Button("停止", role: .destructive) {
+                                    perform(.init(action: .stop, shortcutID: selected.id, runID: latest.id))
+                                }
+                                .disabled(operating)
+                            }
+                        }
+                        ScrollView {
+                            Text(latest.output.isEmpty ? "暂无输出" : latest.output)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                        if latest.status == "running" {
+                            HStack {
+                                ForEach(["y", "n", "yes", "no"], id: \.self) { answer in
+                                    Button("发送 \(answer)") {
+                                        perform(.init(action: .answer, shortcutID: selected.id, runID: latest.id, answer: answer))
+                                    }
+                                }
+                            }
+                            .disabled(operating)
+                        }
+                    }
+                } else {
+                    Text("此工作区暂无快捷任务。").foregroundStyle(.secondary)
+                }
+                if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+        }
+        .frame(width: 850, height: 600)
+        .task {
+            while !Task.isCancelled {
+                if !operating {
+                    do { update(try await call(.init(action: .list, shortcutID: selectedID))) }
+                    catch { if shortcuts.isEmpty { self.error = error.localizedDescription } }
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { break }
+            }
+        }
+        .alert("运行“\(selected?.name ?? "快捷任务")”？", isPresented: $confirmRun, presenting: selected) { shortcut in
+            Button("取消", role: .cancel) {}
+            Button("运行") { run(shortcut) }
+        } message: { _ in
+            Text("将在 \(workspace.host.name) 上运行。")
+        }
+    }
+
+    private func update(_ shortcuts: [PeerShortcutSummary]) {
+        self.shortcuts = shortcuts
+        if !shortcuts.contains(where: { $0.id == selectedID }) { selectedID = shortcuts.first?.id }
+    }
+
+    private func run(_ shortcut: PeerShortcutSummary) {
+        perform(.init(action: .run, shortcutID: shortcut.id, revision: shortcut.revision))
+    }
+
+    private func perform(_ request: PeerShortcutRequest) {
+        guard !operating else { return }
+        operating = true
+        error = nil
+        Task {
+            defer { operating = false }
+            do { update(try await call(request)) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+}

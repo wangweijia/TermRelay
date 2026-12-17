@@ -1,8 +1,8 @@
 import Foundation
 
-enum AgentMessageRole: Sendable, Equatable { case user, assistant }
+enum AgentMessageRole: String, Codable, Sendable, Equatable { case user, assistant }
 
-struct AgentMessageViewState: Identifiable, Sendable, Equatable {
+struct AgentMessageViewState: Codable, Identifiable, Sendable, Equatable {
     let id: String
     let role: AgentMessageRole
     var text: String
@@ -13,7 +13,7 @@ struct AgentMessageViewState: Identifiable, Sendable, Equatable {
     var attachments: [ChatAttachment] = []
 }
 
-struct AgentCommandViewState: Identifiable, Sendable, Equatable {
+struct AgentCommandViewState: Codable, Identifiable, Sendable, Equatable {
     let id: String
     var command: String
     var output: String
@@ -21,24 +21,24 @@ struct AgentCommandViewState: Identifiable, Sendable, Equatable {
     var isRunning: Bool
 }
 
-struct AgentFileChangeViewState: Identifiable, Sendable, Equatable {
+struct AgentFileChangeViewState: Codable, Identifiable, Sendable, Equatable {
     let id: String
     var summary: String
 }
 
-struct AgentApprovalViewState: Identifiable, Sendable, Equatable {
+struct AgentApprovalViewState: Codable, Identifiable, Sendable, Equatable {
     var id: String { request.approvalID }
     let request: ApprovalRequest
     var decision: ApprovalDecision?
 }
 
-struct AgentUserInputViewState: Identifiable, Sendable, Equatable {
+struct AgentUserInputViewState: Codable, Identifiable, Sendable, Equatable {
     var id: String { request.requestID }
     let request: UserInputRequest
     var answers: [String: [String]]?
 }
 
-enum AgentTimelineItem: Identifiable, Sendable, Equatable {
+enum AgentTimelineItem: Codable, Identifiable, Sendable, Equatable {
     case message(AgentMessageViewState)
     case reasoning(id: String, text: String)
     case plan(id: String, text: String)

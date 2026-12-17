@@ -2,7 +2,7 @@ import SwiftUI
 
 struct WorkspaceGitView: View {
     @EnvironmentObject private var appModel: AppModel
-    @State private var directory: URL
+    @State private var directory: URL?
     @State private var root: URL?
     @State private var snapshot: WorkspaceGitSnapshot?
     @State private var fetchState: String?
@@ -14,6 +14,8 @@ struct WorkspaceGitView: View {
     @State private var fetching = false
     @State private var confirmation: SyncConfirmation?
     let allowsDirectorySelection: Bool
+    private let directoryLabel: String?
+    private let remoteRun: ((WorkspaceGitAction, URL?) async throws -> WorkspaceGitOutput)?
     let close: () -> Void
 
     private struct Diff {
@@ -37,6 +39,17 @@ struct WorkspaceGitView: View {
     init(directory: URL, allowsDirectorySelection: Bool = false, close: @escaping () -> Void) {
         _directory = State(initialValue: directory)
         self.allowsDirectorySelection = allowsDirectorySelection
+        self.directoryLabel = nil
+        self.remoteRun = nil
+        self.close = close
+    }
+
+    init(directoryLabel: String, run: @escaping (WorkspaceGitAction, URL?) async throws -> WorkspaceGitOutput,
+         close: @escaping () -> Void) {
+        _directory = State(initialValue: nil)
+        self.allowsDirectorySelection = false
+        self.directoryLabel = directoryLabel
+        self.remoteRun = run
         self.close = close
     }
 
@@ -51,7 +64,9 @@ struct WorkspaceGitView: View {
                           systemImage: "point.3.connected.trianglepath.dotted").font(.headline)
                 }
                 Spacer()
-                if busy { ProgressView().controlSize(.small) }
+                ProgressView().controlSize(.small)
+                    .opacity(busy ? 1 : 0)
+                    .accessibilityHidden(!busy)
                 if allowsDirectorySelection {
                     Button("选择目录…", action: chooseDirectory).disabled(busy)
                 }
@@ -60,13 +75,15 @@ struct WorkspaceGitView: View {
                     .keyboardShortcut(diff == nil ? .cancelAction : nil)
                     .disabled(busy)
             }
-            Text((root ?? directory).path)
+            Text(directoryLabel ?? (root ?? directory)?.path ?? "")
                 .font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
-            if busy {
-                Text(fetching ? "正在刷新远端…" : "正在读取或更新 Git…").foregroundStyle(.secondary)
-            }
-            if let notice { Text(notice).foregroundStyle(.secondary) }
-            if let error { Text(error).foregroundStyle(.red) }
+            let status = error ?? notice ?? (busy ? (fetching ? "正在刷新远端…" : "正在读取或更新 Git…") : "")
+            Text(status)
+                .foregroundStyle(error == nil ? Color.secondary : Color.red)
+                .lineLimit(2)
+                .frame(height: 34, alignment: .topLeading)
+                .help(status)
+                .accessibilityHidden(status.isEmpty)
             Divider()
             ZStack(alignment: .topLeading) {
                 if let snapshot {
@@ -209,6 +226,8 @@ struct WorkspaceGitView: View {
         if panel.runModal() == .OK, let url = panel.url {
             directory = url
             root = nil
+            snapshot = nil
+            fetchState = nil
             commitMessage = ""
             refresh()
         }
@@ -216,17 +235,13 @@ struct WorkspaceGitView: View {
 
     private func refresh() {
         perform(fetch: true) {
-            snapshot = nil
             diff = nil
-            fetchState = nil
             try await readStatus(fetch: true)
         }
     }
 
     private func readStatus(fetch: Bool = false) async throws {
-        let output = try await appModel.workspaceGit.run(
-            .overview(fetch: fetch, stageAll: true), in: directory, expectedRoot: root
-        )
+        let output = try await run(.overview(fetch: fetch, stageAll: true))
         guard let snapshot = output.snapshot, let root = output.root else { throw WorkspaceGitError.failed }
         self.root = root
         self.snapshot = snapshot
@@ -235,8 +250,8 @@ struct WorkspaceGitView: View {
 
     private func showDiff(_ file: WorkspaceGitFile, staged: Bool) {
         perform {
-            guard let root else { throw WorkspaceGitError.notRepository }
-            let result = try await appModel.workspaceGit.run(.diff(file.path, staged: staged), in: directory, expectedRoot: root)
+            guard root != nil else { throw WorkspaceGitError.notRepository }
+            let result = try await run(.diff(file.path, staged: staged))
             guard let text = result.diff else { throw WorkspaceGitError.failed }
             diff = Diff(title: "\(staged ? "已暂存" : "未暂存") · \(file.path)", text: text)
         }
@@ -244,10 +259,10 @@ struct WorkspaceGitView: View {
 
     private func update(_ action: WorkspaceGitAction, notice: String? = nil, clearMessage: Bool = false) {
         perform {
-            guard let root else { throw WorkspaceGitError.notRepository }
+            guard root != nil else { throw WorkspaceGitError.notRepository }
             diff = nil
             do {
-                _ = try await appModel.workspaceGit.run(action, in: directory, expectedRoot: root)
+                _ = try await run(action)
                 if clearMessage { commitMessage = "" }
                 self.notice = notice
                 try await readStatus()
@@ -256,6 +271,12 @@ struct WorkspaceGitView: View {
                 throw error
             }
         }
+    }
+
+    private func run(_ action: WorkspaceGitAction) async throws -> WorkspaceGitOutput {
+        if let remoteRun { return try await remoteRun(action, root) }
+        guard let directory else { throw WorkspaceGitError.notRepository }
+        return try await appModel.workspaceGit.run(action, in: directory, expectedRoot: root)
     }
 
     private func perform(fetch: Bool = false, _ operation: @escaping @MainActor () async throws -> Void) {

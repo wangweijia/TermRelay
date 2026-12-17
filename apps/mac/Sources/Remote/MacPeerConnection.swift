@@ -6,6 +6,7 @@ actor MacPeerConnection {
     typealias SendSignal = @Sendable (PeerSignal) async -> Bool
     typealias Execute = @Sendable (PeerCommandRequest) async -> RemoteCommandResult
     typealias Read = @Sendable (PeerReadRequest) async -> PeerReadResponse
+    typealias TerminalInput = @Sendable (PeerTerminalInput) async -> Void
     typealias ControllerHandler = @Sendable (PeerControllerEvent) -> Void
 
     private struct ReceiptKey: Hashable {
@@ -34,6 +35,7 @@ actor MacPeerConnection {
     private var ready: Set<UUID> = []
     private var recent: [UUID: Date] = [:]
     private var reviewedApprovals: [UUID: (UUID, [PeerConversation.Approval])] = [:]
+    private var reviewedQuestions: [UUID: (UUID, [String: String])] = [:]
     private var receipts: [ReceiptKey: Receipt] = [:]
 
     private struct Dial {
@@ -47,18 +49,34 @@ actor MacPeerConnection {
 
     private var dial: Dial?
 
+    private struct PendingCall {
+        let id: UUID
+        let connectionID: UUID
+        let continuation: CheckedContinuation<PeerReadResponse, any Error>
+        let timeout: Task<Void, Never>
+        var bytes = Data()
+    }
+
+    private var pendingCall: PendingCall?
+    private var servingCalls: Set<UUID> = []
+    private struct CallReply {
+        let requestID: UUID
+        let data: Data
+        var nextOffset: Int
+    }
+    private var callReplies: [UUID: CallReply] = [:]
+
     func accept(_ offer: PeerSignal, identity: PeerIdentity, grant: PeerGrant, send: @escaping SendSignal,
-                read: @escaping Read, execute: @escaping Execute) {
+                read: @escaping Read, execute: @escaping Execute, terminalInput: @escaping TerminalInput) {
         guard connections.count < 8, offer.kind == .offer, offer.grantId == grant.id,
               grant.host.publicKey == identity.publicKey,
               offer.isValid(publicKey: grant.controller.publicKey), offer.sdp.utf8.count <= 32_768,
               let id = UUID(uuidString: offer.connectionId), let grantID = UUID(uuidString: grant.id) else { return }
-        guard !connections.values.contains(where: { $0.grantID == grantID }) else { return }
         recent = recent.filter { $0.value > .now }
         guard recent[id] == nil, recent.count < 128 else { return }
         if launch(id: id, grantID: grantID, operation: "O", payload: offer.sdp, receive: { [weak self] type, message in
             try await self?.receive(type: type, text: message, id: id, grantID: grantID, identity: identity,
-                                    send: send, read: read, execute: execute) ?? false
+                                    send: send, read: read, execute: execute, terminalInput: terminalInput) ?? false
         }) {
             recent[id] = .now.addingTimeInterval(120)
         }
@@ -91,11 +109,41 @@ actor MacPeerConnection {
     func request<T: Encodable & Sendable>(_ request: T) -> Bool {
         guard let dial, let active = connections[dial.id], isReady(dial.id) else { return false }
         do {
-            let data = try JSONEncoder().encode(request)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            let data = try encoder.encode(request)
             guard data.count <= peerRequestByteLimit else { return false }
             try Self.write("M", String(decoding: data, as: UTF8.self), to: active.input)
             return true
         } catch { close(active.id); return false }
+    }
+
+    func runGit(_ operation: PeerGitOperation, grantID: String, sessionID: UUID?) async throws -> WorkspaceGitOutput {
+        let response = try await call(PeerReadRequest(type: "workspace.git", requestId: UUID(), sessionId: sessionID,
+                                                      git: operation), grantID: grantID, timeout: .seconds(90))
+        guard let output = response.gitOutput else { throw WorkspaceGitError.failed }
+        return output
+    }
+
+    func call(_ request: PeerReadRequest, grantID: String, timeout limit: Duration = .seconds(15)) async throws -> PeerReadResponse {
+        guard let dial, dial.grant.id == grantID, isReady(dial.id) else { throw PeerOperationError.disconnected }
+        guard pendingCall == nil else { throw PeerOperationError.rejected("远端工作区正忙，请稍候。") }
+        let id = request.requestId
+        return try await withCheckedThrowingContinuation { continuation in
+            let timeout = Task { [weak self] in
+                try? await Task.sleep(for: limit)
+                if !Task.isCancelled { await self?.finishCall(id, result: .failure(PeerOperationError.unknown)) }
+            }
+            pendingCall = PendingCall(id: id, connectionID: dial.id, continuation: continuation, timeout: timeout)
+            if !self.request(request) { finishCall(id, result: .failure(PeerOperationError.disconnected)) }
+        }
+    }
+
+    private func finishCall(_ id: UUID, result: Result<PeerReadResponse, any Error>) {
+        guard let pending = pendingCall, pending.id == id else { return }
+        pendingCall = nil
+        pending.timeout.cancel()
+        pending.continuation.resume(with: result)
     }
 
     func disconnect() {
@@ -192,7 +240,9 @@ actor MacPeerConnection {
             }
             guard isReady(id) else { return false }
             let data = Data(text.utf8)
-            if let result = try? JSONDecoder().decode(PeerReadResponse.self, from: data), result.type == "peer.read.result" {
+            if let fragment = try? JSONDecoder().decode(PeerReplyFragment.self, from: data), fragment.type == "workspace.reply.part" {
+                receiveCallFragment(fragment)
+            } else if let result = try? JSONDecoder().decode(PeerReadResponse.self, from: data), result.type == "peer.read.result" {
                 dial.event(.read(result))
             } else if let ack = try? JSONDecoder().decode(PeerCommandAcknowledgement.self, from: data), ack.type == "turn.ack" {
                 dial.event(.acknowledgement(ack))
@@ -204,7 +254,8 @@ actor MacPeerConnection {
     }
 
     private func receive(type: UInt8, text: String, id: UUID, grantID: UUID,
-                         identity: PeerIdentity, send: SendSignal, read: Read, execute: @escaping Execute) async throws -> Bool {
+                         identity: PeerIdentity, send: SendSignal, read: @escaping Read, execute: @escaping Execute,
+                         terminalInput: TerminalInput) async throws -> Bool {
         guard let active = connections[id] else { return false }
         switch UnicodeScalar(type) {
         case "D":
@@ -223,8 +274,29 @@ actor MacPeerConnection {
             guard isReady(id), text.utf8.count <= peerRequestByteLimit else { return false }
             let data = Data(text.utf8)
             let response: Data
-            if let request = try? JSONDecoder().decode(PeerReadRequest.self, from: data),
-               ["sessions.list", "session.read"].contains(request.type) {
+            if let input = try? JSONDecoder().decode(PeerTerminalInput.self, from: data), input.type == "terminal.input" {
+                await terminalInput(input)
+                return true
+            } else if let request = try? JSONDecoder().decode(PeerReadRequest.self, from: data), request.type == "workspace.reply.next" {
+                if let reply = callReplies[id], request.requestId == reply.requestID, request.replyOffset == reply.nextOffset {
+                    try writeCallChunk(reply, connection: active)
+                }
+                return true
+            } else if let request = try? JSONDecoder().decode(PeerReadRequest.self, from: data),
+                      ["workspace.git", "session.attachment", "workspace.shortcuts", "workspace.directories"].contains(request.type) {
+                callReplies[id] = nil
+                if servingCalls.insert(id).inserted {
+                    Task { [weak self] in
+                        let result = await read(request)
+                        await self?.sendCallReply(result, connectionID: id)
+                    }
+                } else {
+                    try startCallReply(PeerReadResponse(type: "peer.read.result", requestId: request.requestId,
+                                                       error: WorkspaceGitError.busy.localizedDescription), connection: active)
+                }
+                return true
+            } else if let request = try? JSONDecoder().decode(PeerReadRequest.self, from: data),
+               ["sessions.list", "session.read", "terminal.read"].contains(request.type) {
                 var result = await read(request)
                 let encoder = JSONEncoder()
                 var frame = try encoder.encode(result)
@@ -240,10 +312,21 @@ actor MacPeerConnection {
                 }
                 if request.type == "session.read", connections[id] != nil {
                     reviewedApprovals[id] = result.conversation.map { ($0.sessionId, $0.approvals) }
+                    reviewedQuestions[id] = result.conversation.map { conversation in
+                        var questions: [String: String] = [:]
+                        for item in conversation.timeline ?? [] {
+                            if case .userInput(let input) = item, input.answers == nil {
+                                questions[input.id] = input.request.turnID
+                            }
+                        }
+                        return (conversation.sessionId, questions)
+                    }
                 }
                 response = frame
             } else if let request = try? JSONDecoder().decode(PeerCommandRequest.self, from: data),
-                      ["turn.start", "turn.status", "turn.interrupt", "config.set", "approval.resolve"].contains(request.type) {
+                      ["turn.start", "turn.status", "turn.interrupt", "config.set", "approval.resolve",
+                       "session.create", "session.stop", "session.close", "todo.add", "todo.remove", "terminal.probe",
+                       "userInput.resolve", "approval.policy"].contains(request.type) {
                 response = try JSONEncoder().encode(await handle(request, connectionID: id, grantID: grantID, execute: execute))
             } else { return false }
             guard connections[id] != nil, response.count <= 64 * 1_024 else { return false }
@@ -251,6 +334,63 @@ actor MacPeerConnection {
             return true
         default:
             return false
+        }
+    }
+
+    private func sendCallReply(_ response: PeerReadResponse, connectionID: UUID) {
+        servingCalls.remove(connectionID)
+        guard let connection = connections[connectionID], isReady(connectionID) else { return }
+        do { try startCallReply(response, connection: connection) }
+        catch { close(connectionID) }
+    }
+
+    private func startCallReply(_ response: PeerReadResponse, connection: Probe) throws {
+        let encoder = JSONEncoder()
+        var data = try encoder.encode(response)
+        if data.count > PeerReplyFragment.byteLimit {
+            data = try encoder.encode(PeerReadResponse(type: response.type, requestId: response.requestId,
+                                                       error: WorkspaceGitError.tooLarge.localizedDescription))
+        }
+        try writeCallChunk(CallReply(requestID: response.requestId, data: data, nextOffset: 0), connection: connection)
+    }
+
+    private func writeCallChunk(_ reply: CallReply, connection: Probe) throws {
+        let end = min(reply.nextOffset + PeerReplyFragment.chunkSize, reply.data.count)
+        let fragment = PeerReplyFragment(type: "workspace.reply.part", requestId: reply.requestID, offset: reply.nextOffset,
+                                       isLast: end == reply.data.count, bytes: reply.data.subdata(in: reply.nextOffset..<end))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let frame = try encoder.encode(fragment)
+        try Self.write("M", String(decoding: frame, as: UTF8.self), to: connection.input)
+        callReplies[connection.id] = fragment.isLast ? nil
+            : CallReply(requestID: reply.requestID, data: reply.data, nextOffset: end)
+    }
+
+    private func receiveCallFragment(_ fragment: PeerReplyFragment) {
+        guard var pending = pendingCall, fragment.requestId == pending.id else { return }
+        guard fragment.offset == pending.bytes.count, !fragment.bytes.isEmpty,
+              fragment.bytes.count <= PeerReplyFragment.chunkSize,
+              pending.bytes.count + fragment.bytes.count <= PeerReplyFragment.byteLimit else {
+            finishCall(pending.id, result: .failure(PeerOperationError.unknown))
+            return
+        }
+        pending.bytes.append(fragment.bytes)
+        if fragment.isLast {
+            guard let response = try? JSONDecoder().decode(PeerReadResponse.self, from: pending.bytes),
+                  response.requestId == pending.id else {
+                finishCall(pending.id, result: .failure(PeerOperationError.unknown))
+                return
+            }
+            if let error = response.error {
+                finishCall(pending.id, result: .failure(PeerOperationError.rejected(error)))
+            } else {
+                finishCall(pending.id, result: .success(response))
+            }
+        } else {
+            pendingCall = pending
+            if !request(PeerReadRequest(type: "workspace.reply.next", requestId: pending.id, replyOffset: pending.bytes.count)) {
+                finishCall(pending.id, result: .failure(PeerOperationError.unknown))
+            }
         }
     }
 
@@ -262,7 +402,12 @@ actor MacPeerConnection {
                                 status: status, message: message.map { String($0.prefix(256)) })
         }
         let report = { (result: RemoteCommandResult) in
-            let rejectionCodes = ["peer_invalid_command", "peer_session_unavailable", "todo_waiting", "attachment_busy", "attachment_failed"]
+            let rejectionCodes = [
+                "peer_invalid_command", "peer_session_unavailable", "todo_waiting", "todo_unavailable", "todo_invalid",
+                "todo_full", "todo_missing", "attachment_busy", "attachment_failed", "image_input_unsupported",
+                "unavailable", "limit", "invalid_subdirectory", "create_folder_failed", "startup_failed",
+                "agent_not_ready", "agent_config_busy", "agent_config_failed",
+            ]
             let status = result.succeeded ? "completed"
                 : rejectionCodes.contains(result.errorCode ?? "") ? "rejected" : "unknown"
             return ack(status, result.message)
@@ -290,6 +435,11 @@ actor MacPeerConnection {
                           && (($0.canAllowOnce && request.decision == "allowOnce") || ($0.canDeny && request.decision == "deny"))
                   }) else { return ack("rejected", "请重新打开远端审批请求。") }
         }
+        if request.type == "userInput.resolve" {
+            guard let (sessionID, questions) = reviewedQuestions[connectionID], sessionID == request.sessionId,
+                  let inputID = request.userInputID, let turnID = request.turnId,
+                  questions[inputID] == turnID else { return ack("rejected", "请重新打开远端问答请求。") }
+        }
         let result = Task { await execute(request) }
         receipts[key] = Receipt(requestHash: hash, result: result, createdAt: .now)
         let outcome = await result.value
@@ -300,8 +450,14 @@ actor MacPeerConnection {
 
     private func close(_ id: UUID) {
         guard let probe = connections.removeValue(forKey: id) else { return }
+        servingCalls.remove(id)
+        callReplies[id] = nil
+        if let pending = pendingCall, pending.connectionID == id {
+            finishCall(pending.id, result: .failure(PeerOperationError.unknown))
+        }
         ready.remove(id)
         reviewedApprovals.removeValue(forKey: id)
+        reviewedQuestions.removeValue(forKey: id)
         if let dial, dial.id == id {
             self.dial = nil
             dial.event(.closed)

@@ -119,7 +119,7 @@ final class AppModel: ObservableObject {
     private var peerEnrollmentTask: Task<Void, Never>?
     private var peerEnrollmentRequested = false
     private let peerConnection = MacPeerConnection()
-    private let peerControllerConnection = MacPeerConnection()
+    private var peerControllers: [UUID: MacPeerConnection] = [:]
     private var remoteSessionWorkspaces: [UUID: (id: String, directory: URL)] = [:]
     private var pendingAutoApproveSync: [UUID: Int] = [:]
     private var connectionStarted = false
@@ -264,7 +264,7 @@ final class AppModel: ObservableObject {
             peerSignalRejected: { [weak self] id in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    await peerControllerConnection.rejectNegotiation(id)
+                    for controller in peerControllers.values { await controller.rejectNegotiation(id) }
                     await peerConnection.rejectNegotiation(id)
                 }
             },
@@ -420,21 +420,24 @@ final class AppModel: ObservableObject {
     }
 
     var peerEnrollmentWorkspaces: [PeerWorkspace] {
-        guard peerHostingEnabled else { return [] }
+        peerWorkspaceDirectories.map { id, directory in
+            let name = directory == workingDirectory && !hasSelectedWorkingDirectory ? "当前工作区" : directory.lastPathComponent
+            return PeerWorkspace(id: id, name: name.isEmpty || name == "/" ? "工作区" : String(name.unicodeScalars.prefix(128)))
+        }.sorted { $0.id < $1.id }
+    }
+
+    private var peerWorkspaceDirectories: [String: URL] {
+        guard peerHostingEnabled else { return [:] }
         var directories = [workspaceID(for: workingDirectory): workingDirectory]
-        for session in sessions where session.projectID == nil && session.runtimeMode == .acp {
+        for session in sessions where session.projectID == nil {
             let workspace = remoteSessionWorkspaces[session.id]
             directories[workspace?.id ?? workspaceID(for: session.directory)] = workspace?.directory ?? session.directory
         }
-        return directories.keys.sorted().compactMap { id in
-            guard let directory = directories[id] else { return nil }
-            let name = directory == workingDirectory && !hasSelectedWorkingDirectory ? "当前工作区" : directory.lastPathComponent
-            return PeerWorkspace(id: id, name: name.isEmpty || name == "/" ? "工作区" : String(name.unicodeScalars.prefix(128)))
-        }
+        return directories
     }
 
     private var peerWorkspaceIDs: Set<String> {
-        Set(peerEnrollmentWorkspaces.map(\.id))
+        Set(peerWorkspaceDirectories.keys)
     }
 
     var outgoingPeerGrants: [PeerGrant] {
@@ -448,29 +451,31 @@ final class AppModel: ObservableObject {
         let hosting = Set(grants.filter { $0.host.id == device && allowed.contains($0.workspaceId) }.map(\.id))
         let controlling = Set(outgoingPeerGrants.map(\.id))
         Task { await peerConnection.retainAuthorizedGrants(hosting) }
-        Task { await peerControllerConnection.retainAuthorizedGrants(controlling) }
+        for controller in peerControllers.values {
+            Task { await controller.retainAuthorizedGrants(controlling) }
+        }
     }
 
-    func connectPeerWorkspace(_ grantID: String, event: @escaping MacPeerConnection.ControllerHandler) async -> Bool {
+    func connectPeerWorkspace(_ grantID: String, controllerID: UUID, controller: MacPeerConnection,
+                              event: @escaping MacPeerConnection.ControllerHandler) async -> Bool {
         guard canRegisterPeerDevice, peerRegistered, let remoteClient,
               let grant = outgoingPeerGrants.first(where: { $0.id == grantID }),
               let account = peerEnrollmentAccount(for: serverURL),
               let identity = try? loadPeerIdentity(account: account, lan: usesLANPeer) else { return false }
-        return await peerControllerConnection.connect(grant: grant, identity: identity, send: { signal in
+        peerControllers[controllerID] = controller
+        return await controller.connect(grant: grant, identity: identity, send: { signal in
             await remoteClient.publishPeerSignal(signal)
         }, event: event)
     }
 
-    func disconnectPeerWorkspace() async { await peerControllerConnection.disconnect() }
-
-    func sendPeerRequest<T: Encodable & Sendable>(_ request: T) async -> Bool {
-        await peerControllerConnection.request(request)
+    func disconnectPeerWorkspace(controllerID: UUID) async {
+        await peerControllers.removeValue(forKey: controllerID)?.disconnect()
     }
 
     private func acceptPeerConnection(_ signal: PeerSignal) async {
         if signal.kind == .answer {
             guard canRegisterPeerDevice, peerRegistered else { return }
-            await peerControllerConnection.acceptAnswer(signal)
+            for controller in peerControllers.values { await controller.acceptAnswer(signal) }
             return
         }
         let device = deviceID.uuidString.lowercased()
@@ -487,7 +492,28 @@ final class AppModel: ObservableObject {
         }, execute: { [weak self] request in
             await self?.executePeerCommand(grantID: grant.id, request: request)
                 ?? .rejected("peer_session_unavailable", "远端 Mac 已退出")
+        }, terminalInput: { [weak self] input in
+            await self?.handlePeerTerminalInput(grantID: grant.id, input: input)
         })
+    }
+
+    private func activePeerWorkspace(grantID: String) -> String? {
+        guard peerHostingEnabled, canRegisterPeerDevice, peerRegistered,
+              let grant = peerGrants.first(where: { $0.id == grantID && $0.host.id == deviceID.uuidString.lowercased() }),
+              peerWorkspaceIDs.contains(grant.workspaceId) else { return nil }
+        return grant.workspaceId
+    }
+
+    private func handlePeerTerminalInput(grantID: String, input: PeerTerminalInput) {
+        guard let workspace = activePeerWorkspace(grantID: grantID),
+              let terminal = terminalSessions[input.sessionId],
+              peerSessions(workspaceID: workspace).contains(where: { $0.id == input.sessionId }) else { return }
+        if let bytes = input.bytes, bytes.count <= 24 * 1_024 {
+            terminal.sendRemoteInput(bytes)
+        }
+        if let columns = input.columns, let rows = input.rows, (2...400).contains(columns), (2...240).contains(rows) {
+            terminal.resize(columns: columns, rows: rows)
+        }
     }
 
     private func verifiedPeerWorkspace(grantID: String) async -> String? {
@@ -504,23 +530,81 @@ final class AppModel: ObservableObject {
     private func peerSessions(workspaceID: String) -> [ManagedSession] {
         let ids = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
         return sessions.filter { session in
-            session.projectID == nil && session.runtimeMode == .acp
+            session.projectID == nil
                 && (remoteSessionWorkspaces[session.id]?.id ?? ids[session.directory.path]) == workspaceID
-                && structuredSessions[session.id]?.isExternal == false
+                && (terminalSessions[session.id] != nil || structuredSessions[session.id]?.isExternal == false)
         }
     }
 
     private func readPeerWorkspace(grantID: String, request: PeerReadRequest) async -> PeerReadResponse {
         var response = PeerReadResponse(type: "peer.read.result", requestId: request.requestId)
+        if request.type == "terminal.read" {
+            guard let workspace = activePeerWorkspace(grantID: grantID), let id = request.sessionId,
+                  let terminal = terminalSessions[id], peerSessions(workspaceID: workspace).contains(where: { $0.id == id }) else {
+                response.error = "远端终端已关闭或不在当前工作区内"
+                return response
+            }
+            response.terminal = terminal.peerOutputPage(after: request.terminalOffset)
+            return response
+        }
+        if request.type == "session.attachment", let id = request.sessionId, let transfer = request.attachment {
+            guard let workspace = activePeerWorkspace(grantID: grantID),
+                  transfer.workspaceId == workspace, let structured = structuredSessions[id],
+                  peerSessions(workspaceID: workspace).contains(where: { $0.id == id }),
+                  ["upload", "delete", "thumbnail"].contains(transfer.operation) else {
+                response.error = "附件不属于当前远端会话。"
+                return response
+            }
+            do {
+                if transfer.operation == "thumbnail" {
+                    let thumbnail = await AttachmentStore.shared.thumbnail(sessionID: id, id: transfer.attachmentId)
+                    response.attachmentResult = AttachmentTransferResult(requestId: request.requestId, status: thumbnail.available ? "ok" : "error",
+                                                                           data: thumbnail.data?.base64EncodedString())
+                } else {
+                    try await AttachmentStore.shared.bind(sessionID: id, workspace: structured.directory)
+                    response.attachmentResult = await AttachmentStore.shared.transfer(sessionID: id, request: transfer)
+                }
+            } catch {
+                response.error = error.localizedDescription
+            }
+            return response
+        }
         guard let workspace = await verifiedPeerWorkspace(grantID: grantID) else {
             response.error = "工作区直连当前不可用"
             return response
         }
         let available = peerSessions(workspaceID: workspace)
-        if request.type == "sessions.list" {
-            response.sessions = available.map {
+        if request.type == "workspace.directories", let directory = peerWorkspaceDirectories[workspace] {
+            do {
+                response.subdirectories = try await Task.detached(priority: .userInitiated) {
+                    try Self.peerSubdirectories(in: directory, at: request.subdirectory)
+                }.value
+            } catch { response.error = error.localizedDescription }
+        } else if request.type == "workspace.shortcuts", let shortcut = request.shortcut,
+           let directory = peerWorkspaceDirectories[workspace] {
+            do { response.shortcuts = try handlePeerShortcut(shortcut, in: directory, requestID: request.requestId) }
+            catch { response.error = error.localizedDescription }
+        } else if request.type == "sessions.list" {
+            response.workspaceFeatures = PeerWorkspaceFeatures(launchTools: peerLaunchOptions.map(\.toolKey))
+            response.sessions = available.filter { request.supportsTerminal == true || $0.runtimeMode == .acp }.map {
                 PeerSessionSummary(id: $0.id, name: String($0.displayName.prefix(256)), toolKey: $0.toolID,
-                                   state: structuredSessions[$0.id]?.state.rawValue)
+                                   state: structuredSessions[$0.id]?.state.rawValue ?? terminalSessions[$0.id]?.state.rawValue,
+                                   runtimeMode: $0.runtimeMode)
+            }
+        } else if request.type == "workspace.git", let operation = request.git {
+            let directory = if let id = request.sessionId {
+                available.first { $0.id == id }?.directory
+            } else {
+                peerWorkspaceDirectories[workspace]
+            }
+            guard let directory else {
+                response.error = WorkspaceGitError.forbidden.localizedDescription
+                return response
+            }
+            do {
+                response.gitOutput = try await workspaceGit.run(operation.action, in: directory, expectedRoot: operation.expectedRoot)
+            } catch {
+                response.error = (error as? WorkspaceGitError ?? .failed).localizedDescription
             }
         } else if let id = request.sessionId, available.contains(where: { $0.id == id }),
                   let structured = structuredSessions[id] {
@@ -528,26 +612,138 @@ final class AppModel: ObservableObject {
                                                      activeTurnId: structured.activeTurnID,
                                                      timeline: structured.timeline, options: structured.configurationOptions)
             response.conversation?.state = structured.state.rawValue
+            response.conversation?.autoApprovalPolicy = structured.autoApprovePolicy
+            if request.supportsTimeline == true {
+                response.conversation?.timeline = Array(structured.timeline.suffix(32).compactMap { $0.peerExcerpt() })
+            }
+            func excerpt(_ item: SessionTodo.Item) -> SessionTodo.Item {
+                .init(id: item.id, text: item.text.count > 500 ? String(item.text.prefix(500)) + "…" : item.text)
+            }
+            response.conversation?.todo = SessionTodo(revision: structured.todo.revision,
+                                                       pending: structured.todo.pending.map(excerpt),
+                                                       running: structured.todo.running.map(excerpt))
         } else {
             response.error = "该会话已关闭或不在当前工作区内"
         }
         return response
     }
 
+    nonisolated private static func peerSubdirectories(in workspace: URL, at relative: String?) throws -> [String] {
+        let root = workspace.resolvingSymlinksInPath().standardizedFileURL
+        let prefix = root.path == "/" ? root.path : root.path + "/"
+        let directory: URL
+        if let relative {
+            guard RemoteSessionStart.isValidSubdirectory(relative) else { throw WorkspaceGitError.forbidden }
+            directory = root.appendingPathComponent(relative, isDirectory: true).resolvingSymlinksInPath()
+            guard directory.path.hasPrefix(prefix) else { throw WorkspaceGitError.forbidden }
+        } else {
+            directory = root
+        }
+        let entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                                                  options: [.skipsHiddenFiles])
+        let names = entries.lazy.filter { entry in
+            guard let info = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+            return info.isDirectory == true && info.isSymbolicLink != true
+                && RemoteSessionStart.isValidFolderName(entry.lastPathComponent)
+        }
+        .map(\.lastPathComponent)
+        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return Array(names.prefix(250))
+    }
+
+    private func handlePeerShortcut(_ request: PeerShortcutRequest, in directory: URL,
+                                    requestID: UUID) throws -> [PeerShortcutSummary] {
+        let root = directory.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = root == "/" ? root : root + "/"
+        let actions = quickActions.filter { action in
+            let path = action.directory.resolvingSymlinksInPath().standardizedFileURL.path
+            return path == root || path.hasPrefix(prefix)
+        }
+        if request.action != .list {
+            guard let shortcut = actions.first(where: { $0.id == request.shortcutID }) else {
+                throw QuickActionError.invalid("该快捷任务不在当前工作区内。")
+            }
+            switch request.action {
+            case .run:
+                guard shortcut.revision == request.revision else { throw QuickActionError.invalid("快捷任务已修改，请刷新后重试。") }
+                if quickRuns[requestID] == nil { try quickActionRunner.start(shortcut, runID: requestID) }
+            case .stop, .answer:
+                guard let runID = request.runID, quickRuns[runID]?.shortcutID == shortcut.id else {
+                    throw QuickActionError.invalid("该快捷任务运行已不可用。")
+                }
+                if request.action == .stop { cancelQuickAction(runID: runID) }
+                else {
+                    guard let answer = request.answer.flatMap(QuickActionAnswer.init(rawValue:)) else {
+                        throw QuickActionError.invalid("只支持 y、n、yes 或 no。")
+                    }
+                    try quickActionRunner.sendInput(QuickActionInputRequest(runID: runID, commandID: requestID, answer: answer))
+                }
+            case .list: break
+            }
+        }
+        return actions.map { action in
+            var latest = quickRuns.values.filter { $0.shortcutID == action.id }.max { $0.startedAt < $1.startedAt }
+            if var run = latest {
+                run.output = request.shortcutID == action.id ? String(run.output.suffix(3_500)) : ""
+                latest = run
+            }
+            return PeerShortcutSummary(id: action.id, revision: action.revision, name: action.name,
+                                       description: action.description, requiresConfirmation: action.requiresConfirmation, latestRun: latest)
+        }
+    }
+
     private func executePeerCommand(grantID: String, request: PeerCommandRequest) async -> RemoteCommandResult {
         let sessionID = request.sessionId
         let commandID = request.commandId
-        guard let workspace = await verifiedPeerWorkspace(grantID: grantID),
-              peerSessions(workspaceID: workspace).contains(where: { $0.id == sessionID }),
-              let session = structuredSessions[sessionID] else {
+        guard let workspace = await verifiedPeerWorkspace(grantID: grantID) else {
             return .rejected("peer_session_unavailable", "该会话已关闭或不在当前工作区内")
         }
         let invalid = RemoteCommandResult.rejected("peer_invalid_command", "该操作已失效或当前不可用")
+        if request.type == "session.create" {
+            guard let launch = request.launch, let root = peerWorkspaceDirectories[workspace],
+                  launch.displayName?.count ?? 0 <= 128 else { return invalid }
+            let start = RemoteSessionStart(commandID: commandID, sessionID: sessionID, workspaceID: workspace,
+                                           toolKey: launch.toolKey, runtimeMode: launch.toolKey == BuiltInTool.shell.rawValue ? "pty" : "acp",
+                                           displayName: launch.displayName,
+                                           rows: 24, columns: 80, subdirectory: launch.subdirectory, newFolder: launch.newFolder)
+            return await startSession(start, root: root, options: peerLaunchOptions)
+        }
+        guard peerSessions(workspaceID: workspace).contains(where: { $0.id == sessionID }) else {
+            return .rejected("peer_session_unavailable", "该会话已关闭或不在当前工作区内")
+        }
+        if request.type == "session.stop" {
+            stopLocalTerminal(id: sessionID)
+            return .completed
+        }
+        if request.type == "session.close" {
+            closeLocalTerminal(id: sessionID)
+            return .completed
+        }
+        if request.type == "terminal.probe", let terminal = terminalSessions[sessionID], terminal.tool == .shell {
+            terminal.runVisualProbe()
+            return .completed
+        }
+        guard let session = structuredSessions[sessionID] else { return invalid }
         switch request.type {
+        case "approval.policy":
+            guard let policy = request.value.flatMap(Int.init), (0...AutoApprovalPolicy.all).contains(policy) else { return invalid }
+            setAutoApprove(sessionID: sessionID, policy: policy)
+            return .completed
+        case "userInput.resolve":
+            guard let requestID = request.userInputID, let turnID = request.turnId, let answers = request.answers else { return invalid }
+            return await session.resolveUserInput(requestID: requestID, turnID: turnID, answers: answers)
+        case "todo.add":
+            guard let text = request.text, text.utf8.count <= PeerCommandRequest.promptByteLimit else { return invalid }
+            return session.updateTodo(.add(text), commandID: commandID)
+        case "todo.remove":
+            guard let itemID = request.value.flatMap(UUID.init(uuidString:)) else { return invalid }
+            return session.updateTodo(.remove(itemID), commandID: commandID)
         case "turn.start":
-            guard let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let attachments = request.attachmentIDs ?? []
+            guard let text = request.text, (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty),
+                  attachments.count <= 8,
                   text.utf8.count <= PeerCommandRequest.promptByteLimit else { return invalid }
-            return await handleRemoteCommand(.startTurn(commandId: commandID, sessionId: sessionID, text: text))
+            return await handleRemoteCommand(.startTurn(commandId: commandID, sessionId: sessionID, text: text, attachments: attachments))
         case "turn.interrupt":
             guard let turnID = request.turnId, !turnID.isEmpty else { return invalid }
             return await session.interrupt(expectedTurnID: turnID)
@@ -1502,6 +1698,13 @@ final class AppModel: ObservableObject {
         return options
     }
 
+    private var peerLaunchOptions: [RelayLaunchOption] {
+        [BuiltInTool.codex, .copilot, .dsh, .shell].compactMap { tool in
+            guard toolAvailability(for: tool).isAvailable, tool != .dsh || dshAPIKeyConfigured else { return nil }
+            return RelayLaunchOption(toolKey: tool.rawValue, runtimeMode: tool == .shell ? "pty" : "acp")
+        }
+    }
+
     private func publishRemoteWorkspaces() async {
         let identifiers = defaults.dictionary(forKey: Keys.workspaceIDs) as? [String: String] ?? [:]
         for (path, id) in identifiers where remoteWorkspaceIDs.contains(id) {
@@ -1519,14 +1722,21 @@ final class AppModel: ObservableObject {
         guard remoteWorkspaceIDs.contains(request.workspaceID),
               let path = identifiers.first(where: { $0.value == request.workspaceID })?.key,
               sessions.allSatisfy({ $0.id != request.sessionID }),
-              let tool = BuiltInTool(rawValue: request.toolKey) else {
+              BuiltInTool(rawValue: request.toolKey) != nil else {
             return .rejected("unauthorized_workspace", "工作区未在本机授权远程创建，或会话 ID 已存在")
         }
         let root = URL(fileURLWithPath: path)
+        return await startSession(request, root: root, options: remoteLaunchOptions(for: root))
+    }
+
+    private func startSession(_ request: RemoteSessionStart, root: URL, options: [RelayLaunchOption]) async -> RemoteCommandResult {
+        let path = root.path
         var isDirectory: ObjCBool = false
-        guard root.resolvingSymlinksInPath().path == path,
+        guard sessions.allSatisfy({ $0.id != request.sessionID }),
+              let tool = BuiltInTool(rawValue: request.toolKey),
+              root.resolvingSymlinksInPath().path == path,
               FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue,
-              remoteLaunchOptions(for: root).contains(RelayLaunchOption(toolKey: request.toolKey, runtimeMode: request.runtimeMode)) else {
+              options.contains(RelayLaunchOption(toolKey: request.toolKey, runtimeMode: request.runtimeMode)) else {
             return .rejected("unavailable", "工作区路径已变化，或工具/模式不可用")
         }
         guard activeSessionCount < 8 else { return .rejected("limit", "最多同时运行 8 个会话") }

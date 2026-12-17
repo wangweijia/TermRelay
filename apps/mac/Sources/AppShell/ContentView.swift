@@ -1,76 +1,135 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct WorkbenchWindowTarget: Codable, Hashable {
+    var windowID = UUID()
+    let grantID: String
+    let sessionID: UUID
+
+}
+
 struct ContentView: View {
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var peerWorkbench: PeerWorkbench
-    @State private var showsRemote = false
+    @StateObject private var peerWorkbench = PeerWorkbench()
+    @Environment(\.openWindow) private var openWindow
+    var initialTarget: WorkbenchWindowTarget?
+    @State private var showsRemote: Bool
+    @State private var openedInitialTarget = false
+
+    init(initialTarget: WorkbenchWindowTarget? = nil) {
+        self.initialTarget = initialTarget
+        _showsRemote = State(initialValue: initialTarget != nil)
+    }
+
+    private var initialPeerAvailable: Bool {
+        appModel.outgoingPeerGrants.contains { $0.id == initialTarget?.grantID }
+    }
+    @State private var peerSessionPendingClose: PeerSessionSummary?
     @State private var selectedSessionID: UUID?
     @State private var sidebarTab: SessionSidebarTab = .active
-    @State private var isPresentingNewSession = false
-    @State private var isPresentingQuickActions = false
+    @State private var newSessionTarget: NewSessionTarget?
+    @State private var shortcutTarget: ShortcutTarget?
     @State private var gitTarget: GitTarget?
     @State private var gitSessionID: UUID?
+    @State private var peerGitSessionID: UUID?
     @State private var sessionPendingClose: ManagedSession?
     @State private var historyPendingDelete: CopilotHistorySession?
     @State private var purgeHistoryData = false
     @State private var isDeletingHistory = false
     @State private var historyDeleteError: String?
 
-    private struct GitTarget: Identifiable {
-        let directory: URL
-        var id: URL { directory }
+    private enum NewSessionTarget: Identifiable {
+        case local
+        case peer(PeerGrant, PeerWorkspaceFeatures)
+
+        var id: String {
+            switch self {
+            case .local: "local"
+            case .peer(let grant, _): grant.id
+            }
+        }
+    }
+
+    private enum ShortcutTarget: Identifiable {
+        case local
+        case peer(PeerGrant)
+
+        var id: String {
+            switch self {
+            case .local: "local"
+            case .peer(let grant): grant.id
+            }
+        }
+    }
+
+    private enum GitTarget: Identifiable {
+        case local(URL)
+        case peer(String, UUID?, String)
+
+        var id: String {
+            switch self {
+            case .local(let url): url.path
+            case .peer(let grantID, let sessionID, _): grantID + (sessionID?.uuidString ?? "")
+            }
+        }
     }
 
     var body: some View {
         HSplitView {
-            VStack(spacing: 0) {
-                if showsRemote || !appModel.outgoingPeerGrants.isEmpty {
-                    PeerDeviceSidebar(workbench: peerWorkbench, showsRemote: $showsRemote)
-                    Divider()
+            SessionSidebar(
+                sessions: visibleSessions, showsRemote: $showsRemote, selection: $selectedSessionID, tab: $sidebarTab,
+                closeAction: requestCloseSession,
+                deleteHistoryAction: { archive in
+                    purgeHistoryData = false
+                    historyDeleteError = nil
+                    historyPendingDelete = archive
+                },
+                closePeerSession: { peerSessionPendingClose = $0 },
+                openPeerWindow: { grant, session in
+                    openWindow(value: WorkbenchWindowTarget(grantID: grant.id, sessionID: session.id))
                 }
-                if showsRemote {
-                    PeerSessionSidebar(workbench: peerWorkbench)
-                } else {
-                    SessionSidebar(
-                        sessions: visibleSessions,
-                        copilotHistory: appModel.copilotHistory,
-                        terminalSessions: appModel.terminalSessions,
-                        structuredSessions: appModel.structuredSessions,
-                        selection: $selectedSessionID,
-                        tab: $sidebarTab,
-                        addAction: { isPresentingNewSession = true },
-                        shortcutAction: { isPresentingQuickActions = true },
-                        closeAction: requestCloseSession,
-                        deleteHistoryAction: { archive in
-                            purgeHistoryData = false
-                            historyDeleteError = nil
-                            historyPendingDelete = archive
-                        }
-                    )
-                }
-            }
-            .background(Color(nsColor: .controlBackgroundColor))
+            )
             .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
 
-            Group {
-                if showsRemote {
-                    PeerWorkbenchView(workbench: peerWorkbench)
-                } else {
-                    sessionDetail
+            ZStack {
+                localPane
+                    .opacity(showsRemote ? 0 : 1)
+                    .allowsHitTesting(!showsRemote)
+                    .accessibilityHidden(showsRemote)
+                if showsRemote || peerWorkbench.grantID != nil {
+                    PeerWorkbenchView(workbench: peerWorkbench, openGit: openGit, createSession: createSession,
+                                      isGitOpen: peerGitSessionID != nil, isVisible: showsRemote)
+                        .opacity(showsRemote ? 1 : 0)
+                        .allowsHitTesting(showsRemote)
+                        .accessibilityHidden(!showsRemote)
                 }
             }
+            .animation(nil, value: showsRemote)
             .frame(minWidth: 580, maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor))
+            .transition(.identity)
         }
         .frame(minWidth: 900, minHeight: 600)
+        .environmentObject(peerWorkbench)
+        .navigationTitle("TermRelay")
         .toolbar {
-            if !showsRemote && selectedTerminalSession == nil && selectedStructuredSession == nil {
+            ToolbarItemGroup {
                 Button {
-                    gitTarget = GitTarget(directory: selectedSession?.directory ?? appModel.workingDirectory)
+                    if showsRemote, let grant = selectedPeerWorkspace { shortcutTarget = .peer(grant) }
+                    else { shortcutTarget = .local }
                 } label: {
-                    Label("项目 Git", systemImage: "point.3.connected.trianglepath.dotted")
+                    Label("快捷任务", systemImage: "bolt.square")
                 }
+                .disabled(showsRemote && (peerWorkbench.connection != .direct || peerWorkbench.workspaceFeatures == nil))
+                Button(action: openGit) {
+                    Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                .disabled(showsRemote && (peerWorkbench.connection != .direct || peerWorkbench.workspaceFeatures == nil))
+                Button(action: createSession) {
+                    Label("创建新会话", systemImage: "plus")
+                }
+                .keyboardShortcut("n", modifiers: [.command])
+                .disabled(showsRemote && (peerWorkbench.workspaceFeatures?.launchTools.isEmpty != false || !peerWorkbench.canOperate))
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -80,29 +139,56 @@ struct ContentView: View {
                     .padding(.trailing, 16)
             }
         }
-        .sheet(isPresented: $isPresentingNewSession) {
-            NewSessionSheet(
-                didCreate: {
-                    if let sessionID = appModel.startLocalSession() {
-                        selectedSessionID = sessionID
-                    }
-                },
-                didResume: { savedSession in
-                    if let sessionID = appModel.startLocalSession(resuming: savedSession) {
-                        selectedSessionID = sessionID
-                    }
+        .sheet(item: $newSessionTarget) { target in
+            switch target {
+            case .peer(let workspace, let features):
+                PeerNewSessionSheet(workspace: workspace, tools: features.launchTools, subdirectories: { path in
+                    try await peerWorkbench.subdirectories(path, grantID: workspace.id)
+                }) { launch in
+                    await peerWorkbench.createSession(launch, grantID: workspace.id, using: appModel)
                 }
-            )
-            .environmentObject(appModel)
+            case .local:
+                NewSessionSheet(
+                    didCreate: {
+                        if let sessionID = appModel.startLocalSession() { selectedSessionID = sessionID }
+                    },
+                    didResume: { savedSession in
+                        if let sessionID = appModel.startLocalSession(resuming: savedSession) { selectedSessionID = sessionID }
+                    }
+                )
+            }
         }
-        .sheet(isPresented: $isPresentingQuickActions) {
-            QuickActionManageView()
-                .environmentObject(appModel)
+        .sheet(item: $shortcutTarget) { target in
+            switch target {
+            case .local: QuickActionManageView()
+            case .peer(let grant):
+                PeerShortcutView(workspace: grant) { request in
+                    try await peerWorkbench.shortcuts(request, grantID: grant.id)
+                }
+            }
         }
         .sheet(item: $gitTarget) { target in
-            WorkspaceGitView(directory: target.directory, allowsDirectorySelection: true) { gitTarget = nil }
-                .frame(minWidth: 690, idealWidth: 780, minHeight: 430, idealHeight: 530)
-                .environmentObject(appModel)
+            Group {
+                switch target {
+                case .local(let directory):
+                    WorkspaceGitView(directory: directory, allowsDirectorySelection: true) { gitTarget = nil }
+                case .peer(let grantID, let sessionID, let name):
+                    WorkspaceGitView(directoryLabel: name, run: { action, root in
+                        try await peerWorkbench.runGit(action, root: root, grantID: grantID, sessionID: sessionID)
+                    }) { gitTarget = nil }
+                }
+            }
+            .frame(minWidth: 690, idealWidth: 780, minHeight: 430, idealHeight: 530)
+        }
+        .alert("关闭远端会话？", isPresented: Binding(
+            get: { peerSessionPendingClose != nil }, set: { if !$0 { peerSessionPendingClose = nil } }
+        ), presenting: peerSessionPendingClose) { session in
+            Button("取消", role: .cancel) {}
+            Button("关闭", role: .destructive) {
+                Task { await peerWorkbench.closeSession(session.id, using: appModel) }
+            }
+        } message: { session in
+            Text("关闭“\(session.name)”将结束它在远端 Mac 上的进程。")
         }
         .sheet(item: $historyPendingDelete) { archive in
             VStack(alignment: .leading, spacing: 16) {
@@ -168,6 +254,21 @@ struct ContentView: View {
                 do { try await Task.sleep(for: .seconds(5)) } catch { break }
             }
         }
+        .task(id: initialPeerAvailable) {
+            guard initialPeerAvailable, !openedInitialTarget, let initialTarget else { return }
+            openedInitialTarget = true
+            await peerWorkbench.connect(initialTarget.grantID, select: initialTarget.sessionID, using: appModel)
+        }
+        .onDisappear { Task { await peerWorkbench.disconnect(using: appModel) } }
+        .onChange(of: showsRemote) { NSApp.keyWindow?.makeFirstResponder(nil) }
+        .onChange(of: peerWorkbench.selectedSession) {
+            peerGitSessionID = nil
+            Task { await peerWorkbench.selectSession(using: appModel) }
+        }
+        .onChange(of: peerWorkbench.grantID) { peerGitSessionID = nil }
+        .onChange(of: appModel.outgoingPeerGrants.map(\.id)) { _, ids in
+            peerWorkbench.retainWorkspaceRows(Set(ids))
+        }
         .onAppear {
             selectedSessionID = appModel.sessions.last?.id ?? appModel.copilotHistory.first?.id
             synchronizeSidebarTab()
@@ -181,6 +282,21 @@ struct ContentView: View {
         .onChange(of: selectedSessionID) { _, _ in
             gitSessionID = nil
             synchronizeSidebarTab()
+        }
+    }
+
+    private var localPane: some View {
+        VStack(spacing: 0) {
+            if selectedStructuredSession == nil && selectedTerminalSession == nil {
+                SessionHeader(title: selectedSession?.displayName ?? "本机",
+                              directory: selectedSession?.directory.path ?? appModel.workingDirectory.path,
+                              mode: "本机", status: .init(label: "本地", color: .secondary)) {
+                    Button(action: openGit) {
+                        Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                }
+            }
+            sessionDetail.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -204,7 +320,7 @@ struct ContentView: View {
             CopilotHistoryView(archive: archive, isProject: true) { false }
         } else if let selectedSession {
             SessionSummaryView(session: selectedSession) {
-                isPresentingNewSession = true
+                newSessionTarget = .local
             }
         } else if let archive = appModel.copilotHistory.first(where: { $0.id == selectedSessionID }) {
             CopilotHistoryView(archive: archive) {
@@ -216,7 +332,7 @@ struct ContentView: View {
             }
         } else {
             EmptySessionView {
-                isPresentingNewSession = true
+                newSessionTarget = .local
             }
         }
     }
@@ -238,6 +354,36 @@ struct ContentView: View {
 
     private var visibleSessions: [ManagedSession] {
         appModel.sessions + appModel.visibleProjectSessions
+    }
+
+    private var selectedPeerWorkspace: PeerGrant? {
+        appModel.outgoingPeerGrants.first { $0.id == peerWorkbench.grantID }
+    }
+
+    private func createSession() {
+        if showsRemote {
+            guard let workspace = selectedPeerWorkspace, let features = peerWorkbench.workspaceFeatures,
+                  peerWorkbench.canOperate, !features.launchTools.isEmpty else { return }
+            newSessionTarget = .peer(workspace, features)
+        } else {
+            newSessionTarget = .local
+        }
+    }
+
+    private func openGit() {
+        if showsRemote {
+            guard let workspace = selectedPeerWorkspace, peerWorkbench.connection == .direct,
+                  peerWorkbench.workspaceFeatures != nil else { return }
+            if let sessionID = peerWorkbench.selectedSession {
+                peerGitSessionID = peerGitSessionID == sessionID ? nil : sessionID
+            } else {
+                gitTarget = .peer(workspace.id, nil, [workspace.host.name, workspace.workspaceName].joined(separator: " · "))
+            }
+        } else if let id = selectedTerminalSession?.id ?? selectedStructuredSession?.id {
+            toggleGit(for: id)
+        } else {
+            gitTarget = .local(selectedSession?.directory ?? appModel.workingDirectory)
+        }
     }
 
     private func toggleGit(for sessionID: UUID) {
@@ -433,8 +579,10 @@ private struct StructuredAgentSessionView: View {
 
             AgentTranscript(sessionID: session.id, directory: session.directory, isRunning: session.state == .running) {
                 ForEach(visibleTimeline) { item in
-                    AgentTimelineRow(item: item, session: session)
-                        .id(item.id)
+                    AgentTimelineRow(item: item, sessionID: session.id) { input in
+                        LocalAgentUserInputCard(value: input, session: session)
+                    }
+                    .id(item.id)
                 }
             }
 
@@ -477,9 +625,9 @@ private struct StructuredAgentSessionView: View {
                     ScrollView(.horizontal) {
                         HStack {
                             ForEach(session.draftAttachments) { attachment in
-                                ChatAttachmentCard(attachment: attachment, sessionID: session.id) {
+                                ChatAttachmentCard(attachment: attachment, sessionID: session.id, remove: {
                                     session.removeAttachment(attachment)
-                                }
+                                })
                             }
                         }
                     }
@@ -644,24 +792,28 @@ struct AgentMessageImageView: View {
     }
 }
 
-private struct AgentTimelineRow: View {
+struct AgentTimelineRow<UserInput: View>: View {
     let item: AgentTimelineItem
-    @ObservedObject var session: LocalStructuredAgentSession
+    let sessionID: UUID
+    var allowsFileLinks = true
+    var loadAttachment: ((ChatAttachment) async -> (available: Bool, data: Data?))? = nil
+    @ViewBuilder let userInput: (AgentUserInputViewState) -> UserInput
     @ViewBuilder
     var body: some View {
         switch item {
         case .message(let message):
-            AgentMessageBubble(message: message, sessionID: session.id)
+            AgentMessageBubble(message: message, sessionID: sessionID, allowsFileLinks: allowsFileLinks,
+                               loadAttachment: loadAttachment)
         case .reasoning(_, let text):
             DisclosureGroup("思考过程") {
-                AgentMarkdownView(text: text, style: .reasoning)
+                AgentMarkdownView(text: text, style: .reasoning, allowsFileLinks: allowsFileLinks)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
             }
             .padding(10)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
         case .plan(_, let text):
             AgentCard(title: "计划", icon: "list.bullet.clipboard") {
-                AgentMarkdownView(text: text)
+                AgentMarkdownView(text: text, allowsFileLinks: allowsFileLinks)
             }
         case .command(let command):
             AgentCard(
@@ -685,7 +837,7 @@ private struct AgentTimelineRow: View {
         case .approval:
             EmptyView()
         case .userInput(let input):
-            AgentUserInputCard(value: input, session: session)
+            userInput(input)
         case .notice(_, let text, let isError):
             Label(text, systemImage: isError ? "xmark.octagon.fill" : "checkmark.circle")
                 .font(.callout)
@@ -861,7 +1013,7 @@ private struct AgentApprovalToast: View {
     }
 }
 
-private struct AutoApprovalSettingsButton: View {
+struct AutoApprovalSettingsButton: View {
     private static let presets = [0, AutoApprovalPolicy.permissions, AutoApprovalPolicy.all]
     private static let categories = [
         (bit: AutoApprovalPolicy.command, label: "命令执行"),
@@ -950,19 +1102,33 @@ private struct AutoApprovalSettingsButton: View {
     }
 }
 
-private struct AgentUserInputCard: View {
+private struct LocalAgentUserInputCard: View {
     let value: AgentUserInputViewState
     @ObservedObject var session: LocalStructuredAgentSession
+
+    var body: some View {
+        let id = value.id
+        AgentUserInputCard(
+            value: value,
+            selected: Binding(get: { session.userInputSelections[id] ?? [:] },
+                              set: { session.userInputSelections[id] = $0 }),
+            custom: Binding(get: { session.userInputCustomAnswers[id] ?? [:] },
+                            set: { session.userInputCustomAnswers[id] = $0 }),
+            enabled: true
+        ) { answers in
+            await session.resolveUserInput(requestID: id, turnID: value.request.turnID, answers: answers)
+        }
+    }
+}
+
+struct AgentUserInputCard: View {
+    let value: AgentUserInputViewState
+    @Binding var selected: [String: String]
+    @Binding var custom: [String: String]
+    let enabled: Bool
+    let submit: ([String: [String]]) async -> RemoteCommandResult
     @State private var submitting = false
     @State private var answerError: String?
-
-    private var selected: [String: String] {
-        session.userInputSelections[value.request.requestID] ?? [:]
-    }
-
-    private var custom: [String: String] {
-        session.userInputCustomAnswers[value.request.requestID] ?? [:]
-    }
 
     var body: some View {
         AgentCard(title: "Agent 需要你的回答", icon: "questionmark.bubble") {
@@ -1015,22 +1181,18 @@ private struct AgentUserInputCard: View {
                     answerError = nil
                     submitting = true
                     Task {
-                        let result = await session.resolveUserInput(
-                            requestID: value.request.requestID,
-                            turnID: value.request.turnID,
-                            answers: answers
-                        )
+                        let result = await submit(answers)
                         submitting = false
                         if result.succeeded {
-                            session.userInputSelections[value.request.requestID] = nil
-                            session.userInputCustomAnswers[value.request.requestID] = nil
+                            selected = [:]
+                            custom = [:]
                         } else {
-                            answerError = "回答未提交，请检查请求状态后重试"
+                            answerError = result.message ?? "回答未提交，请检查请求状态后重试"
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!hasAllAnswers || submitting)
+                .disabled(!enabled || !hasAllAnswers || submitting)
             }
         }
     }
@@ -1045,14 +1207,14 @@ private struct AgentUserInputCard: View {
     private func binding(for id: String) -> Binding<String> {
         Binding(
             get: { selected[id] ?? "" },
-            set: { session.userInputSelections[value.request.requestID, default: [:]][id] = $0 }
+            set: { selected[id] = $0 }
         )
     }
 
     private func customBinding(for id: String) -> Binding<String> {
         Binding(
             get: { custom[id] ?? "" },
-            set: { session.userInputCustomAnswers[value.request.requestID, default: [:]][id] = $0 }
+            set: { custom[id] = $0 }
         )
     }
 }

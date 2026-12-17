@@ -1,7 +1,7 @@
 import Foundation
 
-struct SessionTodo: Encodable, Sendable {
-    struct Item: Encodable, Identifiable, Sendable {
+struct SessionTodo: Codable, Sendable {
+    struct Item: Codable, Identifiable, Sendable {
         let id: UUID
         let text: String
     }

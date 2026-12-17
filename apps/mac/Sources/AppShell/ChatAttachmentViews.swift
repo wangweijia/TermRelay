@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ChatAttachmentCard: View {
     let attachment: ChatAttachment
     let sessionID: UUID
+    var loadThumbnail: ((ChatAttachment) async -> (available: Bool, data: Data?))? = nil
     var remove: (() -> Void)? = nil
     @State private var thumbnail: NSImage?
     @State private var unavailable = false
@@ -25,7 +26,9 @@ struct ChatAttachmentCard: View {
         .padding(8).background(.quaternary).clipShape(RoundedRectangle(cornerRadius: 6))
         .task(id: attachment.id) {
             guard let id = UUID(uuidString: attachment.id) else { return }
-            let result = await AttachmentStore.shared.thumbnail(sessionID: sessionID, id: id)
+            let result: (available: Bool, data: Data?)
+            if let loadThumbnail { result = await loadThumbnail(attachment) }
+            else { result = await AttachmentStore.shared.thumbnail(sessionID: sessionID, id: id) }
             unavailable = !result.available
             if let data = result.data { thumbnail = NSImage(data: data) }
         }

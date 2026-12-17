@@ -37,17 +37,15 @@ struct TermRelayApp: App {
     @StateObject private var appModel = StartupTiming.launch.measure("appModel.create") {
         AppModel(startupTiming: .launch)
     }
-    @StateObject private var peerWorkbench = PeerWorkbench()
 
     init() {
         StartupTiming.launch.mark("app.init")
     }
 
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        WindowGroup("TermRelay", for: WorkbenchWindowTarget.self) { $target in
+            ContentView(initialTarget: target)
                 .environmentObject(appModel)
-                .environmentObject(peerWorkbench)
                 .onAppear {
                     if appDelegate.appModel == nil {
                         StartupTiming.launch.mark("mainWindow.onAppear")
@@ -56,6 +54,7 @@ struct TermRelayApp: App {
                 }
                 .task { appModel.connectToServer() }
         }
+        .windowToolbarStyle(.unified(showsTitle: true))
         Settings {
             AppSettingsView()
                 .environmentObject(appModel)

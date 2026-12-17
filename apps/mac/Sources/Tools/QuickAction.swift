@@ -86,7 +86,7 @@ struct QuickActionStore {
     }
 }
 
-struct QuickActionRun: Identifiable, Sendable {
+struct QuickActionRun: Codable, Identifiable, Sendable {
     let id: UUID
     let shortcutID: UUID
     var status: String
