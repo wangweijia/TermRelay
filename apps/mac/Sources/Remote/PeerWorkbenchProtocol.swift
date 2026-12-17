@@ -26,6 +26,7 @@ struct PeerReadRequest: Codable, Sendable {
     var attachment: AttachmentTransfer?
     var shortcut: PeerShortcutRequest?
     var subdirectory: String?
+    var filePath: String?
 }
 
 struct PeerTerminalPage: Codable, Sendable {
@@ -70,6 +71,7 @@ struct PeerSessionLaunch: Codable, Sendable {
 
 struct PeerWorkspaceFeatures: Codable, Sendable {
     let launchTools: [String]
+    var filePreview: Bool? = nil
 }
 
 struct PeerShortcutRequest: Codable, Sendable {
@@ -247,6 +249,7 @@ struct PeerReadResponse: Codable, Sendable {
     var attachmentResult: AttachmentTransferResult?
     var shortcuts: [PeerShortcutSummary]?
     var subdirectories: [String]?
+    var filePreview: FilePreviewResult?
 }
 
 enum PeerControllerEvent: Sendable {

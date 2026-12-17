@@ -9,6 +9,14 @@ struct PeerWorkbenchView: View {
     let isGitOpen: Bool
     let isVisible: Bool
     @State private var confirmDiscard = false
+    @State private var filePreview: FilePreviewTarget?
+
+    private struct FilePreviewTarget: Identifiable {
+        let id = UUID()
+        let file: PeerFileLink
+        let grantID: String
+        let sessionID: UUID
+    }
 
     private var selectedGrant: PeerGrant? {
         app.outgoingPeerGrants.first { $0.id == workbench.grantID }
@@ -126,6 +134,11 @@ struct PeerWorkbenchView: View {
         } message: {
             Text("远端可能已经执行该操作。清除后将无法从此窗口查询原回执。")
         }
+        .sheet(item: $filePreview) { target in
+            PeerFilePreviewView(file: target.file) {
+                try await workbench.previewFile(target.file.path, grantID: target.grantID, sessionID: target.sessionID)
+            }
+        }
     }
 
     @ViewBuilder private var operationNotice: some View {
@@ -200,6 +213,10 @@ struct PeerWorkbenchView: View {
                     }
                 }
             }
+            .environment(\.openPeerFileLink, { file in
+                guard let grantID = workbench.grantID else { return }
+                filePreview = FilePreviewTarget(file: file, grantID: grantID, sessionID: conversation.sessionId)
+            })
             .overlay(alignment: .topTrailing) { approvalPanel(for: conversation) }
 
             AgentComposer(

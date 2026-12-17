@@ -574,7 +574,23 @@ final class AppModel: ObservableObject {
             return response
         }
         let available = peerSessions(workspaceID: workspace)
-        if request.type == "workspace.directories", let directory = peerWorkspaceDirectories[workspace] {
+        if request.type == "session.file.preview", let path = request.filePath {
+            guard let session = available.first(where: { $0.id == request.sessionId }),
+                  let root = peerWorkspaceDirectories[workspace] else {
+                response.filePreview = FilePreviewResult(requestId: request.requestId, status: .forbidden)
+                return response
+            }
+            let directory = session.directory
+            let result = await Task.detached(priority: .userInitiated) {
+                FilePreviewReader.readPeer(requestId: request.requestId, path: path, directory: directory, workspace: root)
+            }.value
+            if activePeerWorkspace(grantID: grantID) == workspace,
+               peerSessions(workspaceID: workspace).contains(where: { $0.id == session.id }) {
+                response.filePreview = result
+            } else {
+                response.filePreview = FilePreviewResult(requestId: request.requestId, status: .forbidden)
+            }
+        } else if request.type == "workspace.directories", let directory = peerWorkspaceDirectories[workspace] {
             do {
                 response.subdirectories = try await Task.detached(priority: .userInitiated) {
                     try Self.peerSubdirectories(in: directory, at: request.subdirectory)
@@ -585,7 +601,7 @@ final class AppModel: ObservableObject {
             do { response.shortcuts = try handlePeerShortcut(shortcut, in: directory, requestID: request.requestId) }
             catch { response.error = error.localizedDescription }
         } else if request.type == "sessions.list" {
-            response.workspaceFeatures = PeerWorkspaceFeatures(launchTools: peerLaunchOptions.map(\.toolKey))
+            response.workspaceFeatures = PeerWorkspaceFeatures(launchTools: peerLaunchOptions.map(\.toolKey), filePreview: true)
             response.sessions = available.filter { request.supportsTerminal == true || $0.runtimeMode == .acp }.map {
                 PeerSessionSummary(id: $0.id, name: String($0.displayName.prefix(256)), toolKey: $0.toolID,
                                    state: structuredSessions[$0.id]?.state.rawValue ?? terminalSessions[$0.id]?.state.rawValue,

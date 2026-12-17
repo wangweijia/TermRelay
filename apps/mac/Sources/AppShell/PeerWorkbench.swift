@@ -318,6 +318,21 @@ final class PeerWorkbench: ObservableObject {
         return response.subdirectories ?? []
     }
 
+    func previewFile(_ path: String, grantID: String, sessionID: UUID) async throws -> FilePreviewResult {
+        guard self.grantID == grantID, connection == .direct, selectedSession == sessionID else {
+            throw PeerOperationError.disconnected
+        }
+        guard workspaceFeatures?.filePreview == true else {
+            throw PeerOperationError.rejected("请更新远端 Mac 上的 TermRelay 以使用文件预览。")
+        }
+        let request = PeerReadRequest(type: "session.file.preview", requestId: UUID(), sessionId: sessionID, filePath: path)
+        let response = try await transport.call(request, grantID: grantID)
+        guard let result = response.filePreview, result.requestId == request.requestId else {
+            throw PeerOperationError.rejected("远端 Mac 未返回文件预览。")
+        }
+        return result
+    }
+
     func sendTerminalInput(_ input: PeerTerminalInput) {
         guard connection == .direct, input.sessionId == selectedSession, terminal?.isFeeding == false else { return }
         guard terminalInputBuffer.count < 64 else {

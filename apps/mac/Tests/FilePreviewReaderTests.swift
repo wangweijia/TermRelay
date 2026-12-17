@@ -56,6 +56,50 @@ final class FilePreviewReaderTests: XCTestCase {
         XCTAssertNil(preview(oversized.path, workspace: root).content)
     }
 
+    func testPeerLinksParseSourcePathsAndLineNumbers() throws {
+        for (url, path, line) in [
+            ("file:///work/Source%20File.swift#L31-L40", "/work/Source File.swift", 31),
+            ("/work/main.ts:18:4", "/work/main.ts", 18),
+            ("Sources/app.swift#L5", "Sources/app.swift", 5),
+            ("README.md:12", "README.md", 12),
+            ("README.md%3A13", "README.md", 13),
+            ("Makefile:4", "Makefile", 4),
+        ] {
+            let result = PeerFileLink(try XCTUnwrap(URL(string: url)))
+            XCTAssertEqual(result?.path, path, url)
+            XCTAssertEqual(result?.line, line, url)
+        }
+        for url in ["https://example.com/app.swift#L3", "file://another-host/work/app.swift",
+                    "//another-host/work/app.swift", "vscode://file/app.swift:4", "/work/file.swift?query=x"] {
+            XCTAssertNil(PeerFileLink(try XCTUnwrap(URL(string: url))), url)
+        }
+    }
+
+    func testPeerPreviewUsesSessionDirectoryAndEnforcesWorkspace() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = root.appendingPathComponent("project")
+        let directory = workspace.appendingPathComponent("Sources")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = directory.appendingPathComponent("App.swift")
+        let outside = root.appendingPathComponent("Outside.swift")
+        try "let message = \"中文\"".write(to: source, atomically: true, encoding: .utf8)
+        try "outside".write(to: outside, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("Outside.swift"), withDestinationURL: outside)
+        try "secret".write(to: directory.appendingPathComponent(".env.json"), atomically: true, encoding: .utf8)
+        try Data(repeating: 65, count: FilePreviewReader.peerMaxBytes + 1).write(to: directory.appendingPathComponent("large.ts"))
+        func read(_ path: String) -> FilePreviewResult {
+            FilePreviewReader.readPeer(requestId: UUID(), path: path, directory: directory, workspace: workspace)
+        }
+        XCTAssertEqual(read("App.swift").content, "let message = \"中文\"")
+        XCTAssertEqual(read(source.path).status, .ok)
+        XCTAssertEqual(read("Outside.swift").status, .forbidden)
+        XCTAssertEqual(read("../../Outside.swift").status, .forbidden)
+        XCTAssertEqual(read(".env.json").status, .unsupported)
+        XCTAssertEqual(read("large.ts").status, .too_large)
+        XCTAssertEqual(preview(source.path, workspace: workspace).status, .unsupported)
+    }
+
     private func preview(_ path: String, workspace: URL) -> FilePreviewResult {
         FilePreviewReader.read(requestId: UUID(), path: path, workspace: workspace)
     }

@@ -23,6 +23,11 @@ final class PeerWorkbenchTransportTests: XCTestCase {
                                         launch: .init(toolKey: "shell", displayName: nil, subdirectory: nil, newFolder: nil))
         let diff = String(repeating: "+ 中文 / changed line\n", count: 5_000)
         let parent = URL(fileURLWithPath: "/probe")
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let source = String(repeating: "let message = \"中文/\"\n", count: 3_000)
+        try source.write(to: workspace.appendingPathComponent("App.swift"), atomically: true, encoding: .utf8)
         let started = await controller.connect(grant: grant, identity: identity, send: { signal in
             await host.accept(signal, identity: identity, grant: grant, send: { answer in
                 await controller.acceptAnswer(answer)
@@ -37,6 +42,10 @@ final class PeerWorkbenchTransportTests: XCTestCase {
                 }
                 if request.type == "session.attachment" {
                     result.attachmentResult = AttachmentTransferResult(requestId: request.requestId, status: "ok", data: "iVBORw==")
+                }
+                if request.type == "session.file.preview", let path = request.filePath {
+                    result.filePreview = FilePreviewReader.readPeer(requestId: request.requestId, path: path,
+                                                                    directory: workspace, workspace: workspace)
                 }
                 return result
             }, execute: { request in
@@ -73,6 +82,9 @@ final class PeerWorkbenchTransportTests: XCTestCase {
             let attachment = try await controller.call(PeerReadRequest(type: "session.attachment", requestId: UUID(),
                                                                        sessionId: sessionID), grantID: grant.id)
             XCTAssertEqual(attachment.attachmentResult?.data, "iVBORw==")
+            let preview = try await controller.call(PeerReadRequest(type: "session.file.preview", requestId: UUID(),
+                                                                    sessionId: sessionID, filePath: "App.swift"), grantID: grant.id)
+            XCTAssertEqual(preview.filePreview?.content, source)
             let created = await controller.request(create)
             let outputRequested = await controller.request(PeerReadRequest(type: "terminal.read", requestId: UUID(), sessionId: sessionID))
             let sent = await controller.request(PeerTerminalInput(sessionId: sessionID, bytes: Data([3])))

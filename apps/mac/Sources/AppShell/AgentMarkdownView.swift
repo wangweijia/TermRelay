@@ -309,7 +309,16 @@ private struct AgentLinkDirectoryKey: EnvironmentKey {
     static let defaultValue: URL? = nil
 }
 
+private struct PeerFileLinkHandlerKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (PeerFileLink) -> Void)? = nil
+}
+
 extension EnvironmentValues {
+    var openPeerFileLink: (@MainActor (PeerFileLink) -> Void)? {
+        get { self[PeerFileLinkHandlerKey.self] }
+        set { self[PeerFileLinkHandlerKey.self] = newValue }
+    }
+
     var agentLinkDirectory: URL? {
         get { self[AgentLinkDirectoryKey.self] }
         set { self[AgentLinkDirectoryKey.self] = newValue }
@@ -328,6 +337,7 @@ struct AgentMarkdownView: NSViewRepresentable {
     var allowsFileLinks = true
     @Environment(\.agentTextInteraction) private var interaction
     @Environment(\.agentLinkDirectory) private var linkDirectory
+    @Environment(\.openPeerFileLink) private var openPeerFileLink
 
     func makeNSView(context: Context) -> AgentSelectableTextView {
         AgentSelectableTextView(frame: .zero)
@@ -337,6 +347,7 @@ struct AgentMarkdownView: NSViewRepresentable {
         view.interaction = interaction
         view.linkDirectory = linkDirectory
         view.allowsFileLinks = allowsFileLinks
+        view.openPeerFileLink = openPeerFileLink
         view.update(text: text, markdown: markdown, style: style)
     }
 
@@ -350,6 +361,7 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
     weak var interaction: AgentTextInteraction?
     var linkDirectory: URL?
     var allowsFileLinks = true
+    var openPeerFileLink: (@MainActor (PeerFileLink) -> Void)?
     private(set) var isSelecting = false
     private var source: String?
     private var markdown = true
@@ -414,7 +426,11 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
                 throw AgentLink.OpenError.unsupported
             }
             let scheme = url.scheme?.lowercased()
-            guard allowsFileLinks || scheme == "http" || scheme == "https" else {
+            if !allowsFileLinks, scheme != "http", scheme != "https" {
+                if let openPeerFileLink, let file = PeerFileLink(url) {
+                    openPeerFileLink(file)
+                    return true
+                }
                 throw AgentLink.OpenError.remoteLink
             }
             try AgentLink.open(url, directory: linkDirectory, using: { NSWorkspace.shared.open($0) })

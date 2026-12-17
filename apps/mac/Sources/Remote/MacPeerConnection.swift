@@ -283,7 +283,8 @@ actor MacPeerConnection {
                 }
                 return true
             } else if let request = try? JSONDecoder().decode(PeerReadRequest.self, from: data),
-                      ["workspace.git", "session.attachment", "workspace.shortcuts", "workspace.directories"].contains(request.type) {
+                      ["workspace.git", "session.attachment", "workspace.shortcuts", "workspace.directories",
+                       "session.file.preview"].contains(request.type) {
                 callReplies[id] = nil
                 if servingCalls.insert(id).inserted {
                     Task { [weak self] in
@@ -348,8 +349,10 @@ actor MacPeerConnection {
         let encoder = JSONEncoder()
         var data = try encoder.encode(response)
         if data.count > PeerReplyFragment.byteLimit {
+            let filePreview = response.filePreview.map { _ in FilePreviewResult(requestId: response.requestId, status: .too_large) }
             data = try encoder.encode(PeerReadResponse(type: response.type, requestId: response.requestId,
-                                                       error: WorkspaceGitError.tooLarge.localizedDescription))
+                                                       error: filePreview == nil ? "远端响应超出直连大小上限。" : nil,
+                                                       filePreview: filePreview))
         }
         try writeCallChunk(CallReply(requestID: response.requestId, data: data, nextOffset: 0), connection: connection)
     }
