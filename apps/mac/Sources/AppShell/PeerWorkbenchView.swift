@@ -181,8 +181,8 @@ struct PeerWorkbenchView: View {
         }
 
         return VStack(spacing: 0) {
-            // Bounded peer snapshots replace leading rows; lazy height estimates can leave the viewport empty.
-            AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running) {
+            AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running,
+                            firstRowID: conversation.timeline?.first?.id ?? conversation.messages.first?.id) {
                 if let timeline = conversation.timeline {
                     ForEach(timeline) { item in
                         AgentTimelineRow(item: item, sessionID: conversation.sessionId, allowsFileLinks: false,
@@ -203,6 +203,7 @@ struct PeerWorkbenchView: View {
                                                                  userInputID: input.id, answers: answers), using: app)
                             }
                         }
+                        .background { AgentTranscriptReadingRow() }
                     }
                 } else {
                     ForEach(conversation.messages) { item in
@@ -211,6 +212,7 @@ struct PeerWorkbenchView: View {
                                                            text: item.text, isStreaming: false, sourceID: item.id, turnID: nil),
                             sessionID: conversation.sessionId, allowsFileLinks: false
                         )
+                        .background { AgentTranscriptReadingRow() }
                     }
                 }
             }

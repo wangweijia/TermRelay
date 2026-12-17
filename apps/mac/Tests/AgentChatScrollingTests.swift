@@ -21,34 +21,29 @@ private struct ScrollTestTranscript: View {
     var autoScroll = true
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    AgentTranscriptHistory(items: messages) { message in
+        ScrollView {
+            AgentTranscriptRows {
+                ForEach(messages) { message in
+                    Group {
                         if message.isCommand {
                             AgentCommandOutputView(text: message.text)
                         } else {
                             AgentMarkdownView(text: message.text)
                         }
                     }
-                    if showsLoading { AgentTurnLoadingBubble().id("loading") }
-                    AgentTranscriptBottomMarker().frame(height: 1).id("bottom")
+                    .background { AgentTranscriptReadingRow() }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
-                .background {
-                    AgentTranscriptScrollObserver(sessionID: sessionID, interaction: interaction, autoScroll: autoScroll) {
-                        var transaction = Transaction()
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) {
-                            proxy.scrollTo("bottom", anchor: .bottom)
-                        }
-                    }
-                }
+                if showsLoading { AgentTurnLoadingBubble() }
             }
-            .id(sessionID)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .background {
+                AgentTranscriptScrollObserver(sessionID: sessionID, interaction: interaction,
+                                              firstRowID: messages.first.map { String($0.id) }, autoScroll: autoScroll)
+            }
         }
         .environment(\.agentTextInteraction, interaction)
+        .id(sessionID)
     }
 }
 
@@ -62,7 +57,7 @@ final class AgentChatScrollingTests: XCTestCase {
             ))
         }
         func transcript(running: Bool) -> some View {
-            AgentTranscript(sessionID: sessionID, isRunning: running) {
+            AgentTranscript(sessionID: sessionID, isRunning: running, firstRowID: messages.first.map { String($0.id) }) {
                 ForEach(messages) { message in
                     AgentMessageBubble(
                         message: AgentMessageViewState(id: String(message.id), role: message.id < 32 ? .assistant : .user,
@@ -114,18 +109,12 @@ final class AgentChatScrollingTests: XCTestCase {
         let anchor = AgentTranscriptScrollAnchor(frame: .zero)
         let interaction = AgentTextInteraction()
         let sessionID = UUID()
-        var requests = 0
-        anchor.configure(sessionID: sessionID, interaction: interaction) {
-            requests += 1
-            scroll.contentView.scroll(to: CGPoint(x: 0, y: 100))
-            anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false) {
-                XCTFail("Disabling auto-scroll must stop the pending retry.")
-            }
-        }
+        anchor.configure(sessionID: sessionID, interaction: interaction)
         anchor.attach(to: scroll)
         defer { anchor.stopObserving() }
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: 100))
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false)
         await settle(scroll)
-        XCTAssertEqual(requests, 1)
         XCTAssertEqual(scroll.contentView.bounds.minY, 100, accuracy: 1)
     }
 
@@ -138,87 +127,64 @@ final class AgentChatScrollingTests: XCTestCase {
         let interaction = AgentTextInteraction()
         let sessionID = UUID()
         let jumpID = UUID()
-        var requests = 0
-        func scrollToEnd() {
-            requests += 1
-            // Simulate SwiftUI deferring the first attempt while laying out the lazy rows.
-            if requests > 1 {
-                scroll.contentView.scroll(to: CGPoint(x: 0, y: document.bounds.maxY - scroll.contentSize.height))
-            }
-        }
-        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false, scrollToEnd: scrollToEnd)
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false)
         anchor.attach(to: scroll)
         defer { anchor.stopObserving() }
         await settle(scroll)
         XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
-        XCTAssertEqual(requests, 0)
 
-        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false,
-                         jumpID: jumpID, scrollToEnd: scrollToEnd)
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false, jumpID: jumpID)
         await settle(scroll)
-        XCTAssertEqual(requests, 2)
         XCTAssertEqual(scroll.documentVisibleRect.maxY, 4_000, accuracy: 1)
 
         document.setFrameSize(CGSize(width: 400, height: 6_000))
-        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false,
-                         jumpID: jumpID, scrollToEnd: scrollToEnd)
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false, jumpID: jumpID)
         await settle(scroll)
-        XCTAssertEqual(requests, 2)
         XCTAssertEqual(scroll.documentVisibleRect.maxY, 4_000, accuracy: 1)
 
-        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: true,
-                         jumpID: jumpID, scrollToEnd: scrollToEnd)
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: true, jumpID: jumpID)
         await settle(scroll)
         XCTAssertEqual(scroll.documentVisibleRect.maxY, 6_000, accuracy: 1)
     }
 
     @MainActor
-    func testDeferredScrollRetriesAreBoundedAndResumeWhenContentChanges() async {
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
-        let document = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
-        scroll.documentView = document
-        let anchor = AgentTranscriptScrollAnchor(frame: .zero)
+    func testManualViewportStaysOnTheSameMessageAsRowsAreAppendedAndEvicted() async throws {
+        let sessionID = UUID()
         let interaction = AgentTextInteraction()
-        var requests = 0
-        var acceptsScroll = false
-        anchor.configure(sessionID: UUID(), interaction: interaction) {
-            requests += 1
-            if acceptsScroll {
-                scroll.contentView.scroll(to: CGPoint(x: 0, y: document.bounds.maxY - scroll.contentSize.height))
-            }
+        var messages = (0..<80).map {
+            ScrollTestMessage(id: $0, text: "History \($0)\n" + String(repeating: "- wrapped line\n", count: $0 % 12 + 1))
         }
-        anchor.attach(to: scroll)
-        defer { anchor.stopObserving() }
-        await settle(scroll)
-        XCTAssertEqual(requests, 3, "An unchanged estimated layout must not cause an unlimited retry loop.")
-        await settle(scroll)
-        XCTAssertEqual(requests, 3)
-
-        acceptsScroll = true
-        document.setFrameSize(CGSize(width: 400, height: 8_000))
-        await settle(scroll)
-        XCTAssertEqual(requests, 4)
-        XCTAssertEqual(scroll.documentVisibleRect.maxY, 8_000, accuracy: 1)
-    }
-
-    @MainActor
-    func testTranscriptRetriesDeferredScrollBeforeRecordingLayoutAsFollowed() async {
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
-        scroll.documentView = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
-        let anchor = AgentTranscriptScrollAnchor(frame: .zero)
-        let interaction = AgentTextInteraction()
-        var requests = 0
-        anchor.configure(sessionID: UUID(), interaction: interaction) {
-            requests += 1
-            if requests > 1 { scroll.contentView.scroll(to: CGPoint(x: 0, y: 3_600)) }
+        func transcript(loading: Bool) -> ScrollTestTranscript {
+            ScrollTestTranscript(messages: messages, sessionID: sessionID, interaction: interaction,
+                                 showsLoading: loading, autoScroll: false)
         }
-        anchor.attach(to: scroll)
-        await settle(scroll)
-        XCTAssertEqual(requests, 2, "A deferred scroll must be retried even if the estimated layout is unchanged.")
-        XCTAssertEqual(scroll.documentVisibleRect.maxY, 4_000, accuracy: 1)
-        anchor.scrollToEndIfNeeded()
-        XCTAssertEqual(requests, 2, "A confirmed scroll must not be repeated.")
-        anchor.stopObserving()
+        let host = NSHostingView(rootView: transcript(loading: false))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 420, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        await settle(host)
+        let anchor = try XCTUnwrap(descendants(host).compactMap { $0 as? AgentTranscriptScrollAnchor }.first)
+        let scroll = try XCTUnwrap(anchor.enclosingScrollView)
+        let document = try XCTUnwrap(scroll.documentView)
+        func readingRow() throws -> AgentSelectableTextView {
+            try XCTUnwrap(descendants(host).compactMap { $0 as? AgentSelectableTextView }.first {
+                $0.string.hasPrefix("History 72\n")
+            })
+        }
+        let row = try readingRow()
+        let y = row.convert(row.bounds, to: document).minY - 40
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        await settle(host)
+        for id in 80..<90 {
+            if id >= 85 { messages.removeFirst() }
+            messages.append(ScrollTestMessage(id: id, text: String(repeating: "New streamed output\n", count: id)))
+            host.rootView = transcript(loading: id.isMultiple(of: 2))
+            await settle(host)
+            XCTAssertTrue(try readingRow() === row, "Appending a row must not replace the message being read.")
+            if id < 85 { XCTAssertEqual(scroll.documentVisibleRect.minY, y, accuracy: 1) }
+            XCTAssertEqual(row.convert(row.bounds, to: document).minY - scroll.documentVisibleRect.minY, 40, accuracy: 1)
+        }
     }
 
     @MainActor
@@ -240,6 +206,7 @@ final class AgentChatScrollingTests: XCTestCase {
         let scroll = try XCTUnwrap(anchor.enclosingScrollView)
         for round in 0..<12 {
             messages.append(ScrollTestMessage(id: 1_000 + round, text: "Round \(round)\n"))
+            var scrollY = scroll.documentVisibleRect.minY
             for chunk in 0..<8 {
                 messages[messages.count - 1].text += String(repeating: "New content \(chunk) 中文😀\n", count: 10)
                 host.rootView = ScrollTestTranscript(
@@ -247,6 +214,9 @@ final class AgentChatScrollingTests: XCTestCase {
                 )
                 host.layoutSubtreeIfNeeded()
                 await Task.yield()
+                let newY = scroll.documentVisibleRect.minY
+                XCTAssertGreaterThanOrEqual(newY + 1, scrollY, "Appended output must not scroll the viewport backwards.")
+                scrollY = newY
             }
             for showsLoading in [true, false] {
                 host.rootView = ScrollTestTranscript(
@@ -254,7 +224,6 @@ final class AgentChatScrollingTests: XCTestCase {
                 )
                 await settle(host)
                 let realized = descendants(host).compactMap { $0 as? AgentSelectableTextView }
-                XCTAssertLessThan(realized.count, messages.count, "The history should still render lazily.")
                 let answer = try XCTUnwrap(realized.first { $0.string.hasPrefix("Round \(round)\n") })
                 let manager = try XCTUnwrap(answer.layoutManager)
                 let container = try XCTUnwrap(answer.textContainer)
@@ -264,7 +233,7 @@ final class AgentChatScrollingTests: XCTestCase {
                 let line = manager.boundingRect(forGlyphRange: glyphs, in: container)
                 XCTAssertTrue(answer.convert(line, to: scroll.documentView).intersects(scroll.documentVisibleRect),
                               "The latest streamed line must be visible, round \(round), loading: \(showsLoading).")
-                assertAtBottom(scroll, interaction: interaction)
+                assertAtBottom(scroll)
             }
         }
     }
@@ -347,7 +316,7 @@ final class AgentChatScrollingTests: XCTestCase {
         scroll.documentView = document
         let anchor = AgentTranscriptScrollAnchor(frame: .zero)
         let interaction = AgentTextInteraction()
-        configure(anchor, scroll: scroll, interaction: interaction)
+        anchor.configure(sessionID: UUID(), interaction: interaction)
         anchor.attach(to: scroll)
         anchor.scrollToEndIfNeeded()
         XCTAssertEqual(scroll.documentVisibleRect.maxY, 4_000, accuracy: 1)
@@ -367,7 +336,7 @@ final class AgentChatScrollingTests: XCTestCase {
         let document = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
         scroll.documentView = document
         let anchor = AgentTranscriptScrollAnchor(frame: .zero)
-        configure(anchor, scroll: scroll, interaction: interaction)
+        anchor.configure(sessionID: UUID(), interaction: interaction)
         anchor.attach(to: scroll)
         anchor.scrollToEndIfNeeded()
         document.setFrameSize(CGSize(width: 400, height: 5_000))
@@ -393,7 +362,7 @@ final class AgentChatScrollingTests: XCTestCase {
         scroll.documentView = document
         let interaction = AgentTextInteraction()
         let anchor = AgentTranscriptScrollAnchor(frame: .zero)
-        configure(anchor, scroll: scroll, interaction: interaction)
+        anchor.configure(sessionID: UUID(), interaction: interaction)
         anchor.attach(to: scroll)
         defer { anchor.stopObserving() }
         await settle(scroll)
@@ -411,34 +380,23 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
-    func testTranscriptDoesNotCorrectElasticScrollingOrUnchangedLayout() async {
+    func testTranscriptDoesNotSnapBackOnUnchangedLayout() async {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
         scroll.documentView = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
         let interaction = AgentTextInteraction()
         let anchor = AgentTranscriptScrollAnchor(frame: .zero)
         let sessionID = UUID()
-        var corrections = 0
-        let follow = {
-            corrections += 1
-            scroll.contentView.scroll(to: CGPoint(x: 0, y: 3_600))
-        }
-        anchor.configure(sessionID: sessionID, interaction: interaction, scrollToEnd: follow)
+        anchor.configure(sessionID: sessionID, interaction: interaction)
         anchor.attach(to: scroll)
         await settle(scroll)
-        XCTAssertEqual(corrections, 1)
-
-        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
-        scroll.contentView.setBoundsOrigin(CGPoint(x: 0, y: 3_640))
-        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
-        await settle(scroll)
-        XCTAssertEqual(corrections, 1, "Native rubber-banding must not trigger another scrollTo.")
+        assertAtBottom(scroll)
 
         scroll.contentView.setBoundsOrigin(CGPoint(x: 0, y: 3_580))
-        anchor.configure(sessionID: sessionID, interaction: interaction, scrollToEnd: follow)
+        anchor.configure(sessionID: sessionID, interaction: interaction)
         NotificationCenter.default.post(name: NSView.frameDidChangeNotification, object: scroll.documentView)
         await settle(scroll)
-        XCTAssertEqual(corrections, 1, "An unchanged layout must not snap a near-bottom reader back.")
-        XCTAssertEqual(scroll.contentView.bounds.minY, 3_580, accuracy: 1)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 3_580, accuracy: 1,
+                       "An unchanged layout must not snap a near-bottom reader back.")
         anchor.stopObserving()
     }
 
@@ -449,7 +407,7 @@ final class AgentChatScrollingTests: XCTestCase {
         scroll.documentView = document
         let anchor = AgentTranscriptScrollAnchor(frame: .zero)
         let interaction = AgentTextInteraction()
-        configure(anchor, scroll: scroll, interaction: interaction)
+        anchor.configure(sessionID: UUID(), interaction: interaction)
         anchor.attach(to: scroll)
         await settle(scroll)
 
@@ -468,7 +426,7 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
-    func testLazyTranscriptSwitchesSessionsAndStreamsTallMessagesWithoutBlankViewport() async throws {
+    func testTranscriptSwitchesSessionsAndStreamsTallMessagesWithoutBlankViewport() async throws {
         let interaction = AgentTextInteraction()
         var sessionID = UUID()
         var messages: [ScrollTestMessage] = []
@@ -487,15 +445,13 @@ final class AgentChatScrollingTests: XCTestCase {
             await settle(host)
             let anchor = try XCTUnwrap(descendants(host).compactMap { $0 as? AgentTranscriptScrollAnchor }.first)
             let scroll = try XCTUnwrap(anchor.enclosingScrollView)
-            assertAtBottom(scroll, interaction: interaction)
-            XCTAssertLessThan(descendants(host).compactMap { $0 as? AgentSelectableTextView }.count, messages.count,
-                              "Keeping the bottom marker attached must not eagerly render the whole transcript.")
+            assertAtBottom(scroll)
             messages.append(ScrollTestMessage(id: 100, text: "Starting answer"))
             for lines in [1, 100, 1_000, 3_000, 30] {
                 messages[messages.count - 1].text = "Round \(round)\n" + String(repeating: "- a very long streaming answer with wrapped words 中文😀\n", count: lines)
                 host.rootView = ScrollTestTranscript(messages: messages, sessionID: sessionID, interaction: interaction)
                 await settle(host)
-                assertAtBottom(scroll, interaction: interaction)
+                assertAtBottom(scroll)
                 let answer = try XCTUnwrap(descendants(host).compactMap { $0 as? AgentSelectableTextView }.first {
                     $0.string.hasPrefix("Round \(round)\n")
                 })
@@ -511,7 +467,7 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
-    func testLazyTranscriptKeepsVisibleTextAfterLargeAnswerShrinksWhileReading() async throws {
+    func testTranscriptKeepsVisibleTextAfterLargeAnswerShrinksWhileReading() async throws {
         let sessionID = UUID()
         let interaction = AgentTextInteraction()
         var messages = (0..<70).map {
@@ -547,7 +503,7 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
-    func testLazyTranscriptRemainsAtRealBottomDuringLongCommandUpdatesAndReordering() async throws {
+    func testTranscriptRemainsAtRealBottomDuringLongCommandUpdatesAndReordering() async throws {
         let sessionID = UUID()
         let interaction = AgentTextInteraction()
         var messages = (0..<70).map {
@@ -561,7 +517,7 @@ final class AgentChatScrollingTests: XCTestCase {
         await settle(host)
         let anchor = try XCTUnwrap(descendants(host).compactMap { $0 as? AgentTranscriptScrollAnchor }.first)
         let scroll = try XCTUnwrap(anchor.enclosingScrollView)
-        assertAtBottom(scroll, interaction: interaction)
+        assertAtBottom(scroll)
 
         for index in 0..<6 {
             messages.append(ScrollTestMessage(
@@ -570,7 +526,7 @@ final class AgentChatScrollingTests: XCTestCase {
             ))
             host.rootView = ScrollTestTranscript(messages: messages, sessionID: sessionID, interaction: interaction)
             await settle(host)
-            assertAtBottom(scroll, interaction: interaction)
+            assertAtBottom(scroll)
             let outputs = descendants(host).compactMap { $0 as? AgentCommandOutputScrollView }
             XCTAssertFalse(outputs.isEmpty)
             XCTAssertTrue(outputs.allSatisfy { $0.frame.height <= 220 })
@@ -579,20 +535,20 @@ final class AgentChatScrollingTests: XCTestCase {
         messages.append(ScrollTestMessage(id: 200, text: String(repeating: "- Long final answer\n", count: 100)))
         host.rootView = ScrollTestTranscript(messages: messages, sessionID: sessionID, interaction: interaction)
         await settle(host)
-        assertAtBottom(scroll, interaction: interaction)
+        assertAtBottom(scroll)
         let answer = messages.removeLast()
         messages.append(ScrollTestMessage(id: 201, text: "Completed"))
         messages.append(answer)
         host.rootView = ScrollTestTranscript(messages: messages, sessionID: sessionID, interaction: interaction)
         await settle(host)
-        assertAtBottom(scroll, interaction: interaction)
+        assertAtBottom(scroll)
         messages[messages.count - 1].text = "Short final answer"
         host.rootView = ScrollTestTranscript(messages: messages, sessionID: sessionID, interaction: interaction)
         await settle(host)
-        assertAtBottom(scroll, interaction: interaction)
+        assertAtBottom(scroll)
         window.setContentSize(CGSize(width: 360, height: 400))
         await settle(host)
-        assertAtBottom(scroll, interaction: interaction)
+        assertAtBottom(scroll)
 
         let document = try XCTUnwrap(scroll.documentView)
         let texts = descendants(host).compactMap { $0 as? AgentSelectableTextView }
@@ -616,29 +572,19 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
-    private func configure(_ anchor: AgentTranscriptScrollAnchor, scroll: NSScrollView, interaction: AgentTextInteraction) {
-        anchor.configure(sessionID: UUID(), interaction: interaction) {
-            guard let document = scroll.documentView else { return }
-            scroll.contentView.scroll(to: CGPoint(x: 0, y: max(0, document.frame.height - scroll.contentView.bounds.height)))
-        }
-    }
-
-    @MainActor
     private func descendants(_ view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap { descendants($0) }
     }
 
     @MainActor
     private func assertAtBottom(
-        _ scroll: NSScrollView, interaction: AgentTextInteraction, file: StaticString = #filePath, line: UInt = #line
+        _ scroll: NSScrollView, file: StaticString = #filePath, line: UInt = #line
     ) {
-        guard let document = scroll.documentView, let end = interaction.timelineEnd else {
-            XCTFail("Missing transcript document or bottom marker", file: file, line: line)
+        guard let document = scroll.documentView else {
+            XCTFail("Missing transcript document", file: file, line: line)
             return
         }
         XCTAssertTrue(scroll.contentView.bounds.minY.isFinite, file: file, line: line)
-        XCTAssertTrue(end.enclosingScrollView === scroll, "The bottom marker must remain attached to this transcript.",
-                      file: file, line: line)
-        XCTAssertEqual(scroll.documentVisibleRect.maxY, end.convert(end.bounds, to: document).maxY, accuracy: 1, file: file, line: line)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1, file: file, line: line)
     }
 }

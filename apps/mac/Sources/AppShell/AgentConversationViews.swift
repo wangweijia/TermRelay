@@ -1,11 +1,10 @@
 import SwiftUI
 
 struct AgentTranscript<Rows: View>: View {
-    private static var bottomID: String { "agent-timeline-bottom" }
-
     let sessionID: UUID
     var directory: URL? = nil
     let isRunning: Bool
+    let firstRowID: String?
     @ViewBuilder let rows: Rows
     @AppStorage("agentTranscriptAutoScroll") private var autoScroll = true
     @State private var textInteraction = AgentTextInteraction()
@@ -13,33 +12,23 @@ struct AgentTranscript<Rows: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        rows
-                        if isRunning { AgentTurnLoadingBubble().id("turn-loading-bubble") }
-                        // The scroll target must stay attached when lazy rows are recycled.
-                        AgentTranscriptBottomMarker().frame(height: 1).id(Self.bottomID)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(18)
-                    .background {
-                        AgentTranscriptScrollObserver(
-                            sessionID: sessionID, interaction: textInteraction, autoScroll: autoScroll,
-                            jumpID: jumpRequest?.sessionID == sessionID ? jumpRequest?.id : nil
-                        ) {
-                            var transaction = Transaction()
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) {
-                                proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                            }
-                        }
-                    }
+            ScrollView {
+                AgentTranscriptRows {
+                    rows
+                    if isRunning { AgentTurnLoadingBubble() }
                 }
-                .environment(\.agentTextInteraction, textInteraction)
-                .environment(\.agentLinkDirectory, directory)
-                .id(sessionID)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(18)
+                .background {
+                    AgentTranscriptScrollObserver(
+                        sessionID: sessionID, interaction: textInteraction, firstRowID: firstRowID, autoScroll: autoScroll,
+                        jumpID: jumpRequest?.sessionID == sessionID ? jumpRequest?.id : nil
+                    )
+                }
             }
+            .environment(\.agentTextInteraction, textInteraction)
+            .environment(\.agentLinkDirectory, directory)
+            .id(sessionID)
             Divider()
             HStack(spacing: 12) {
                 Toggle("自动滚动", isOn: $autoScroll)
@@ -65,19 +54,13 @@ struct AgentTranscript<Rows: View>: View {
     }
 }
 
-struct AgentTranscriptHistory<Items: RandomAccessCollection, Row: View>: View where Items.Element: Identifiable {
-    let items: Items
-    @ViewBuilder let row: (Items.Element) -> Row
+struct AgentTranscriptRows<Rows: View>: View {
+    @ViewBuilder let rows: Rows
 
     var body: some View {
-        let recentCount = 8
-        if items.count > recentCount {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                ForEach(items.dropLast(recentCount), content: row)
-            }
-        }
-        // Keep the live tail measured next to the bottom marker, independently of lazy history estimates.
-        ForEach(items.suffix(recentCount), content: row)
+        // The published timelines are bounded. Measure them once in order so streaming cannot move
+        // a row between stacks or make the viewport chase changing estimates of older row heights.
+        VStack(alignment: .leading, spacing: 12) { rows }
     }
 }
 

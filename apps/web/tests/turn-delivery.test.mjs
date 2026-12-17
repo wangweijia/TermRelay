@@ -75,6 +75,35 @@ test('an explicit protocol error immediately unlocks the correct submission', ()
   assert.equal(record.state, 'not_sent');
 });
 
+test('a completed Mac configuration ACK unlocks Codex effort changes without a refresh', (t) => {
+  const { relay, sent } = store();
+  const ids = [
+    'abcdef10-abcd-4abc-8abc-abcdefabcdef', 'abcdef11-abcd-4abc-8abc-abcdefabcdef',
+    'abcdef12-abcd-4abc-8abc-abcdefabcdef', 'abcdef13-abcd-4abc-8abc-abcdefabcdef',
+  ];
+  t.mock.method(window.crypto, 'randomUUID', () => ids.shift());
+  relay.setToolConfiguration('effort', 'high');
+  const first = { commandId: sent[0].commandId.toUpperCase() };
+
+  acknowledge(relay, first, 'accepted');
+  acknowledge(relay, first, 'completed', { deviceId: 'other-mac' });
+  acknowledge(relay, first, 'completed', { sessionId: 'other-session' });
+  acknowledge(relay, first, 'completed', { commandId: 'abcdef00-abcd-4abc-8abc-abcdefabcdef' });
+  assert.ok(relay.pendingConfigurations.session);
+  assert.equal(sent.length, 1);
+
+  acknowledge(relay, first, 'completed');
+  assert.equal(relay.pendingConfigurations.session, undefined);
+  relay.setToolConfiguration('effort', 'medium');
+  assert.deepEqual(sent[1].payload, { id: 'effort', value: 'medium' });
+
+  acknowledge(relay, first, 'completed');
+  assert.equal(relay.pendingConfigurations.session.commandId, sent[1].commandId);
+  acknowledge(relay, { commandId: sent[1].commandId.toUpperCase() }, 'rejected');
+  assert.equal(relay.pendingConfigurations.session, undefined);
+  assert.match(relay.error, /rejected/);
+});
+
 // Render only setup into an in-memory Vue host: exercise the actual composer watchers
 // without depending on a browser layout engine or starting a provider.
 const renderer = createRenderer({ insert() {}, remove() {}, createElement: () => ({}), createText: () => ({}), createComment: () => ({}), setText() {}, setElementText() {}, parentNode: () => null, nextSibling: () => null, patchProp() {} });

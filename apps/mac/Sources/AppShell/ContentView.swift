@@ -569,7 +569,8 @@ private struct StructuredAgentSessionView: View {
     }
 
     private var conversation: some View {
-        VStack(spacing: 0) {
+        let timeline = visibleTimeline
+        return VStack(spacing: 0) {
             if let failure = session.failureMessage {
                 Label(failure, systemImage: "xmark.octagon")
                     .foregroundStyle(.red)
@@ -577,12 +578,13 @@ private struct StructuredAgentSessionView: View {
                     .padding()
             }
 
-            AgentTranscript(sessionID: session.id, directory: session.directory, isRunning: session.state == .running) {
-                AgentTranscriptHistory(items: visibleTimeline) { item in
+            AgentTranscript(sessionID: session.id, directory: session.directory, isRunning: session.state == .running,
+                            firstRowID: timeline.first?.id) {
+                ForEach(timeline) { item in
                     AgentTimelineRow(item: item, sessionID: session.id) { input in
                         LocalAgentUserInputCard(value: input, session: session)
                     }
-                    .id(item.id)
+                    .background { AgentTranscriptReadingRow() }
                 }
             }
 

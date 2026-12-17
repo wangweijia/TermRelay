@@ -1,30 +1,34 @@
 import AppKit
 import SwiftUI
 
-struct AgentTranscriptBottomMarker: NSViewRepresentable {
+struct AgentTranscriptReadingRow: NSViewRepresentable {
+    final class Marker: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
     @Environment(\.agentTextInteraction) private var interaction
 
-    func makeNSView(context: Context) -> NSView { NSView(frame: .zero) }
+    func makeNSView(context: Context) -> Marker { Marker() }
 
-    func updateNSView(_ view: NSView, context: Context) {
-        interaction?.timelineEnd = view
+    func updateNSView(_ view: Marker, context: Context) {
+        interaction?.transcriptRows.add(view)
     }
 }
 
 struct AgentTranscriptScrollObserver: NSViewRepresentable {
     let sessionID: UUID
     let interaction: AgentTextInteraction
+    let firstRowID: String?
     var autoScroll = true
     var jumpID: UUID? = nil
-    let scrollToEnd: () -> Void
 
     func makeNSView(context: Context) -> AgentTranscriptScrollAnchor {
         AgentTranscriptScrollAnchor(frame: .zero)
     }
 
     func updateNSView(_ view: AgentTranscriptScrollAnchor, context: Context) {
-        view.configure(sessionID: sessionID, interaction: interaction, autoScroll: autoScroll,
-                       jumpID: jumpID, scrollToEnd: scrollToEnd)
+        view.configure(sessionID: sessionID, interaction: interaction, firstRowID: firstRowID,
+                       autoScroll: autoScroll, jumpID: jumpID)
     }
 
     static func dismantleNSView(_ view: AgentTranscriptScrollAnchor, coordinator: ()) {
@@ -36,8 +40,12 @@ struct AgentTranscriptScrollObserver: NSViewRepresentable {
 final class AgentTranscriptScrollAnchor: NSView {
     private struct FollowLayout: Equatable {
         let documentBounds: NSRect
-        let end: NSRect
         let viewportSize: NSSize
+    }
+
+    private struct ReadingRow {
+        weak var view: NSView?
+        let offset: CGFloat
     }
 
     private weak var scrollView: NSScrollView?
@@ -46,15 +54,15 @@ final class AgentTranscriptScrollAnchor: NSView {
     private var sessionID: UUID?
     private var followScheduled = false
     private var isUserScrolling = false
-    private var scrollToEnd: (() -> Void)?
     private var isStopped = false
     private var viewportSize: NSSize?
     private var lastFollowLayout: FollowLayout?
-    private var requestedLayout: FollowLayout?
-    private var followAttempts = 0
     private var autoScroll = true
     private var jumpID: UUID?
     private var jumpPending = false
+    private var firstRowID: String?
+    private var readingRows: [ReadingRow] = []
+    private var recordedFirstRowID: String?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -72,21 +80,23 @@ final class AgentTranscriptScrollAnchor: NSView {
         if superview != nil { scheduleFollow() }
     }
 
-    func configure(sessionID: UUID, interaction: AgentTextInteraction, autoScroll: Bool = true,
-                   jumpID: UUID? = nil, scrollToEnd: @escaping () -> Void) {
+    func configure(sessionID: UUID, interaction: AgentTextInteraction, firstRowID: String? = nil, autoScroll: Bool = true,
+                   jumpID: UUID? = nil) {
         isStopped = false
         let newJump = jumpID != nil && self.jumpID != jumpID
         if self.sessionID != sessionID {
             self.sessionID = sessionID
             jumpPending = false
-            resetFollowLayout()
+            lastFollowLayout = nil
+            readingRows.removeAll()
         }
-        if newJump || (!self.autoScroll && autoScroll) { resetFollowLayout() }
+        if self.autoScroll != autoScroll { readingRows.removeAll() }
+        if newJump || (!self.autoScroll && autoScroll) { lastFollowLayout = nil }
         if newJump { jumpPending = true }
         self.autoScroll = autoScroll
+        self.firstRowID = firstRowID
         self.jumpID = jumpID
         self.interaction = interaction
-        self.scrollToEnd = scrollToEnd
         scheduleFollow()
     }
 
@@ -119,19 +129,13 @@ final class AgentTranscriptScrollAnchor: NSView {
         observedDocument = nil
         isUserScrolling = false
         viewportSize = nil
-        resetFollowLayout()
-    }
-
-    private func resetFollowLayout() {
         lastFollowLayout = nil
-        requestedLayout = nil
-        followAttempts = 0
+        readingRows.removeAll()
     }
 
     func stopObserving() {
         isStopped = true
         detach()
-        scrollToEnd = nil
         jumpPending = false
     }
 
@@ -140,25 +144,19 @@ final class AgentTranscriptScrollAnchor: NSView {
     }
 
     @objc private func boundsChanged(_ notification: Notification) {
-        guard let size = scrollView?.contentView.bounds.size, size != viewportSize else { return }
+        guard let size = scrollView?.contentView.bounds.size, size != viewportSize || !autoScroll else { return }
         viewportSize = size
         scheduleFollow()
     }
 
     @objc private func userScrollStarted(_ notification: Notification) {
         isUserScrolling = true
+        readingRows.removeAll()
     }
 
     @objc private func userScrollEnded(_ notification: Notification) {
         isUserScrolling = false
         scheduleFollow()
-    }
-
-    private func endRect(in document: NSView, scrollView: NSScrollView) -> NSRect {
-        if let marker = interaction?.timelineEnd, marker.enclosingScrollView === scrollView {
-            return marker.convert(marker.bounds, to: document)
-        }
-        return document.bounds
     }
 
     private func scheduleFollow() {
@@ -176,36 +174,56 @@ final class AgentTranscriptScrollAnchor: NSView {
     }
 
     func scrollToEndIfNeeded() {
-        guard !isUserScrolling, jumpPending || (autoScroll && interaction?.preventsAutomaticScroll != true),
-              let scrollView, let document = scrollView.documentView else { return }
+        guard !isUserScrolling, let scrollView, let document = scrollView.documentView else { return }
+        if !autoScroll && !jumpPending {
+            preserveReadingPosition(in: scrollView, document: document)
+            return
+        }
+        guard jumpPending || interaction?.preventsAutomaticScroll != true else { return }
         scrollView.layoutSubtreeIfNeeded()
         let clip = scrollView.contentView
-        let end = endRect(in: document, scrollView: scrollView)
-        let layout = FollowLayout(documentBounds: document.bounds, end: end, viewportSize: clip.bounds.size)
+        let layout = FollowLayout(documentBounds: document.bounds, viewportSize: clip.bounds.size)
         // A changed scroll origin alone is not new content; leave native rebound scrolling alone.
         guard layout != lastFollowLayout else { return }
+        lastFollowLayout = layout
+        jumpPending = false
+        readingRows.removeAll()
         let y = document.isFlipped
-            ? max(document.bounds.minY, end.maxY - clip.bounds.height)
-            : max(document.bounds.minY, end.minY)
-        guard abs(clip.bounds.minY - y) > 0.5 else {
-            lastFollowLayout = layout
-            requestedLayout = nil
-            followAttempts = 0
-            jumpPending = false
+            ? max(document.bounds.minY, document.bounds.maxY - clip.bounds.height)
+            : document.bounds.minY
+        moveViewport(in: scrollView, to: y)
+    }
+
+    private func preserveReadingPosition(in scrollView: NSScrollView, document: NSView) {
+        guard let firstRowID, document.isFlipped, let interaction else {
+            readingRows.removeAll()
             return
         }
-        if requestedLayout != layout {
-            requestedLayout = layout
-            followAttempts = 0
+        if recordedFirstRowID != firstRowID {
+            scrollView.layoutSubtreeIfNeeded()
+            // A bounded timeline can evict leading rows. Keep a surviving visible row at the same offset.
+            for row in readingRows {
+                guard let view = row.view, view.isDescendant(of: document), !view.bounds.isEmpty else { continue }
+                let y = view.convert(view.bounds, to: document).minY - row.offset
+                let limit = max(document.bounds.minY, document.bounds.maxY - scrollView.contentView.bounds.height)
+                moveViewport(in: scrollView, to: min(max(document.bounds.minY, y), limit))
+                break
+            }
         }
-        // Retry deferred lazy-layout scrolls without spinning on an unchanged estimate.
-        guard followAttempts < 3 else {
-            jumpPending = false
-            return
-        }
-        followAttempts += 1
-        // SwiftUI must perform the scroll so LazyVStack also updates its realized rows.
-        scrollToEnd?()
-        scheduleFollow()
+        recordedFirstRowID = firstRowID
+        let visible = scrollView.documentVisibleRect
+        readingRows = interaction.transcriptRows.allObjects.compactMap { view in
+            guard view.isDescendant(of: document) else { return nil }
+            let frame = view.convert(view.bounds, to: document)
+            guard frame.intersects(visible) else { return nil }
+            return ReadingRow(view: view, offset: frame.minY - visible.minY)
+        }.sorted { $0.offset < $1.offset }
+    }
+
+    private func moveViewport(in scrollView: NSScrollView, to y: CGFloat) {
+        let clip = scrollView.contentView
+        guard abs(clip.bounds.minY - y) > 0.5 else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scrollView.reflectScrolledClipView(clip)
     }
 }

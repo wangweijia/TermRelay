@@ -293,7 +293,7 @@ enum AgentRichText {
 final class AgentTextInteraction {
     weak var owner: AgentSelectableTextView?
     weak var outputBeingRead: AgentCommandOutputScrollView?
-    weak var timelineEnd: NSView?
+    let transcriptRows = NSHashTable<NSView>.weakObjects()
 
     var preventsAutomaticScroll: Bool {
         let selecting = owner.map { $0.isSelecting || $0.selectedRange().length > 0 } ?? false
@@ -369,7 +369,7 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
     private var ownedStorage: NSTextStorage?
     private let measurementLayout = NSLayoutManager()
     private let measurementContainer = NSTextContainer()
-    private var cachedMeasurement: (width: CGFloat, limit: CGFloat, size: CGSize)?
+    private var cachedMeasurements: [(width: CGFloat, limit: CGFloat, size: CGSize)] = []
 
     override init(frame frameRect: NSRect, textContainer container: NSTextContainer? = nil) {
         let textContainer: NSTextContainer
@@ -473,7 +473,7 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
             storage.append(AgentRichText.render(suffix, markdown: false, style: style))
             self.source = text
             setSelectedRange(selection)
-            cachedMeasurement = nil
+            cachedMeasurements.removeAll(keepingCapacity: true)
             invalidateIntrinsicContentSize()
             return
         }
@@ -508,7 +508,7 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
         let preserved = Self.preservedSelection(selection, replacing: replaced, insertedLength: inserted.length)
         setSelectedRange(NSRange(location: min(preserved.location, new.length),
                                  length: min(preserved.length, max(0, new.length - preserved.location))))
-        cachedMeasurement = nil
+        cachedMeasurements.removeAll(keepingCapacity: true)
         invalidateIntrinsicContentSize()
     }
 
@@ -524,8 +524,8 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
     func contentSize(for proposedWidth: CGFloat, maximumHeight: CGFloat = .greatestFiniteMagnitude) -> CGSize {
         let width = proposedWidth.isFinite ? max(0, proposedWidth) : (bounds.width > 0 ? bounds.width : 400)
         guard width > 0 else { return .zero }
-        if let cachedMeasurement, cachedMeasurement.width == width, cachedMeasurement.limit == maximumHeight {
-            return cachedMeasurement.size
+        if let cached = cachedMeasurements.first(where: { $0.width == width && $0.limit == maximumHeight }) {
+            return cached.size
         }
         // SwiftUI probes multiple sizes. Measuring must not resize the live text view or its container.
         measurementContainer.containerSize = CGSize(width: width, height: maximumHeight)
@@ -535,7 +535,8 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
         let overflows = NSMaxRange(characters) < (textStorage?.length ?? 0)
         let height = overflows ? maximumHeight : min(maximumHeight, ceil(measurementLayout.usedRect(for: measurementContainer).height))
         let size = CGSize(width: width, height: height)
-        cachedMeasurement = (width, maximumHeight, size)
+        if cachedMeasurements.count == 4 { cachedMeasurements.removeFirst() }
+        cachedMeasurements.append((width, maximumHeight, size))
         return size
     }
 }

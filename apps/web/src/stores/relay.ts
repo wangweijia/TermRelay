@@ -615,20 +615,21 @@ export const useRelayStore = defineStore('relay', {
         }
         if (envelope.type === 'command.ack') {
           const payload = envelope.payload as unknown as CommandAckPayload;
+          const commandId = payload.commandId.toLowerCase();
+          const envelopeCommandId = envelope.commandId?.toLowerCase();
           const sessionId = envelope.sessionId;
           const configuration = sessionId ? this.pendingConfigurations[sessionId] : undefined;
-          if (sessionId && configuration?.commandId === payload.commandId
+          if (sessionId && configuration?.commandId === commandId && envelopeCommandId === commandId
             && configuration.deviceId === envelope.deviceId && payload.status !== 'accepted') {
             this.flushRealtimeEvents();
             delete this.pendingConfigurations[sessionId];
           }
-          const receipt = this.turnReceipts[payload.commandId.toLowerCase()];
-          if (receipt && (envelope.commandId?.toLowerCase() !== receipt.commandId || envelope.deviceId !== receipt.deviceId || envelope.sessionId !== receipt.sessionId)) return;
+          const turn = this.turnReceipts[commandId];
+          if (turn && (envelopeCommandId !== turn.commandId || envelope.deviceId !== turn.deviceId || sessionId !== turn.sessionId)) return;
           this.commandStatus = `命令 ${shortId(payload.commandId)}：${payload.status}`;
           if (payload.status === 'failed' || payload.status === 'rejected') {
             this.error = payload.message ?? `命令执行失败 (${payload.errorCode ?? payload.status})`;
           }
-          const turn = this.turnReceipts[payload.commandId.toLowerCase()];
           if (turn) {
             applyTurnAck(turn, envelope.deviceId, envelope.sessionId, payload);
             this.persistTurnReceipts();
