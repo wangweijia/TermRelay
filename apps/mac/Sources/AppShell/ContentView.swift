@@ -578,7 +578,7 @@ private struct StructuredAgentSessionView: View {
             }
 
             AgentTranscript(sessionID: session.id, directory: session.directory, isRunning: session.state == .running) {
-                ForEach(visibleTimeline) { item in
+                AgentTranscriptHistory(items: visibleTimeline) { item in
                     AgentTimelineRow(item: item, sessionID: session.id) { input in
                         LocalAgentUserInputCard(value: input, session: session)
                     }

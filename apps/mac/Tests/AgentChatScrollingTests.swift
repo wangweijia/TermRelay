@@ -18,27 +18,26 @@ private struct ScrollTestTranscript: View {
     let sessionID: UUID
     let interaction: AgentTextInteraction
     var showsLoading = false
+    var autoScroll = true
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(messages) { message in
-                            if message.isCommand {
-                                AgentCommandOutputView(text: message.text)
-                            } else {
-                                AgentMarkdownView(text: message.text)
-                            }
+                    AgentTranscriptHistory(items: messages) { message in
+                        if message.isCommand {
+                            AgentCommandOutputView(text: message.text)
+                        } else {
+                            AgentMarkdownView(text: message.text)
                         }
-                        if showsLoading { Text("正在处理…").id("loading") }
                     }
+                    if showsLoading { AgentTurnLoadingBubble().id("loading") }
                     AgentTranscriptBottomMarker().frame(height: 1).id("bottom")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(18)
                 .background {
-                    AgentTranscriptScrollObserver(sessionID: sessionID, interaction: interaction) {
+                    AgentTranscriptScrollObserver(sessionID: sessionID, interaction: interaction, autoScroll: autoScroll) {
                         var transaction = Transaction()
                         transaction.disablesAnimations = true
                         withTransaction(transaction) {
@@ -63,7 +62,7 @@ final class AgentChatScrollingTests: XCTestCase {
             ))
         }
         func transcript(running: Bool) -> some View {
-            AgentTranscript(sessionID: sessionID, isRunning: running, eagerlyLayoutRows: true) {
+            AgentTranscript(sessionID: sessionID, isRunning: running) {
                 ForEach(messages) { message in
                     AgentMessageBubble(
                         message: AgentMessageViewState(id: String(message.id), role: message.id < 32 ? .assistant : .user,
@@ -89,7 +88,7 @@ final class AgentChatScrollingTests: XCTestCase {
             XCTAssertTrue(visible.contains { prefixMatch ? $0.string.hasPrefix(expected) : $0.string == expected }, """
                 \(expected) must be visible after replacing the snapshot, without manual scrolling.
                 viewport=\(scroll.documentVisibleRect), document=\(String(describing: scroll.documentView?.bounds)), \
-                following=\(anchor.followsEnd), realized=\(texts.map { $0.string.prefix(20) }), \
+                realized=\(texts.map { $0.string.prefix(20) }), \
                 visible=\(visible.map { $0.string.prefix(20) })
                 """, line: line)
         }
@@ -109,25 +108,68 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
-    func testUserScrollCancelsPendingDeferredFollow() async {
+    func testDisablingAutoScrollCancelsPendingDeferredFollow() async {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
         scroll.documentView = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
         let anchor = AgentTranscriptScrollAnchor(frame: .zero)
         let interaction = AgentTextInteraction()
+        let sessionID = UUID()
         var requests = 0
-        anchor.configure(sessionID: UUID(), interaction: interaction) {
+        anchor.configure(sessionID: sessionID, interaction: interaction) {
             requests += 1
-            NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
             scroll.contentView.scroll(to: CGPoint(x: 0, y: 100))
-            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
-            NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+            anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false) {
+                XCTFail("Disabling auto-scroll must stop the pending retry.")
+            }
         }
         anchor.attach(to: scroll)
         defer { anchor.stopObserving() }
         await settle(scroll)
         XCTAssertEqual(requests, 1)
-        XCTAssertFalse(anchor.followsEnd)
         XCTAssertEqual(scroll.contentView.bounds.minY, 100, accuracy: 1)
+    }
+
+    @MainActor
+    func testJumpToEndIsOneShotWhileAutoScrollIsOff() async {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+        let document = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
+        scroll.documentView = document
+        let anchor = AgentTranscriptScrollAnchor(frame: .zero)
+        let interaction = AgentTextInteraction()
+        let sessionID = UUID()
+        let jumpID = UUID()
+        var requests = 0
+        func scrollToEnd() {
+            requests += 1
+            // Simulate SwiftUI deferring the first attempt while laying out the lazy rows.
+            if requests > 1 {
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: document.bounds.maxY - scroll.contentSize.height))
+            }
+        }
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false, scrollToEnd: scrollToEnd)
+        anchor.attach(to: scroll)
+        defer { anchor.stopObserving() }
+        await settle(scroll)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
+        XCTAssertEqual(requests, 0)
+
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false,
+                         jumpID: jumpID, scrollToEnd: scrollToEnd)
+        await settle(scroll)
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, 4_000, accuracy: 1)
+
+        document.setFrameSize(CGSize(width: 400, height: 6_000))
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: false,
+                         jumpID: jumpID, scrollToEnd: scrollToEnd)
+        await settle(scroll)
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, 4_000, accuracy: 1)
+
+        anchor.configure(sessionID: sessionID, interaction: interaction, autoScroll: true,
+                         jumpID: jumpID, scrollToEnd: scrollToEnd)
+        await settle(scroll)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, 6_000, accuracy: 1)
     }
 
     @MainActor
@@ -206,20 +248,24 @@ final class AgentChatScrollingTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 await Task.yield()
             }
-            host.rootView = ScrollTestTranscript(messages: messages, sessionID: sessionID, interaction: interaction)
-            await settle(host)
-            let answer = try XCTUnwrap(descendants(host).compactMap { $0 as? AgentSelectableTextView }.first {
-                $0.string.hasPrefix("Round \(round)\n")
-            })
-            let manager = try XCTUnwrap(answer.layoutManager)
-            let container = try XCTUnwrap(answer.textContainer)
-            manager.ensureLayout(for: container)
-            let characters = NSRange(location: (answer.string as NSString).length - 1, length: 1)
-            let glyphs = manager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
-            let line = manager.boundingRect(forGlyphRange: glyphs, in: container)
-            XCTAssertTrue(answer.convert(line, to: scroll.documentView).intersects(scroll.documentVisibleRect),
-                          "New content must be rendered in the viewport without a user scroll, round \(round).")
-            assertAtBottom(scroll, interaction: interaction)
+            for showsLoading in [true, false] {
+                host.rootView = ScrollTestTranscript(
+                    messages: messages, sessionID: sessionID, interaction: interaction, showsLoading: showsLoading
+                )
+                await settle(host)
+                let realized = descendants(host).compactMap { $0 as? AgentSelectableTextView }
+                XCTAssertLessThan(realized.count, messages.count, "The history should still render lazily.")
+                let answer = try XCTUnwrap(realized.first { $0.string.hasPrefix("Round \(round)\n") })
+                let manager = try XCTUnwrap(answer.layoutManager)
+                let container = try XCTUnwrap(answer.textContainer)
+                manager.ensureLayout(for: container)
+                let characters = NSRange(location: (answer.string as NSString).length - 1, length: 1)
+                let glyphs = manager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+                let line = manager.boundingRect(forGlyphRange: glyphs, in: container)
+                XCTAssertTrue(answer.convert(line, to: scroll.documentView).intersects(scroll.documentVisibleRect),
+                              "The latest streamed line must be visible, round \(round), loading: \(showsLoading).")
+                assertAtBottom(scroll, interaction: interaction)
+            }
         }
     }
 
@@ -315,7 +361,7 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
-    func testTranscriptDoesNotPullReaderOrTextSelectionToBottom() async {
+    func testAutoScrollPreservesTextSelection() async {
         let interaction = AgentTextInteraction()
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
         let document = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
@@ -324,14 +370,10 @@ final class AgentChatScrollingTests: XCTestCase {
         configure(anchor, scroll: scroll, interaction: interaction)
         anchor.attach(to: scroll)
         anchor.scrollToEndIfNeeded()
-        scroll.contentView.scroll(to: CGPoint(x: 0, y: 100))
-        anchor.recordUserScroll()
         document.setFrameSize(CGSize(width: 400, height: 5_000))
         anchor.scrollToEndIfNeeded()
-        XCTAssertEqual(scroll.contentView.bounds.minY, 100, accuracy: 1)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, 5_000, accuracy: 1)
 
-        scroll.contentView.scroll(to: CGPoint(x: 0, y: 4_600))
-        anchor.recordUserScroll()
         let text = AgentSelectableTextView(frame: .zero)
         text.interaction = interaction
         text.update(text: "selected text", markdown: false, style: .body)
@@ -345,22 +387,27 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
-    func testTranscriptRecognizesNativeLiveScrollNotifications() async {
+    func testAutoScrollResumesOnNewContentAfterReadingEarlierMessages() async {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
-        scroll.documentView = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
+        let document = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
+        scroll.documentView = document
         let interaction = AgentTextInteraction()
         let anchor = AgentTranscriptScrollAnchor(frame: .zero)
         configure(anchor, scroll: scroll, interaction: interaction)
         anchor.attach(to: scroll)
-        anchor.scrollToEndIfNeeded()
+        defer { anchor.stopObserving() }
+        await settle(scroll)
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         scroll.contentView.scroll(to: CGPoint(x: 0, y: 3_000))
-        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
-        XCTAssertLessThan(scroll.contentView.bounds.minY, 3_600)
-        XCTAssertFalse(anchor.followsEnd)
         anchor.scrollToEndIfNeeded()
-        XCTAssertLessThan(scroll.contentView.bounds.minY, 3_600)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 3_000, accuracy: 1)
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        await settle(scroll)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 3_000, accuracy: 1)
+
+        document.setFrameSize(CGSize(width: 400, height: 5_000))
+        await settle(scroll)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, 5_000, accuracy: 1)
     }
 
     @MainActor
@@ -382,9 +429,7 @@ final class AgentChatScrollingTests: XCTestCase {
 
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         scroll.contentView.setBoundsOrigin(CGPoint(x: 0, y: 3_640))
-        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
-        XCTAssertTrue(anchor.followsEnd)
         await settle(scroll)
         XCTAssertEqual(corrections, 1, "Native rubber-banding must not trigger another scrollTo.")
 
@@ -481,15 +526,17 @@ final class AgentChatScrollingTests: XCTestCase {
         await settle(host)
         let anchor = try XCTUnwrap(descendants(host).compactMap { $0 as? AgentTranscriptScrollAnchor }.first)
         let scroll = try XCTUnwrap(anchor.enclosingScrollView)
-        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        host.rootView = ScrollTestTranscript(
+            messages: messages, sessionID: sessionID, interaction: interaction, autoScroll: false
+        )
+        await settle(host)
         scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.contentView.bounds.minY - 600))
-        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
-        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
-        XCTAssertFalse(anchor.followsEnd)
         await settle(host)
 
         messages[messages.count - 1].text = "Short final answer"
-        host.rootView = ScrollTestTranscript(messages: messages, sessionID: sessionID, interaction: interaction)
+        host.rootView = ScrollTestTranscript(
+            messages: messages, sessionID: sessionID, interaction: interaction, autoScroll: false
+        )
         await settle(host)
         let document = try XCTUnwrap(scroll.documentView)
         XCTAssertLessThanOrEqual(scroll.contentView.bounds.maxY, document.bounds.maxY + 1)

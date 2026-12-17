@@ -6,44 +6,78 @@ struct AgentTranscript<Rows: View>: View {
     let sessionID: UUID
     var directory: URL? = nil
     let isRunning: Bool
-    var eagerlyLayoutRows = false
     @ViewBuilder let rows: Rows
+    @AppStorage("agentTranscriptAutoScroll") private var autoScroll = true
     @State private var textInteraction = AgentTextInteraction()
+    @State private var jumpRequest: (sessionID: UUID, id: UUID)?
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if eagerlyLayoutRows {
-                        VStack(alignment: .leading, spacing: 12) { timelineRows }
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 12) { timelineRows }
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        rows
+                        if isRunning { AgentTurnLoadingBubble().id("turn-loading-bubble") }
+                        // The scroll target must stay attached when lazy rows are recycled.
+                        AgentTranscriptBottomMarker().frame(height: 1).id(Self.bottomID)
                     }
-                    // The scroll target must stay attached when lazy rows are recycled.
-                    AgentTranscriptBottomMarker().frame(height: 1).id(Self.bottomID)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
-                .background {
-                    AgentTranscriptScrollObserver(sessionID: sessionID, interaction: textInteraction) {
-                        var transaction = Transaction()
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) {
-                            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .background {
+                        AgentTranscriptScrollObserver(
+                            sessionID: sessionID, interaction: textInteraction, autoScroll: autoScroll,
+                            jumpID: jumpRequest?.sessionID == sessionID ? jumpRequest?.id : nil
+                        ) {
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                            }
                         }
                     }
                 }
+                .environment(\.agentTextInteraction, textInteraction)
+                .environment(\.agentLinkDirectory, directory)
+                .id(sessionID)
             }
-            .environment(\.agentTextInteraction, textInteraction)
-            .environment(\.agentLinkDirectory, directory)
-            .id(sessionID)
+            Divider()
+            HStack(spacing: 12) {
+                Toggle("自动滚动", isOn: $autoScroll)
+                    .toggleStyle(.checkbox)
+                    .help("有新内容时自动滚动到会话末尾")
+                Button {
+                    jumpRequest = (sessionID, UUID())
+                } label: {
+                    Label("跳到末尾", systemImage: "arrow.down.to.line")
+                        .labelStyle(.iconOnly)
+                }
+                .help("跳到末尾")
+            }
+            .font(.caption)
+            .controlSize(.small)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 5)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
+        .onChange(of: sessionID) { jumpRequest = nil }
         .background(Color(nsColor: .textBackgroundColor))
     }
+}
 
-    @ViewBuilder private var timelineRows: some View {
-        rows
-        if isRunning { AgentTurnLoadingBubble().id("turn-loading-bubble") }
+struct AgentTranscriptHistory<Items: RandomAccessCollection, Row: View>: View where Items.Element: Identifiable {
+    let items: Items
+    @ViewBuilder let row: (Items.Element) -> Row
+
+    var body: some View {
+        let recentCount = 8
+        if items.count > recentCount {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(items.dropLast(recentCount), content: row)
+            }
+        }
+        // Keep the live tail measured next to the bottom marker, independently of lazy history estimates.
+        ForEach(items.suffix(recentCount), content: row)
     }
 }
 
