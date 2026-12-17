@@ -250,14 +250,29 @@ private struct ActiveSessionSidebarRow: View {
     }
 }
 
-private struct SessionSidebarRowContent: View {
-    let session: ManagedSession
+struct SessionSidebarRowContent: View {
     let title: String
+    let toolKey: String
     let status: SessionDisplayStatus
+    var project: String?
+    var help: String
+
+    init(session: ManagedSession, title: String, status: SessionDisplayStatus) {
+        self.init(title: title, toolKey: session.toolID, status: status, project: session.projectID,
+                  help: session.projectID != nil ? "项目调用：\(session.displayName)" : session.directory.path)
+    }
+
+    init(title: String, toolKey: String, status: SessionDisplayStatus, project: String? = nil, help: String? = nil) {
+        self.title = title
+        self.toolKey = toolKey
+        self.status = status
+        self.project = project
+        self.help = help ?? title
+    }
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: BuiltInTool(rawValue: session.toolID)?.iconName ?? "terminal")
+            Image(systemName: BuiltInTool(rawValue: toolKey)?.iconName ?? "terminal")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(status.color)
                 .frame(width: 24, height: 24)
@@ -268,7 +283,7 @@ private struct SessionSidebarRowContent: View {
                 Text(title)
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
-                if let project = session.projectID {
+                if let project {
                     Text("\(project) · 对话")
                         .font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -288,11 +303,11 @@ private struct SessionSidebarRowContent: View {
             }
         }
         .padding(.vertical, 3)
-        .help(session.projectID != nil ? "项目调用：\(session.displayName)" : session.directory.path)
+        .help(help)
     }
 
     private var toolName: String {
-        BuiltInTool(rawValue: session.toolID)?.displayName ?? session.toolID
+        BuiltInTool(rawValue: toolKey)?.displayName ?? toolKey
     }
 }
 

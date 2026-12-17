@@ -92,7 +92,7 @@ actor MacPeerConnection {
         guard let dial, let active = connections[dial.id], isReady(dial.id) else { return false }
         do {
             let data = try JSONEncoder().encode(request)
-            guard data.count <= 52 * 1_024 else { return false }
+            guard data.count <= peerRequestByteLimit else { return false }
             try Self.write("M", String(decoding: data, as: UTF8.self), to: active.input)
             return true
         } catch { close(active.id); return false }
@@ -220,7 +220,7 @@ actor MacPeerConnection {
                 try Self.write("M", "pong:" + nonce, to: active.input)
                 return true
             }
-            guard isReady(id), text.utf8.count <= 52 * 1_024 else { return false }
+            guard isReady(id), text.utf8.count <= peerRequestByteLimit else { return false }
             let data = Data(text.utf8)
             let response: Data
             if let request = try? JSONDecoder().decode(PeerReadRequest.self, from: data),

@@ -1,5 +1,7 @@
 import Foundation
 
+let peerRequestByteLimit = 52 * 1_024
+
 struct PeerReadRequest: Codable, Sendable {
     let type: String
     let requestId: UUID
@@ -7,6 +9,8 @@ struct PeerReadRequest: Codable, Sendable {
 }
 
 struct PeerCommandRequest: Codable, Sendable {
+    static let promptByteLimit = 48 * 1_024
+
     let type: String
     let sessionId: UUID
     let commandId: UUID
@@ -16,6 +20,12 @@ struct PeerCommandRequest: Codable, Sendable {
     var approvalId: String?
     var turnId: String?
     var decision: String?
+
+    var promptFits: Bool {
+        guard let text, text.utf8.count <= Self.promptByteLimit,
+              let frame = try? JSONEncoder().encode(self) else { return false }
+        return frame.count <= peerRequestByteLimit
+    }
 }
 
 struct PeerCommandAcknowledgement: Codable, Sendable {
@@ -29,6 +39,8 @@ struct PeerCommandAcknowledgement: Codable, Sendable {
 struct PeerSessionSummary: Codable, Identifiable, Sendable {
     let id: UUID
     let name: String
+    var toolKey: String? = nil
+    var state: String? = nil
 }
 
 struct PeerConversation: Codable, Sendable {
@@ -56,6 +68,7 @@ struct PeerConversation: Codable, Sendable {
     let sessionId: UUID
     let ready: Bool
     let activeTurnId: String?
+    var state: String? = nil
     private(set) var messages: [Message]
     let options: [Option]
     let approvals: [Approval]

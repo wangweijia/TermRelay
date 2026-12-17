@@ -284,10 +284,7 @@ private struct ApprovalToastEntry: Identifiable {
 
 private struct ApprovalToastCenter: View {
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var peerWorkbench: PeerWorkbench
-    @State private var showsRemote = false
     @Binding var selectedSessionID: UUID?
-    @State private var isExpanded = true
 
     private var entries: [ApprovalToastEntry] {
         appModel.pendingApprovals.bySession.flatMap { sessionID, requests -> [ApprovalToastEntry] in
@@ -305,49 +302,16 @@ private struct ApprovalToastCenter: View {
     }
 
     var body: some View {
-        Group {
-            if !entries.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Button {
-                        isExpanded.toggle()
-                    } label: {
-                        HStack {
-                            Label("待审批 \(entries.count)", systemImage: "checkmark.shield")
-                                .font(.headline)
-                            Spacer()
-                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isExpanded ? "收起待审批消息" : "展开待审批消息")
-
-                    if isExpanded {
-                        ScrollView {
-                            LazyVStack(spacing: 8) {
-                                ForEach(entries) { entry in
-                                    AgentApprovalToast(
-                                        request: entry.request,
-                                        session: entry.session,
-                                        sessionName: entry.sessionName,
-                                        showSession: { selectedSessionID = entry.session.id }
-                                    )
-                                    .id(entry.id)
-                                }
-                            }
-                        }
-                        .frame(maxHeight: 460)
-                    }
-                }
-                .padding(10)
-                .frame(width: 380)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).stroke(.separator) }
-                .shadow(radius: 12, y: 5)
+        AgentApprovalPanel(ids: entries.map(\.id)) {
+            ForEach(entries) { entry in
+                AgentApprovalToast(
+                    request: entry.request,
+                    session: entry.session,
+                    sessionName: entry.sessionName,
+                    showSession: { selectedSessionID = entry.session.id }
+                )
+                .id(entry.id)
             }
-        }
-        .onChange(of: entries.map(\.id)) { old, new in
-            if !Set(new).isSubset(of: Set(old)) { isExpanded = true }
         }
     }
 }
@@ -425,17 +389,12 @@ private struct CopilotHistoryView: View {
 }
 
 private struct StructuredAgentSessionView: View {
-    private static let timelineBottomID = "structured-agent-timeline-bottom"
-
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var peerWorkbench: PeerWorkbench
-    @State private var showsRemote = false
     @ObservedObject var session: LocalStructuredAgentSession
     let displayName: String
     let isGitOpen: Bool
     let toggleGit: () -> Void
     @State private var configurationError: String?
-    @State private var textInteraction = AgentTextInteraction()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -472,69 +431,43 @@ private struct StructuredAgentSessionView: View {
                     .padding()
             }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(visibleTimeline) { item in
-                                AgentTimelineRow(item: item, session: session)
-                                    .id(item.id)
-                            }
-                            if session.state == .running {
-                                AgentTurnLoadingBubble()
-                                    .id("turn-loading-bubble")
-                            }
-                        }
-                        // The scroll target must stay attached when lazy rows are recycled.
-                        AgentTranscriptBottomMarker().frame(height: 1).id(Self.timelineBottomID)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(18)
-                    .background {
-                        AgentTranscriptScrollObserver(sessionID: session.id, interaction: textInteraction) {
-                            var transaction = Transaction()
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) {
-                                proxy.scrollTo(Self.timelineBottomID, anchor: .bottom)
-                            }
-                        }
-                    }
+            AgentTranscript(sessionID: session.id, directory: session.directory, isRunning: session.state == .running) {
+                ForEach(visibleTimeline) { item in
+                    AgentTimelineRow(item: item, session: session)
+                        .id(item.id)
                 }
-                .environment(\.agentTextInteraction, textInteraction)
-                .environment(\.agentLinkDirectory, session.directory)
-                .id(session.id)
             }
-            .background(Color(nsColor: .textBackgroundColor))
 
-            VStack(alignment: .trailing, spacing: 10) {
+            AgentComposer(
+                sendTitle: session.isExternal ? nil : queueOccupied ? "加入待办" : "发送并执行",
+                sendHelp: session.draftAttachments.isEmpty || !queueOccupied
+                    ? "发送快捷键 \(appModel.acpSendShortcut.displayName)"
+                    : "带附件的消息可在会话空闲后发送",
+                canSend: canSend,
+                canInterrupt: [.running, .awaitingApproval, .awaitingUserInput].contains(session.state),
+                send: submitPrompt,
+                interrupt: { Task { _ = await session.interrupt() } }
+            ) {
                 if !session.configurationOptions.isEmpty {
-                    HStack(spacing: 12) {
+                    AgentConfigurationBar {
                         ForEach(session.configurationOptions, id: \.id) { option in
                             if option.choices.isEmpty && option.id == "model" {
                                 TextField("模型 ID", text: $session.manualModelDraft)
                                     .textFieldStyle(.roundedBorder)
-                                    .frame(maxWidth: 220)
+                                    .frame(width: 220)
                                 Button("切换模型") { submitManualModel() }
                                     .disabled(!session.canStartDirectTurn || !validManualModel)
                             } else if !option.choices.isEmpty {
-                                Picker(option.name, selection: Binding(
-                                    get: { option.currentValue },
-                                    set: { value in
-                                        Task {
-                                            let result = await session.setConfiguration(id: option.id, value: value)
-                                            configurationError = result.message
-                                        }
-                                    }
-                                )) {
-                                    ForEach(option.choices, id: \.value) { choice in
-                                        Text(choice.name).tag(choice.value)
+                                AgentConfigurationPicker(
+                                    option: option, disabled: session.state != .ready || session.configurationUpdating
+                                ) { value in
+                                    Task {
+                                        let result = await session.setConfiguration(id: option.id, value: value)
+                                        configurationError = result.message
                                     }
                                 }
-                                .fixedSize()
-                                .disabled(session.state != .ready || session.configurationUpdating)
                             }
                         }
-                        Spacer(minLength: 0)
                     }
                 }
                 if let configurationError {
@@ -552,52 +485,28 @@ private struct StructuredAgentSessionView: View {
                     }
                 }
                 if let error = session.attachmentError { Text(error).font(.caption).foregroundStyle(.red) }
+            } input: {
                 if session.isExternal {
                     Label("由项目 API 提交消息", systemImage: "link")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    AttachmentTextEditor(text: $session.promptDraft, disabled: isGitOpen,
+                    AgentPromptEditor(
+                        text: $session.promptDraft, disabled: isGitOpen, shortcut: appModel.acpSendShortcut,
                         onFiles: { urls in Task { await session.addAttachments(urls) } },
                         onImage: { data in Task { await session.pasteImage(data) } },
-                        onKey: { event in
-                            guard event.keyCode == 36 || event.keyCode == 76 else { return false }
-                            var modifiers: EventModifiers = []
-                            if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
-                            if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
-                            if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
-                            if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-                            guard appModel.acpSendShortcut.matches(modifiers) else { return false }
-                            submitPrompt(); return true
-                        })
-                        .font(.body)
-                        .frame(minHeight: 56, maxHeight: 110)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator) }
-                        .accessibilityLabel("会话输入")
-                        .dropDestination(for: URL.self) { urls, _ in
-                            guard !session.isExternal, !session.preparingAttachments else { return false }
-                            Task { await session.addAttachments(urls) }
-                            return true
-                        }
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        composerSettings
-                        Spacer(minLength: 0)
-                        composerButtons
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        composerSettings
-                        composerButtons.frame(maxWidth: .infinity, alignment: .trailing)
+                        send: submitPrompt
+                    )
+                    .dropDestination(for: URL.self) { urls, _ in
+                        guard !session.isExternal, !session.preparingAttachments else { return false }
+                        Task { await session.addAttachments(urls) }
+                        return true
                     }
                 }
+            } settings: {
+                composerSettings
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .top) { Divider() }
         }
     }
 
@@ -615,25 +524,6 @@ private struct StructuredAgentSessionView: View {
             }
         }
         .controlSize(.small)
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var composerButtons: some View {
-        HStack(spacing: 8) {
-            Button("中断当前任务") { Task { _ = await session.interrupt() } }
-                .buttonStyle(.bordered)
-                .tint(.orange)
-                .disabled(![.running, .awaitingApproval, .awaitingUserInput].contains(session.state))
-                .help("取消本次发送后正在执行的任务；不会关闭会话，也不能从中断处继续")
-            if !session.isExternal {
-                Button(queueOccupied ? "加入待办" : "发送并执行") { submitPrompt() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canSend)
-                    .help(session.draftAttachments.isEmpty || !queueOccupied
-                        ? "发送快捷键 \(appModel.acpSendShortcut.displayName)"
-                        : "带附件的消息可在会话空闲后发送")
-            }
-        }
         .fixedSize(horizontal: true, vertical: false)
     }
 
@@ -705,21 +595,6 @@ private struct StructuredAgentSessionView: View {
 
 }
 
-private extension ACPSendShortcut {
-    func matches(_ modifiers: EventModifiers) -> Bool {
-        let command = modifiers.contains(.command)
-        let control = modifiers.contains(.control)
-        let option = modifiers.contains(.option)
-        let shift = modifiers.contains(.shift)
-        switch self {
-        case .commandEnter: return command && !control && !option && !shift
-        case .controlEnter: return !command && control && !option && !shift
-        case .optionEnter: return !command && !control && option && !shift
-        case .shiftEnter: return !command && !control && !option && shift
-        }
-    }
-}
-
 struct AgentMessageImageView: View {
     let image: AgentImage
     @State private var isPreviewPresented = false
@@ -776,29 +651,7 @@ private struct AgentTimelineRow: View {
     var body: some View {
         switch item {
         case .message(let message):
-            HStack {
-                if message.role == .user { Spacer(minLength: 80) }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(message.role == .user ? "你" : "Agent")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    if message.role == .assistant {
-                        AgentMarkdownView(text: message.text)
-                    } else {
-                        AgentMarkdownView(text: message.text, markdown: false)
-                        ForEach(message.attachments) { attachment in
-                            ChatAttachmentCard(attachment: attachment, sessionID: session.id)
-                        }
-                    }
-                    ForEach(message.images.indices, id: \.self) { index in
-                        AgentMessageImageView(image: message.images[index])
-                    }
-                }
-                .padding(12)
-                .background(message.role == .user ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                if message.role == .assistant { Spacer(minLength: 30) }
-            }
+            AgentMessageBubble(message: message, sessionID: session.id)
         case .reasoning(_, let text):
             DisclosureGroup("思考过程") {
                 AgentMarkdownView(text: text, style: .reasoning)
@@ -841,7 +694,7 @@ private struct AgentTimelineRow: View {
     }
 }
 
-private struct AgentTurnLoadingBubble: View {
+struct AgentTurnLoadingBubble: View {
     @State private var isAnimating = false
 
     var body: some View {
@@ -881,7 +734,7 @@ private struct AgentTurnLoadingBubble: View {
     }
 }
 
-private struct AgentCard<Content: View>: View {
+struct AgentCard<Content: View>: View {
     let title: String
     let icon: String
     let content: Content
@@ -912,7 +765,6 @@ private struct AgentApprovalToast: View {
     let showSession: () -> Void
     @State private var submittingDecision: ApprovalDecision?
     @State private var submissionError: String?
-    @State private var isShowingFullDetail = false
 
     var body: some View {
         AgentCard(title: request.title, icon: "checkmark.shield") {
@@ -926,17 +778,7 @@ private struct AgentApprovalToast: View {
                     .foregroundStyle(request.risk == .critical || request.risk == .high
                         ? Color.red : Color.orange)
             }
-            if let detail = request.detail {
-                Text(detail)
-                    .font(.system(.caption, design: .monospaced))
-                    .lineLimit(isShowingFullDetail ? nil : 6)
-                    .textSelection(.enabled)
-                Button(isShowingFullDetail ? "收起详情" : "展开完整详情") {
-                    isShowingFullDetail.toggle()
-                }
-                .buttonStyle(.link)
-                .font(.caption)
-            }
+            if let detail = request.detail { AgentApprovalDetail(text: detail) }
             if request.availableDecisions.isEmpty {
                 Text("Agent 未提供可用的审批操作")
                     .font(.caption)

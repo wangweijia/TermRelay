@@ -8,10 +8,9 @@ final class ChatInputTests: XCTestCase {
     func testInputWrapsLongLinesAndOnlyScrollsVertically() async throws {
         var draft = String(repeating: "a", count: 2_000) + "\n"
             + String(repeating: "long-path/中文😀", count: 100)
-        let host = NSHostingView(rootView: AttachmentTextEditor(
-            text: Binding(get: { draft }, set: { draft = $0 }), disabled: false,
-            onFiles: { _ in }, onImage: { _ in }, onKey: { _ in false }
-        ).frame(minHeight: 56, maxHeight: 110))
+        let host = NSHostingView(rootView: AgentPromptEditor(
+            text: Binding(get: { draft }, set: { draft = $0 }), shortcut: .commandEnter, send: {}
+        ))
         let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 360, height: 110),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -57,9 +56,9 @@ final class ChatInputTests: XCTestCase {
     @MainActor
     func testRefreshPreservesMarkedTextAndSelectionUntilCommit() async throws {
         var draft = "问题："
-        func editor() -> AttachmentTextEditor {
-            AttachmentTextEditor(text: Binding(get: { draft }, set: { draft = $0 }), disabled: false,
-                                 onFiles: { _ in }, onImage: { _ in }, onKey: { _ in false })
+        func editor() -> AgentPromptEditor {
+            AgentPromptEditor(text: Binding(get: { draft }, set: { draft = $0 }),
+                              shortcut: .commandEnter, send: {})
         }
         let host = NSHostingView(rootView: editor())
         let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 400, height: 160),
@@ -144,6 +143,22 @@ final class ChatInputTests: XCTestCase {
         ))
         view.keyDown(with: event)
         XCTAssertEqual(shortcutCalls, 1, "The normal send shortcut must still work after composition.")
+    }
+
+    func testPeerPromptRejectsOversizedFramesWithoutShorteningText() throws {
+        let text = String(repeating: "中文😀", count: 4_800)
+        var request = PeerCommandRequest(type: "turn.start", sessionId: UUID(), commandId: UUID(), text: text)
+        XCTAssertTrue(request.promptFits)
+        let encoded = try JSONEncoder().encode(request)
+        XCTAssertEqual(try JSONDecoder().decode(PeerCommandRequest.self, from: encoded).text, text)
+
+        request.text = text + String(repeating: "中", count: 400)
+        XCTAssertFalse(request.promptFits)
+
+        let escaped = String(repeating: "\"", count: 28_000)
+        request.text = escaped
+        XCTAssertFalse(request.promptFits)
+        XCTAssertEqual(request.text, escaped)
     }
 
     @MainActor

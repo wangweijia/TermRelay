@@ -36,8 +36,8 @@ struct ChatAttachmentCard: View {
 struct AttachmentTextEditor: NSViewRepresentable {
     @Binding var text: String
     var disabled: Bool
-    var onFiles: ([URL]) -> Void
-    var onImage: (Data) -> Void
+    var onFiles: (([URL]) -> Void)?
+    var onImage: ((Data) -> Void)?
     var onKey: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -112,13 +112,14 @@ struct AttachmentTextEditor: NSViewRepresentable {
         super.keyDown(with: event)
     }
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if isEditable, sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) { return .copy }
+        if isEditable, onFiles != nil,
+           sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) { return .copy }
         return super.draggingEntered(sender)
     }
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         guard isEditable else { return false }
-        if let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            onFiles?(urls); return true
+        if let onFiles, let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            onFiles(urls); return true
         }
         return super.performDragOperation(sender)
     }
@@ -126,10 +127,12 @@ struct AttachmentTextEditor: NSViewRepresentable {
         guard isEditable else { return }
         let pasteboard = NSPasteboard.general
         let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
-        if !urls.isEmpty { onFiles?(urls); return }
-        if let data = pasteboard.data(forType: .png) { onImage?(data); return }
-        if let data = pasteboard.data(forType: .tiff), let image = NSBitmapImageRep(data: data),
-           let png = image.representation(using: .png, properties: [:]) { onImage?(png); return }
+        if let onFiles, !urls.isEmpty { onFiles(urls); return }
+        if let onImage {
+            if let data = pasteboard.data(forType: .png) { onImage(data); return }
+            if let data = pasteboard.data(forType: .tiff), let image = NSBitmapImageRep(data: data),
+               let png = image.representation(using: .png, properties: [:]) { onImage(png); return }
+        }
         super.paste(sender)
     }
 }

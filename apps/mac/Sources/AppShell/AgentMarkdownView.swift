@@ -22,11 +22,12 @@ enum AgentMarkdown {
 
 enum AgentLink {
     enum OpenError: LocalizedError {
-        case unsupported, missingDirectory, invalidFile, missingFile, openFailed
+        case unsupported, remoteLink, missingDirectory, invalidFile, missingFile, openFailed
 
         var errorDescription: String? {
             switch self {
             case .unsupported: "仅支持打开 HTTP / HTTPS 网页和本地文件。"
+            case .remoteLink: "远端会话只可打开 HTTP / HTTPS 链接。"
             case .missingDirectory: "无法解析相对路径：当前会话的工作目录未知。"
             case .invalidFile: "本地文件链接无效。"
             case .missingFile: "文件不存在或无法访问。"
@@ -324,6 +325,7 @@ struct AgentMarkdownView: NSViewRepresentable {
     let text: String
     var markdown = true
     var style: AgentTextStyle = .body
+    var allowsFileLinks = true
     @Environment(\.agentTextInteraction) private var interaction
     @Environment(\.agentLinkDirectory) private var linkDirectory
 
@@ -334,6 +336,7 @@ struct AgentMarkdownView: NSViewRepresentable {
     func updateNSView(_ view: AgentSelectableTextView, context: Context) {
         view.interaction = interaction
         view.linkDirectory = linkDirectory
+        view.allowsFileLinks = allowsFileLinks
         view.update(text: text, markdown: markdown, style: style)
     }
 
@@ -346,6 +349,7 @@ struct AgentMarkdownView: NSViewRepresentable {
 final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
     weak var interaction: AgentTextInteraction?
     var linkDirectory: URL?
+    var allowsFileLinks = true
     private(set) var isSelecting = false
     private var source: String?
     private var markdown = true
@@ -408,6 +412,10 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
                 url = parsed
             } else {
                 throw AgentLink.OpenError.unsupported
+            }
+            let scheme = url.scheme?.lowercased()
+            guard allowsFileLinks || scheme == "http" || scheme == "https" else {
+                throw AgentLink.OpenError.remoteLink
             }
             try AgentLink.open(url, directory: linkDirectory, using: { NSWorkspace.shared.open($0) })
         } catch {

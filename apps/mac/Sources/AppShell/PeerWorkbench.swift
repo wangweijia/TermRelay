@@ -170,7 +170,7 @@ final class PeerWorkbench: ObservableObject {
             case "completed":
                 let key = DraftKey(grantID: pending.grantID, sessionID: request.sessionId)
                 if request.type == "turn.start", request.text == drafts[key] { drafts[key] = nil }
-                message = "远端已确认"
+                message = nil
                 self.pending = nil
                 await refresh(using: app)
             case "rejected":
@@ -264,27 +264,43 @@ struct PeerSessionSidebar: View {
     @ObservedObject var workbench: PeerWorkbench
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
             HStack {
-                Text("远端会话").font(.headline)
+                Text("会话").font(.headline)
                 Spacer()
                 if workbench.connection == .direct {
                     Button { Task { await workbench.refresh(using: app, list: true) } } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: "arrow.clockwise").frame(width: 20, height: 20)
                     }
                     .buttonStyle(.borderless)
+                    .help("刷新会话列表")
                     .accessibilityLabel("刷新会话列表")
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .overlay(alignment: .bottom) { Divider() }
 
             List(workbench.sessions, selection: $workbench.selectedSession) { session in
-                Text(session.name).tag(session.id)
+                SessionSidebarRowContent(
+                    title: session.name,
+                    toolKey: session.toolKey ?? "ACP",
+                    status: status(for: session)
+                )
+                .tag(session.id)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         }
         .onChange(of: workbench.selectedSession) { Task { await workbench.selectSession(using: app) } }
+    }
+
+    private func status(for session: PeerSessionSummary) -> SessionDisplayStatus {
+        if let conversation = workbench.conversation, conversation.sessionId == session.id {
+            return conversation.displayStatus
+        }
+        if let state = session.state.flatMap(StructuredSessionState.init(rawValue:)) { return .agent(state) }
+        return SessionDisplayStatus(label: "在线", color: .secondary)
     }
 }
 
@@ -299,40 +315,25 @@ struct PeerWorkbenchView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                if let selectedGrant {
-                    Text(selectedGrant.host.name).font(.headline)
-                }
-                Label(connectionLabel, systemImage: workbench.connection == .direct ? "link.circle.fill" : "link")
-                    .foregroundStyle(workbench.connection == .direct ? Color.green : Color.secondary)
-                Spacer()
+            SessionHeader(
+                title: workbench.sessions.first { $0.id == workbench.selectedSession }?.name
+                    ?? selectedGrant?.host.name ?? "远端会话",
+                directory: [selectedGrant?.host.name, selectedGrant?.workspaceName].compactMap { $0 }.joined(separator: " · "),
+                mode: workbench.conversation == nil ? "P2P" : "ACP",
+                status: workbench.conversation?.displayStatus ?? connectionStatus
+            ) {
                 if workbench.connection == .disconnected {
                     if let selectedGrant {
                         Button("重新连接") { Task { await workbench.connect(selectedGrant.id, using: app) } }
                     }
                 } else {
-                    Button("断开") { Task { await workbench.disconnect(using: app) } }
+                    Button("断开直连") { Task { await workbench.disconnect(using: app) } }
                 }
-            }
-            .padding(14)
-
-            Divider()
-            if let conversation = workbench.conversation {
-                conversationView(conversation)
-            } else if workbench.connection == .direct {
-                ContentUnavailableView(
-                    workbench.sessions.isEmpty ? "暂无远端 ACP 会话" : "选择一个远端 ACP 会话",
-                    systemImage: "bubble.left.and.bubble.right"
-                )
-            } else {
-                ContentUnavailableView(connectionLabel, systemImage: "link",
-                                       description: Text("从左侧选择开启 P2P 的 Mac。"))
             }
 
             if let message = workbench.message {
-                Divider()
                 HStack {
-                    Text(message).font(.callout)
+                    Text(message).font(.callout).textSelection(.enabled)
                     Spacer()
                     if workbench.canCheck {
                         Button("查询原操作") { Task { await workbench.check(using: app) } }
@@ -341,7 +342,22 @@ struct PeerWorkbenchView: View {
                         Button("清除记录…") { confirmDiscard = true }
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                Divider()
+            }
+
+            if let conversation = workbench.conversation {
+                conversationView(conversation)
+                    .id(conversation.sessionId)
+            } else if workbench.connection == .direct {
+                ContentUnavailableView(
+                    workbench.sessions.isEmpty ? "暂无远端 ACP 会话" : "选择一个远端 ACP 会话",
+                    systemImage: "bubble.left.and.bubble.right"
+                )
+            } else {
+                ContentUnavailableView(connectionStatus.label, systemImage: "link",
+                                       description: Text("从左侧选择开启 P2P 的 Mac。"))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,99 +374,110 @@ struct PeerWorkbenchView: View {
         }
     }
 
-    private var connectionLabel: String {
+    private var connectionStatus: SessionDisplayStatus {
         switch workbench.connection {
-        case .connecting: "建立直连中"
-        case .direct: "P2P 已连接"
-        case .disconnected: "未连接"
+        case .connecting: .init(label: "连接中", color: .orange)
+        case .direct: .init(label: "已连接", color: .green)
+        case .disconnected: .init(label: "未连接", color: .secondary)
         }
     }
 
     private func conversationView(_ conversation: PeerConversation) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !conversation.options.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(conversation.options) { option in
-                            Menu {
-                                ForEach(option.choices, id: \.value) { choice in
-                                    Button {
-                                        submit(.init(type: "config.set", sessionId: conversation.sessionId,
-                                                     commandId: UUID(), optionId: option.id, value: choice.value))
-                                    } label: {
-                                        if choice.value == option.value { Label(choice.name, systemImage: "checkmark") }
-                                        else { Text(choice.name) }
-                                    }
-                                }
-                            } label: {
-                                Text(option.name + " · " + (option.choices.first { $0.value == option.value }?.name ?? option.value))
-                            }
-                            .disabled(!workbench.canOperate || !conversation.ready || option.choices.isEmpty)
-                        }
-                    }
-                }
-                .padding(12)
-                Divider()
-            }
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(conversation.messages) { item in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(item.role == "user" ? "用户" : "助手").font(.caption.bold()).foregroundStyle(.secondary)
-                            Text(item.text).textSelection(.enabled)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    ForEach(conversation.approvals) { approval in
-                        GroupBox(approval.title) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                if let detail = approval.detail { Text(detail).textSelection(.enabled) }
-                                HStack {
-                                    if approval.canDeny {
-                                        Button("拒绝") { resolve(approval, decision: "deny", sessionID: conversation.sessionId) }
-                                    }
-                                    if approval.canAllowOnce {
-                                        Button("仅本次允许") { resolve(approval, decision: "allowOnce", sessionID: conversation.sessionId) }
-                                    }
-                                }
-                                .disabled(!workbench.canOperate)
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-            }
-            .defaultScrollAnchor(.bottom)
-
-            Divider()
-            VStack(alignment: .trailing, spacing: 8) {
-                TextEditor(text: $workbench.draft)
-                    .frame(height: 74)
-                    .accessibilityLabel("给远端会话的消息")
-                HStack {
-                    if let turnID = conversation.activeTurnId {
-                        Button("停止运行") {
-                            submit(.init(type: "turn.interrupt", sessionId: conversation.sessionId,
-                                         commandId: UUID(), turnId: turnID))
-                        }
-                        .disabled(!workbench.canOperate)
-                    }
-                    Button("发送") {
-                        submit(.init(type: "turn.start", sessionId: conversation.sessionId,
-                                     commandId: UUID(), text: workbench.draft))
-                    }
-                    .keyboardShortcut(.return, modifiers: [.command])
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!workbench.canOperate || !conversation.ready ||
-                              workbench.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              workbench.draft.utf8.count > 48 * 1_024)
-                }
-            }
-            .padding(12)
+        let draftRequest = promptRequest(sessionID: conversation.sessionId)
+        let tooLong = !draftRequest.promptFits
+        let canSend = workbench.canOperate && conversation.ready && !tooLong
+            && !workbench.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let send = {
+            guard workbench.canOperate, workbench.conversation?.ready == true else { return }
+            let request = promptRequest(sessionID: conversation.sessionId)
+            guard request.promptFits, let text = request.text,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            submit(request)
         }
+
+        return VStack(spacing: 0) {
+            AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running) {
+                ForEach(conversation.messages) { item in
+                    AgentMessageBubble(
+                        message: AgentMessageViewState(id: item.id, role: item.role == "user" ? .user : .assistant,
+                                                       text: item.text, isStreaming: false, sourceID: item.id, turnID: nil),
+                        sessionID: conversation.sessionId, allowsFileLinks: false
+                    )
+                }
+            }
+            .overlay(alignment: .topTrailing) { approvalPanel(for: conversation) }
+
+            AgentComposer(
+                sendHelp: "发送快捷键 \(app.acpSendShortcut.displayName)",
+                canSend: canSend,
+                canInterrupt: workbench.canOperate && conversation.activeTurnId != nil,
+                send: send,
+                interrupt: {
+                    guard let turnID = conversation.activeTurnId else { return }
+                    submit(.init(type: "turn.interrupt", sessionId: conversation.sessionId,
+                                 commandId: UUID(), turnId: turnID))
+                }
+            ) {
+                let options = conversation.options.filter { !$0.choices.isEmpty }
+                if !options.isEmpty {
+                    AgentConfigurationBar {
+                        ForEach(options) { option in
+                            AgentConfigurationPicker(
+                                option: AgentConfigOption(id: option.id, name: option.name, currentValue: option.value,
+                                                          choices: option.choices.map { .init(value: $0.value, name: $0.name) }),
+                                disabled: !workbench.canOperate || !conversation.ready
+                            ) { value in
+                                submit(.init(type: "config.set", sessionId: conversation.sessionId,
+                                             commandId: UUID(), optionId: option.id, value: value))
+                            }
+                        }
+                    }
+                }
+                if tooLong {
+                    Text("消息超过直连长度上限。请分段发送。")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } input: {
+                AgentPromptEditor(text: $workbench.draft, shortcut: app.acpSendShortcut, send: send)
+            } settings: {
+                EmptyView()
+            }
+        }
+    }
+
+    private func approvalPanel(for conversation: PeerConversation) -> some View {
+        AgentApprovalPanel(ids: conversation.approvals.map(\.id)) {
+            ForEach(conversation.approvals) { approval in
+                AgentCard(title: approval.title, icon: "checkmark.shield") {
+                    if let detail = approval.detail {
+                        AgentApprovalDetail(text: detail)
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                        if approval.canDeny {
+                            Button("拒绝", role: .destructive) {
+                                resolve(approval, decision: "deny", sessionID: conversation.sessionId)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        if approval.canAllowOnce {
+                            Button("允许一次") {
+                                resolve(approval, decision: "allowOnce", sessionID: conversation.sessionId)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .disabled(!workbench.canOperate)
+                }
+            }
+        }
+        .padding(.top, 8)
+        .padding(.trailing, 16)
+    }
+
+    private func promptRequest(sessionID: UUID) -> PeerCommandRequest {
+        .init(type: "turn.start", sessionId: sessionID, commandId: UUID(), text: workbench.draft)
     }
 
     private func submit(_ request: PeerCommandRequest) {
@@ -460,5 +487,19 @@ struct PeerWorkbenchView: View {
     private func resolve(_ approval: PeerConversation.Approval, decision: String, sessionID: UUID) {
         submit(.init(type: "approval.resolve", sessionId: sessionID, commandId: UUID(),
                      approvalId: approval.id, turnId: approval.turnId, decision: decision))
+    }
+}
+
+private extension PeerConversation {
+    var displayStatus: SessionDisplayStatus {
+        if let state = state.flatMap(StructuredSessionState.init(rawValue:)) { return .agent(state) }
+        if !approvals.isEmpty { return .agent(.awaitingApproval) }
+        if activeTurnId != nil { return .agent(.running) }
+        return ready ? .agent(.ready) : .init(label: "不可发送", color: .secondary)
+    }
+
+    var running: Bool {
+        if let state = state.flatMap(StructuredSessionState.init(rawValue:)) { return state == .running }
+        return activeTurnId != nil && approvals.isEmpty
     }
 }

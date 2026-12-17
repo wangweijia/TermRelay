@@ -518,12 +518,16 @@ final class AppModel: ObservableObject {
         }
         let available = peerSessions(workspaceID: workspace)
         if request.type == "sessions.list" {
-            response.sessions = available.map { PeerSessionSummary(id: $0.id, name: String($0.displayName.prefix(256))) }
+            response.sessions = available.map {
+                PeerSessionSummary(id: $0.id, name: String($0.displayName.prefix(256)), toolKey: $0.toolID,
+                                   state: structuredSessions[$0.id]?.state.rawValue)
+            }
         } else if let id = request.sessionId, available.contains(where: { $0.id == id }),
                   let structured = structuredSessions[id] {
             response.conversation = PeerConversation(sessionId: id, ready: structured.canStartDirectTurn,
                                                      activeTurnId: structured.activeTurnID,
                                                      timeline: structured.timeline, options: structured.configurationOptions)
+            response.conversation?.state = structured.state.rawValue
         } else {
             response.error = "该会话已关闭或不在当前工作区内"
         }
@@ -542,7 +546,7 @@ final class AppModel: ObservableObject {
         switch request.type {
         case "turn.start":
             guard let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  text.utf8.count <= 49_152 else { return invalid }
+                  text.utf8.count <= PeerCommandRequest.promptByteLimit else { return invalid }
             return await handleRemoteCommand(.startTurn(commandId: commandID, sessionId: sessionID, text: text))
         case "turn.interrupt":
             guard let turnID = request.turnId, !turnID.isEmpty else { return invalid }
