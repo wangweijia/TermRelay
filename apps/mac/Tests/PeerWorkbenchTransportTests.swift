@@ -3,6 +3,58 @@ import XCTest
 @testable import TermRelay
 
 final class PeerWorkbenchTransportTests: XCTestCase {
+    func testPeerReadKeepsLatestReasoningThroughRowAndByteLimits() throws {
+        let prompt = message("prompt", role: .user)
+        let reasoning = AgentTimelineItem.reasoning(id: "latest", text: "Inspecting the build output")
+        let answer = message("answer", role: .assistant)
+        let question = AgentTimelineItem.userInput(.init(
+            request: .init(requestID: "question", turnID: "turn", itemID: "item",
+                           questions: [], isBlocking: true, expiresAt: nil), answers: nil
+        ))
+        let commands = (0..<40).map { index in
+            AgentTimelineItem.command(.init(id: "command-\(index)", command: "build",
+                                            output: String(repeating: "编译输出", count: 800),
+                                            exitCode: 0, isRunning: false))
+        }
+        let activity = Array(commands.prefix(10)) + [question] + Array(commands.dropFirst(10))
+        let timeline = [prompt, .reasoning(id: "first", text: "Reading the prompt"), reasoning] + activity + [answer]
+        let conversation = PeerConversation(sessionId: UUID(), ready: false, activeTurnId: "turn",
+                                            timeline: timeline, options: [], includesTimeline: true)
+        let snapshot = try XCTUnwrap(conversation.timeline)
+        XCTAssertEqual(snapshot.count, 32)
+        XCTAssertEqual(snapshot.first, reasoning)
+        XCTAssertTrue(snapshot.contains(question))
+        XCTAssertEqual(snapshot.last, answer)
+
+        var response = PeerReadResponse(type: "peer.read.result", requestId: UUID(), conversation: conversation)
+        let encoder = JSONEncoder()
+        XCTAssertGreaterThan(try encoder.encode(response).count, 64 * 1_024)
+        let data = try response.encodeDirectRead(using: encoder)
+        XCTAssertLessThanOrEqual(data.count, 64 * 1_024)
+        let decoded = try JSONDecoder().decode(PeerReadResponse.self, from: data)
+        let received = try XCTUnwrap(decoded.conversation?.timeline)
+        XCTAssertLessThan(received.count, snapshot.count)
+        XCTAssertEqual(received.first, reasoning)
+        XCTAssertTrue(received.contains(question))
+        XCTAssertEqual(received.last, answer)
+    }
+
+    func testPeerReadDoesNotBringBackReasoningFromAnEarlierPrompt() throws {
+        let oldReasoning = AgentTimelineItem.reasoning(id: "old", text: "Previous turn")
+        let newPrompt = message("new", role: .user)
+        let notices = (0..<32).map { AgentTimelineItem.notice(id: "notice-\($0)", text: "Activity", isError: false) }
+        let conversation = PeerConversation(sessionId: UUID(), ready: false, activeTurnId: "new-turn",
+                                            timeline: [oldReasoning, newPrompt] + notices,
+                                            options: [], includesTimeline: true)
+        let snapshot = try XCTUnwrap(conversation.timeline)
+        XCTAssertFalse(snapshot.contains(oldReasoning))
+        XCTAssertEqual(snapshot, notices)
+    }
+
+    private func message(_ id: String, role: AgentMessageRole) -> AgentTimelineItem {
+        .message(.init(id: id, role: role, text: id, isStreaming: false, sourceID: id, turnID: "turn"))
+    }
+
     func testDirectChannelCarriesGitFragmentsAndTerminalBytes() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TERMRELAY_PEER_HELPER"] != nil,
                           "Set TERMRELAY_PEER_HELPER to a bundled termrelay-peer executable for the loopback probe.")

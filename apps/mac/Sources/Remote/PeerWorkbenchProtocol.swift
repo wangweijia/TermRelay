@@ -165,7 +165,8 @@ struct PeerConversation: Codable, Sendable {
     let approvals: [Approval]
     var autoApprovalPolicy: Int?
 
-    init(sessionId: UUID, ready: Bool, activeTurnId: String?, timeline: [AgentTimelineItem], options: [AgentConfigOption]) {
+    init(sessionId: UUID, ready: Bool, activeTurnId: String?, timeline: [AgentTimelineItem], options: [AgentConfigOption],
+         includesTimeline: Bool = false) {
         self.sessionId = sessionId
         self.ready = ready
         self.activeTurnId = activeTurnId
@@ -187,21 +188,48 @@ struct PeerConversation: Codable, Sendable {
                             canAllowOnce: request.availableDecisions.contains(.allowOnce),
                             canDeny: request.availableDecisions.contains(.deny))
         }.prefix(8))
+        if includesTimeline {
+            var snapshot = Array(timeline.lazy.reversed().compactMap { $0.peerExcerpt() }.prefix(32).reversed())
+            if let index = Self.latestReasoningIndex(in: timeline),
+               let reasoning = timeline[index].peerExcerpt(),
+               !snapshot.contains(where: { $0.id == reasoning.id }),
+               let replace = snapshot.indices.dropLast().first(where: { Self.canDiscard(snapshot[$0]) }) {
+                snapshot.remove(at: replace)
+                snapshot.insert(reasoning, at: 0)
+            }
+            self.timeline = snapshot
+        }
     }
 
-    mutating func discardOldestMessage() -> Bool {
+    private static func latestReasoningIndex(in items: [AgentTimelineItem]) -> Int? {
+        for index in items.indices.reversed() {
+            switch items[index] {
+            case .reasoning(_, let text) where !text.isEmpty: return index
+            case .message(let message) where message.role == .user: return nil
+            default: break
+            }
+        }
+        return nil
+    }
+
+    private static func canDiscard(_ item: AgentTimelineItem) -> Bool {
+        if case .userInput(let input) = item, input.answers == nil { return false }
+        return true
+    }
+
+    fileprivate mutating func discardExcerptForByteBudget() -> Bool {
         if !messages.isEmpty {
             messages.removeFirst()
             return true
         }
-        if let index = timeline?.firstIndex(where: { item in
-            if case .userInput(let input) = item, input.answers == nil { return false }
-            return true
-        }) {
-            timeline?.remove(at: index)
-            return true
-        }
-        return false
+        guard let items = timeline else { return false }
+        let reasoning = Self.latestReasoningIndex(in: items)
+        // Keep the latest reasoning ahead of older activity, but not at the expense of the newest row.
+        let index = items.indices.dropLast().first { $0 != reasoning && Self.canDiscard(items[$0]) }
+            ?? items.indices.first { Self.canDiscard(items[$0]) }
+        guard let index else { return false }
+        timeline?.remove(at: index)
+        return true
     }
 }
 
@@ -250,6 +278,19 @@ struct PeerReadResponse: Codable, Sendable {
     var shortcuts: [PeerShortcutSummary]?
     var subdirectories: [String]?
     var filePreview: FilePreviewResult?
+
+    mutating func encodeDirectRead(using encoder: JSONEncoder) throws -> Data {
+        let byteLimit = 64 * 1_024
+        var frame = try encoder.encode(self)
+        while frame.count > byteLimit, conversation?.discardExcerptForByteBudget() == true {
+            frame = try encoder.encode(self)
+        }
+        if frame.count > byteLimit {
+            self = PeerReadResponse(type: "peer.read.result", requestId: requestId, error: "远端会话数据超过直连容量")
+            return try encoder.encode(self)
+        }
+        return frame
+    }
 }
 
 enum PeerControllerEvent: Sendable {

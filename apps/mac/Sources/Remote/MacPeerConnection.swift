@@ -299,18 +299,7 @@ actor MacPeerConnection {
             } else if let request = try? JSONDecoder().decode(PeerReadRequest.self, from: data),
                ["sessions.list", "session.read", "terminal.read"].contains(request.type) {
                 var result = await read(request)
-                let encoder = JSONEncoder()
-                var frame = try encoder.encode(result)
-                if var conversation = result.conversation {
-                    while frame.count > 64 * 1_024, conversation.discardOldestMessage() {
-                        result.conversation = conversation
-                        frame = try encoder.encode(result)
-                    }
-                }
-                if frame.count > 64 * 1_024 {
-                    result = PeerReadResponse(type: "peer.read.result", requestId: request.requestId, error: "远端会话数据超过直连容量")
-                    frame = try encoder.encode(result)
-                }
+                let frame = try result.encodeDirectRead(using: JSONEncoder())
                 if request.type == "session.read", connections[id] != nil {
                     reviewedApprovals[id] = result.conversation.map { ($0.sessionId, $0.approvals) }
                     reviewedQuestions[id] = result.conversation.map { conversation in

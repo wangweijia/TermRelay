@@ -626,12 +626,10 @@ final class AppModel: ObservableObject {
                   let structured = structuredSessions[id] {
             response.conversation = PeerConversation(sessionId: id, ready: structured.canStartDirectTurn,
                                                      activeTurnId: structured.activeTurnID,
-                                                     timeline: structured.timeline, options: structured.configurationOptions)
+                                                     timeline: structured.timeline, options: structured.configurationOptions,
+                                                     includesTimeline: request.supportsTimeline == true)
             response.conversation?.state = structured.state.rawValue
             response.conversation?.autoApprovalPolicy = structured.autoApprovePolicy
-            if request.supportsTimeline == true {
-                response.conversation?.timeline = Array(structured.timeline.suffix(32).compactMap { $0.peerExcerpt() })
-            }
             func excerpt(_ item: SessionTodo.Item) -> SessionTodo.Item {
                 .init(id: item.id, text: item.text.count > 500 ? String(item.text.prefix(500)) + "…" : item.text)
             }
