@@ -6,6 +6,7 @@ struct AgentTranscript<Rows: View>: View {
     let sessionID: UUID
     var directory: URL? = nil
     let isRunning: Bool
+    var eagerlyLayoutRows = false
     @ViewBuilder let rows: Rows
     @State private var textInteraction = AgentTextInteraction()
 
@@ -13,9 +14,10 @@ struct AgentTranscript<Rows: View>: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        rows
-                        if isRunning { AgentTurnLoadingBubble().id("turn-loading-bubble") }
+                    if eagerlyLayoutRows {
+                        VStack(alignment: .leading, spacing: 12) { timelineRows }
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 12) { timelineRows }
                     }
                     // The scroll target must stay attached when lazy rows are recycled.
                     AgentTranscriptBottomMarker().frame(height: 1).id(Self.bottomID)
@@ -37,6 +39,11 @@ struct AgentTranscript<Rows: View>: View {
             .id(sessionID)
         }
         .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    @ViewBuilder private var timelineRows: some View {
+        rows
+        if isRunning { AgentTurnLoadingBubble().id("turn-loading-bubble") }
     }
 }
 

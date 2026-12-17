@@ -55,6 +55,60 @@ private struct ScrollTestTranscript: View {
 
 final class AgentChatScrollingTests: XCTestCase {
     @MainActor
+    func testPeerTranscriptShowsNewPromptWhenSnapshotDropsOlderRows() async throws {
+        let sessionID = UUID()
+        var messages = (0..<32).map { index in
+            ScrollTestMessage(id: index, text: "History \(index)\n" + String(
+                repeating: "- wrapped command and response text 中文😀\n", count: index % 4 == 0 ? 50 : 2
+            ))
+        }
+        func transcript(running: Bool) -> some View {
+            AgentTranscript(sessionID: sessionID, isRunning: running, eagerlyLayoutRows: true) {
+                ForEach(messages) { message in
+                    AgentMessageBubble(
+                        message: AgentMessageViewState(id: String(message.id), role: message.id < 32 ? .assistant : .user,
+                                                       text: message.text, isStreaming: false,
+                                                       sourceID: String(message.id), turnID: nil),
+                        sessionID: sessionID, allowsFileLinks: false
+                    )
+                }
+            }
+        }
+        let host = NSHostingView(rootView: transcript(running: false))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 600, height: 420),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        await settle(host)
+        let anchor = try XCTUnwrap(descendants(host).compactMap { $0 as? AgentTranscriptScrollAnchor }.first)
+        let scroll = try XCTUnwrap(anchor.enclosingScrollView)
+
+        func assertVisible(_ expected: String, prefixMatch: Bool = false, line: UInt = #line) {
+            let texts = descendants(host).compactMap { $0 as? AgentSelectableTextView }
+            let visible = texts.filter { $0.convert($0.bounds, to: scroll.documentView).intersects(scroll.documentVisibleRect) }
+            XCTAssertTrue(visible.contains { prefixMatch ? $0.string.hasPrefix(expected) : $0.string == expected }, """
+                \(expected) must be visible after replacing the snapshot, without manual scrolling.
+                viewport=\(scroll.documentVisibleRect), document=\(String(describing: scroll.documentView?.bounds)), \
+                following=\(anchor.followsEnd), realized=\(texts.map { $0.string.prefix(20) }), \
+                visible=\(visible.map { $0.string.prefix(20) })
+                """, line: line)
+        }
+
+        assertVisible("History 31\n", prefixMatch: true)
+        for index in 32..<44 {
+            messages.removeFirst(index.isMultiple(of: 3) ? 3 : 1)
+            let prompt = "New prompt \(index)"
+            messages.append(ScrollTestMessage(id: index, text: prompt))
+            host.rootView = transcript(running: true)
+            await settle(host)
+            assertVisible(prompt)
+            host.rootView = transcript(running: false)
+            await settle(host)
+            assertVisible(prompt)
+        }
+    }
+
+    @MainActor
     func testUserScrollCancelsPendingDeferredFollow() async {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
         scroll.documentView = FlippedTranscriptDocument(frame: NSRect(x: 0, y: 0, width: 400, height: 4_000))
