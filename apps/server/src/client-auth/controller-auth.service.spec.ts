@@ -124,6 +124,7 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
       } },
       ClientAuthRateLimiter, ClientConnectionAuthorizations, DeviceConnectionRegistry, ProtocolValidator,
       { provide: DataSource, useValue: { query: async (_sql: string, [id]: [string]) => {
+        if (id === macAuthorization?.credentialId) return [{ owner: 'mac-owner' }];
         const credential = await store.findCredential(id);
         return credential ? [{ owner: credential.approvedBy, name: credential.deviceName }] : [];
       } } },
@@ -133,15 +134,7 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
           .filter(session => !cursor || session.id > cursor).slice(0, limit),
       } },
       { provide: DevicesService, useValue: { list: async () => [{ id: 'mac-a', name: 'Development Mac', status: 'connected', platform: 'macOS' }] } },
-      ClientGateway, PublicClientGateway,
-      ...(macAuthorization ? [{ provide: PeerAccessService, useValue: {
-        enroll: (socket: WebSocket, authorization: typeof macAuthorization, _name: string, _payload: unknown, messageId: string) => {
-          assert.deepEqual(authorization, { ok: true, ...macAuthorization, expiresAt: null });
-          socket.send(JSON.stringify({ event: 'message', data: {
-            type: 'peer.authorizations', payload: { relatedMessageId: messageId, grants: [] },
-          } }));
-        },
-      } }] : [PeerAccessService]),
+      ClientGateway, PublicClientGateway, PeerAccessService,
     ],
   })
   class Harness {}
@@ -201,17 +194,19 @@ test('the private WebSocket rejects credentialless peer enrollment through a pro
   }
 });
 
-test('LAN Macs discover an enabled workspace and exchange signed peer signals', { timeout: 10_000 }, async () => {
-  const { app, origin, request } = await serverFixture();
-  const url = origin.replace('http:', 'ws:') + '/ws/client';
+test('Macs on either listener can host a workspace and exchange signed peer signals', { timeout: 10_000 }, async () => {
+  const publicMac = { deviceId: randomUUID(), credentialId: randomUUID() };
+  const { app, origin, request } = await serverFixture(publicMac);
+  const url = origin.replace('http:', 'ws:');
   const sockets: WebSocket[] = [];
-  const workspace = { id: 'workspace-' + randomUUID(), name: 'LAN project' };
-  const connectionId = randomUUID();
-  const connect = async (name: string, workspaces: typeof workspace[]) => {
-    const socket = new WebSocket(url);
+  const workspace = { id: 'workspace-' + randomUUID(), name: 'Project' };
+  const connect = async (name: string, workspaces: typeof workspace[], publicListener = false) => {
+    const socket = publicListener
+      ? new WebSocket(url + '/ws/client-public', { headers: { Authorization: 'Bearer test-mac' } })
+      : new WebSocket(url + '/ws/client');
     sockets.push(socket);
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    const id = randomUUID();
+    const id = publicListener ? publicMac.deviceId : randomUUID();
     const receive = async () => {
       const [frame] = await once(socket, 'message');
       return JSON.parse(String(frame)).data;
@@ -224,7 +219,7 @@ test('LAN Macs discover an enabled workspace and exchange signed peer signals', 
       send(type, payload);
       return reply;
     };
-    const signal = (grantId: string, kind: 'offer' | 'answer') => {
+    const signal = (grantId: string, kind: 'offer' | 'answer', connectionId = randomUUID()) => {
       const payload = { grantId, connectionId, kind, issuedAt: Date.now(), sdp: 'v=0' };
       return { ...payload, signature: sign(null, signalBytes(payload), privateKey).toString('base64') };
     };
@@ -238,31 +233,43 @@ test('LAN Macs discover an enabled workspace and exchange signed peer signals', 
     assert.equal(snapshot.type, 'peer.authorizations');
     return { id, send, exchange, receive, signal, enroll, snapshot };
   };
+  const exchangeSignals = async (controller: Awaited<ReturnType<typeof connect>>,
+    host: Awaited<ReturnType<typeof connect>>, grantId: string) => {
+    const offer = controller.signal(grantId, 'offer');
+    const incomingOffer = host.receive();
+    controller.send('peer.signal', offer);
+    assert.deepEqual((await incomingOffer).payload, offer);
+    const answer = host.signal(grantId, 'answer', offer.connectionId);
+    const incomingAnswer = controller.receive();
+    host.send('peer.signal', answer);
+    assert.deepEqual((await incomingAnswer).payload, answer);
+  };
   try {
-    const controller = await connect('Controller', []);
+    const controller = await connect('Public Mac', [], true);
     assert.deepEqual(controller.snapshot.payload.grants, []);
     assert.equal((await request('/api/peer-authorizations')).status, 404);
     const discovered = controller.receive();
-    const host = await connect('Host', [workspace]);
+    const host = await connect('LAN Mac', [workspace]);
     const [grant] = (await discovered).payload.grants;
     assert.deepEqual(host.snapshot.payload.grants, [grant]);
     assert.equal((await controller.exchange('peer.signal', controller.signal(randomUUID(), 'offer'))).type, 'protocol.error');
     assert.equal(grant.workspaceId, workspace.id);
+    assert.equal(grant.allowInternet, true);
     assert.equal((await host.exchange('peer.signal', host.signal(grant.id, 'offer'))).type, 'protocol.error');
 
-    const offer = controller.signal(grant.id, 'offer');
-    const incomingOffer = host.receive();
-    controller.send('peer.signal', offer);
-    assert.deepEqual((await incomingOffer).payload, offer);
-    const answer = host.signal(grant.id, 'answer');
-    const incomingAnswer = controller.receive();
-    host.send('peer.signal', answer);
-    assert.deepEqual((await incomingAnswer).payload, answer);
+    await exchangeSignals(controller, host, grant.id);
 
     const removed = controller.receive();
     assert.deepEqual((await host.enroll([workspace], false)).payload.grants, []);
     assert.deepEqual((await removed).payload.grants, []);
     assert.equal((await controller.exchange('peer.signal', controller.signal(grant.id, 'offer'))).type, 'protocol.error');
+
+    const reverseDiscovery = host.receive();
+    const [reverseGrant] = (await controller.enroll([workspace], true)).payload.grants;
+    assert.deepEqual((await reverseDiscovery).payload.grants, [reverseGrant]);
+    assert.equal(reverseGrant.controller.id, host.id);
+    assert.equal(reverseGrant.host.id, controller.id);
+    await exchangeSignals(host, controller, reverseGrant.id);
   } finally {
     for (const socket of sockets) socket.terminate();
     await app.close();

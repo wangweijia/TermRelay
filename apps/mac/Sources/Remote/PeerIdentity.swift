@@ -24,7 +24,6 @@ struct PeerGrant: Decodable, Identifiable, Sendable {
     let workspaceName: String
     let controller: Device
     let host: Device
-    var allowInternet: Bool? = nil
 }
 
 struct PeerAuthorizationSnapshot: Decodable, Sendable {

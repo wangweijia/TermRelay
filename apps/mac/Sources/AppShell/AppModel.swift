@@ -456,7 +456,7 @@ final class AppModel: ObservableObject {
               let grant = outgoingPeerGrants.first(where: { $0.id == grantID }),
               let account = peerEnrollmentAccount(for: serverURL),
               let identity = try? loadPeerIdentity(account: account, lan: usesLANPeer) else { return false }
-        return await peerControllerConnection.connect(grant: grant, identity: identity, lanOnly: usesLANPeer, send: { signal in
+        return await peerControllerConnection.connect(grant: grant, identity: identity, send: { signal in
             await remoteClient.publishPeerSignal(signal)
         }, event: event)
     }
@@ -479,7 +479,7 @@ final class AppModel: ObservableObject {
               let grant = peerGrants.first(where: {
                   $0.id == signal.grantId && $0.host.id == device && peerWorkspaceIDs.contains($0.workspaceId)
               }), let identity = try? loadPeerIdentity(account: account, lan: usesLANPeer) else { return }
-        await peerConnection.accept(signal, identity: identity, grant: grant, lanOnly: usesLANPeer && grant.allowInternet != true, send: { signal in
+        await peerConnection.accept(signal, identity: identity, grant: grant, send: { signal in
             await remoteClient.publishPeerSignal(signal)
         }, read: { [weak self] request in
             await self?.readPeerWorkspace(grantID: grant.id, request: request)

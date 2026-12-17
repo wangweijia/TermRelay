@@ -135,7 +135,7 @@ export class PeerAccessService {
     const grants: PeerGrant[] = Array.from(this.routes(endpoint), route => ({
       id: route.id, workspaceId: route.workspace.id, workspaceName: route.workspace.name,
       controller: peerDescriptor(route.controller), host: peerDescriptor(route.host),
-      ...(route.controller.kind === 'cardputer' ? { allowInternet: true } : {}),
+      allowInternet: true, // Older Mac hosts use this field to enable STUN.
     }));
     // Keep the legacy wire frame for installed Mac and Cardputer clients.
     this.send(endpoint, 'peer.authorizations', { ...(relatedMessageId ? { relatedMessageId } : {}), grants });
@@ -207,7 +207,7 @@ function canDiscover(controller: Endpoint, host: Endpoint): boolean {
   if (controller.kind === 'cardputer') {
     return (host.owner === null || host.owner === controller.owner) && controller.deviceIds?.includes(host.id) === true;
   }
-  return controller.owner === host.owner;
+  return true;
 }
 
 function peerDescriptor({ id, name, publicKey }: Endpoint) {

@@ -61,9 +61,9 @@ Mac 打包还使用 CMake 3.28+、Ninja 和 OpenSSL 3 构建跨网连接辅助�
 
 ### Mac 和 Cardputer Zero 跨网直连
 
-在被控 Mac 的「设置 → 跨网连接」打开 P2P。连接同一个 TermRelay Server 的设备随后会发现这台 Mac。Mac 在主窗口左侧选择远端电脑，并在同一窗口打开远端 ACP 会话。远端有多个工作目录时，可在设备名下切换。掌机从设备列表选择 Mac，再打开已有的 ACP 会话。关闭 P2P 后，传入直连会断开，该 Mac 会从 P2P 发现结果中移除。
+在被控 Mac 的「设置 → 跨网连接」打开 P2P。连接同一个 TermRelay Server 的 Mac 可通过任一连接入口发现这台 Mac。例如，家里的 Mac 可使用局域网地址，公司里的 Mac 可使用同一 Server 的公网地址。Mac 在主窗口左侧选择远端电脑，并在同一窗口打开远端 ACP 会话。远端有多个工作目录时，可在设备名下切换。掌机从已配对的设备列表选择 Mac，再打开已有的 ACP 会话。关闭 P2P 后，传入直连会断开，该 Mac 会从 P2P 发现结果中移除。
 
-局域网 Mac 可以连接 `ws://局域网服务器地址:3006/ws/client`，掌机继续使用同一个 Server 的公网 WSS。P2P 可读近期消息、发文字和停止轮次，Mac 的远端会话还支持调整会话配置及处理单次工具审批。部分网络会阻断 WebRTC Data Channel，目前未配置 TURN 中继。详见 [Cardputer Zero 验收步骤](apps/cardputerzero/README.md#跨网直连)。
+P2P 使用 WebRTC，可读近期消息、发文字和停止轮次。Mac 的远端会话还支持调整会话配置及处理单次工具审批。发现设备后，能否建立直连取决于两端网络的 NAT 和防火墙，目前未配置 TURN 中继。详见 [Cardputer Zero 验收步骤](apps/cardputerzero/README.md#跨网直连)。
 
 ### 会话操作
 
