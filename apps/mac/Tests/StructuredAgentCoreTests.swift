@@ -234,6 +234,28 @@ final class StructuredAgentCoreTests: XCTestCase {
         XCTAssertEqual(items, [.reasoning(id: "turn-a", text: "正在分析项目结构")])
     }
 
+    func testBatchedOutputKeepsMessageBoundariesAndCommandOrder() {
+        let sessionID = UUID()
+        var events: [ToolEvent] = []
+        func append(_ payload: ToolEventPayload, item: String?) {
+            events.append(ToolEvent(sessionID: sessionID, sequence: UInt64(events.count), occurredAt: Date(),
+                                    correlation: .init(turnID: "turn", itemID: item, approvalID: nil), payload: payload))
+        }
+        for _ in 0..<300 { append(.assistantTextDelta(text: "中文😀"), item: "reply") }
+        for _ in 0..<300 { append(.commandOutput(commandID: "command", text: "line\n"), item: nil) }
+        append(.commandOutput(commandID: "other", text: "other"), item: nil)
+        append(.assistantTextDelta(text: "继续"), item: "reply")
+        append(.assistantTextDelta(text: "回答"), item: "reply")
+        append(.assistantTextDelta(text: "新消息"), item: "other")
+        append(.assistantTextDelta(text: "无标识"), item: nil)
+        append(.assistantTextDelta(text: "另一条"), item: nil)
+        var expected: [AgentTimelineItem] = []
+        for event in events { AgentTimelineProjector.apply(event, to: &expected) }
+        var actual: [AgentTimelineItem] = []
+        AgentTimelineProjector.applyBatch(events, to: &actual)
+        XCTAssertEqual(actual, expected)
+    }
+
     func testAssistantAnswerFollowsCommandAndCompletionWithoutDuplicatingText() {
         let sessionID = UUID()
         var items: [AgentTimelineItem] = []
@@ -261,7 +283,10 @@ final class StructuredAgentCoreTests: XCTestCase {
             "notice:turn-complete-turn-a", "message:answer:segment-5",
         ])
         let messages = items.compactMap { item -> String? in
-            if case .message(let value) = item { return value.text }
+            if case .message(let value) = item {
+                XCTAssertFalse(value.isStreaming)
+                return value.text
+            }
             return nil
         }
         XCTAssertEqual(messages, ["我先检查", "最终答案"])
@@ -431,6 +456,72 @@ final class StructuredAgentCoreTests: XCTestCase {
         let result = await session.resolveApproval(approvalID: "retry-manually", turnID: "turn-a", decision: .deny)
         XCTAssertTrue(result.succeeded)
         await session.stop()
+    }
+
+    @MainActor
+    func testLongTranscriptStreamsWithoutInvalidatingTheComposer() async throws {
+        let id = UUID()
+        let runtime = FakeAgentRuntime(sessionID: id)
+        let session = LocalStructuredAgentSession(
+            id: id, directory: FileManager.default.temporaryDirectory, adapter: FixedRuntimeAdapter(runtime: runtime),
+            eventHandler: { _ in }, stateHandler: { _, _ in }
+        )
+        await session.start()
+        defer { Task { await session.stop() } }
+        await runtime.emitTurnStarted("long")
+        await runtime.emitHistory(count: 500)
+        for _ in 0..<100 {
+            if session.timeline.count == 500, session.activeTurnID == "long" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(session.timeline.count, 500)
+        let changes = session.objectWillChange.sink { XCTFail("Output invalidated the entire session") }
+        defer { changes.cancel() }
+        @Bindable var drafts = session.drafts
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id.uuidString))
+        defer { defaults.removePersistentDomain(forName: id.uuidString) }
+        defaults.set(true, forKey: "agentTranscriptAutoScroll")
+        let host = NSHostingView(rootView: VStack {
+            LocalAgentTranscript(session: session, isRunning: true)
+            AgentPromptEditor(text: $drafts.prompt, shortcut: .commandEnter, send: {})
+        }.defaultAppStorage(defaults))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 640, height: 480),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func editors(_ view: NSView) -> [NSTextView] {
+            if let text = view as? NSTextView { return [text] }
+            return view.subviews.flatMap { editors($0) }
+        }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+        let editor = try XCTUnwrap(editors(host).first { $0.isEditable })
+        window.makeFirstResponder(editor)
+        for character in "连续输入" {
+            await runtime.emitHistory(count: 1)
+            editor.insertText(String(character), replacementRange: editor.selectedRange())
+            try await Task.sleep(for: .milliseconds(50))
+            host.layoutSubtreeIfNeeded()
+        }
+        let rendered = editors(host).compactMap { $0 as? AgentSelectableTextView }
+        XCTAssertLessThanOrEqual(rendered.count, 48)
+        XCTAssertTrue(rendered.contains { $0.string == "History 504" })
+        XCTAssertEqual(session.drafts.prompt, "连续输入")
+        XCTAssertTrue(window.firstResponder === editor)
+
+        defaults.set(false, forKey: "agentTranscriptAutoScroll")
+        try await Task.sleep(for: .milliseconds(50))
+        await runtime.emitHistory(count: 160)
+        for _ in 0..<100 {
+            if session.timeline.last?.id == "message:seq-664" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        host.layoutSubtreeIfNeeded()
+        let manual = editors(host).compactMap { $0 as? AgentSelectableTextView }
+        XCTAssertTrue(manual.contains { $0.string == "History 457" })
+        XCTAssertLessThanOrEqual(manual.count, 96)
+        XCTAssertEqual(session.timeline.last?.id, "message:seq-664")
+        XCTAssertTrue(window.firstResponder === editor)
     }
 
     @MainActor
@@ -745,6 +836,12 @@ private actor FakeAgentRuntime: StructuredAgentRuntime {
 
     func emitTurnStarted(_ turnID: String) {
         emit(.turnStarted(turnID: turnID), turnID: turnID)
+    }
+
+    func emitHistory(count: Int) {
+        for _ in 0..<count {
+            emit(.assistantMessageCompleted(text: "History \(sequence)"), turnID: "long")
+        }
     }
 
     func emitApproval(

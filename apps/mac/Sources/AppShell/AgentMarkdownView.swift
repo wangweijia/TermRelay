@@ -464,23 +464,25 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
-    func update(text: String, markdown: Bool, style: AgentTextStyle) {
-        guard source != text || self.markdown != markdown || self.style != style else { return }
+    @discardableResult
+    func update(text: String, markdown: Bool, style: AgentTextStyle) -> Bool {
+        guard source != text || self.markdown != markdown || self.style != style else { return false }
         if let source, !markdown, !self.markdown, self.style == style,
-           text.utf16.starts(with: source.utf16), let storage = textStorage {
+           text.utf8.starts(with: source.utf8), let storage = textStorage {
             let selection = selectedRange()
-            let suffix = (text as NSString).substring(from: (source as NSString).length)
+            let suffix = String(decoding: text.utf8.dropFirst(source.utf8.count), as: UTF8.self)
             storage.append(AgentRichText.render(suffix, markdown: false, style: style))
             self.source = text
             setSelectedRange(selection)
             cachedMeasurements.removeAll(keepingCapacity: true)
             invalidateIntrinsicContentSize()
-            return
+            return true
         }
         source = text
         self.markdown = markdown
         self.style = style
         replaceContent(with: AgentRichText.render(text, markdown: markdown, style: style))
+        return true
     }
 
     func replaceContent(with content: NSAttributedString) {

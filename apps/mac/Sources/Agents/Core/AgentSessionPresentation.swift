@@ -66,6 +66,38 @@ enum AgentTimelineProjector {
     private static let maximumCommandOutputCharacters = 200_000
     private static let maximumStreamingTextCharacters = 1_000_000
 
+    // Combine only adjacent deltas for display. The original event stream keeps every sequence ID.
+    static func applyBatch(_ events: [ToolEvent], to items: inout [AgentTimelineItem]) {
+        var remaining = events[...]
+        while let event = remaining.popFirst() {
+            var text = ""
+            let payload: ToolEventPayload
+            switch event.payload {
+            case .assistantTextDelta(let first) where event.correlation.itemID != nil:
+                text = first
+                while let next = remaining.first, next.correlation == event.correlation,
+                      case .assistantTextDelta(let delta) = next.payload {
+                    text += delta
+                    remaining.removeFirst()
+                }
+                payload = .assistantTextDelta(text: text)
+            case .commandOutput(let id, let first):
+                text = first
+                while let next = remaining.first, next.correlation == event.correlation,
+                      case .commandOutput(let commandID, let delta) = next.payload, commandID == id {
+                    text += delta
+                    remaining.removeFirst()
+                }
+                payload = .commandOutput(commandID: id, text: text)
+            default:
+                apply(event, to: &items)
+                continue
+            }
+            apply(ToolEvent(sessionID: event.sessionID, sequence: event.sequence, occurredAt: event.occurredAt,
+                            correlation: event.correlation, payload: payload), to: &items)
+        }
+    }
+
     static func apply(_ event: ToolEvent, to items: inout [AgentTimelineItem]) {
         let fallbackID = "seq-\(event.sequence)"
         let itemID = event.correlation.itemID ?? fallbackID
@@ -236,6 +268,11 @@ enum AgentTimelineProjector {
             return
         }
         guard case .message(var message) = items[last] else { return }
+        for index in indices.dropLast() {
+            guard case .message(var segment) = items[index] else { continue }
+            segment.isStreaming = false
+            items[index] = .message(segment)
+        }
         let precedingCount = priorText.count - message.text.count
         message.text = String(text.dropFirst(precedingCount).suffix(maximumStreamingTextCharacters))
         message.isStreaming = false
@@ -271,7 +308,10 @@ enum AgentTimelineProjector {
         in items: inout [AgentTimelineItem],
         update: (inout AgentCommandViewState) -> Void
     ) {
-        if let index = items.firstIndex(where: { $0.id == "command:\(id)" }),
+        if let index = items.lastIndex(where: {
+            if case .command(let command) = $0 { return command.id == id }
+            return false
+        }),
            case .command(var value) = items[index] {
             update(&value)
             items[index] = .command(value)
@@ -295,14 +335,17 @@ enum AgentTimelineProjector {
         append: Bool,
         in items: inout [AgentTimelineItem]
     ) {
-        let key = "\(kind):\(id)"
-        if let index = items.firstIndex(where: { $0.id == key }) {
+        if let index = items.lastIndex(where: { item in
+            switch item {
+            case .reasoning(let existingID, _): kind == "reasoning" && existingID == id
+            case .plan(let existingID, _): kind == "plan" && existingID == id
+            default: false
+            }
+        }) {
             switch items[index] {
-            case .reasoning:
-                let existing = if case .reasoning(_, let value) = items[index] { value } else { "" }
+            case .reasoning(_, let existing):
                 items[index] = .reasoning(id: id, text: append ? existing + text : text)
-            case .plan:
-                let existing = if case .plan(_, let value) = items[index] { value } else { "" }
+            case .plan(_, let existing):
                 items[index] = .plan(id: id, text: append ? existing + text : text)
             default: break
             }
@@ -330,7 +373,7 @@ enum AgentTimelineProjector {
         maximum: Int
     ) -> String {
         let combined = current + addition
-        guard combined.count > maximum else { return combined }
+        guard combined.utf8.count > maximum, combined.count > maximum else { return combined }
         return "[更早内容已省略]\n" + String(combined.suffix(maximum))
     }
 }

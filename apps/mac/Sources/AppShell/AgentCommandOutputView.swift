@@ -55,8 +55,7 @@ final class AgentCommandOutputScrollView: NSScrollView {
     func update(text: String, interaction: AgentTextInteraction?) {
         self.interaction = interaction
         outputView.interaction = interaction
-        outputView.update(text: text, markdown: false, style: .output)
-        needsLayout = true
+        if outputView.update(text: text, markdown: false, style: .output) { needsLayout = true }
     }
 
     override func layout() {

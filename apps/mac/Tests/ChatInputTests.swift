@@ -23,14 +23,19 @@ final class ChatInputTests: XCTestCase {
         await settle(host)
         let editor = try XCTUnwrap(textView(in: host))
         window.makeFirstResponder(editor)
+        let pasted = String(repeating: "长草稿😀\n", count: 2_000)
+        editor.insertText(pasted, replacementRange: editor.selectedRange())
+        await settle(host)
         for character in "连续输入一段话" {
             editor.insertText(String(character), replacementRange: editor.selectedRange())
         }
-        XCTAssertEqual(session.drafts.prompt, "连续输入一段话")
+        XCTAssertEqual(session.drafts.prompt, pasted + "连续输入一段话")
+        XCTAssertTrue(drafts.hasPrompt)
         session.drafts.customAnswers["request"] = ["answer": "补充信息"]
         session.drafts.prompt = ""
         await settle(host)
         XCTAssertEqual(editor.string, "")
+        XCTAssertFalse(drafts.hasPrompt)
     }
 
     @MainActor

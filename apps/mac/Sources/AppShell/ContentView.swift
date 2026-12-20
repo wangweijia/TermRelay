@@ -568,8 +568,7 @@ private struct StructuredAgentSessionView: View {
     }
 
     private var conversation: some View {
-        let timeline = visibleTimeline
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             if let failure = session.failureMessage {
                 Label(failure, systemImage: "xmark.octagon")
                     .foregroundStyle(.red)
@@ -577,25 +576,87 @@ private struct StructuredAgentSessionView: View {
                     .padding()
             }
 
-            AgentTranscript(sessionID: session.id, directory: session.directory, isRunning: session.state == .running,
-                            firstRowID: timeline.first?.id) {
-                ForEach(timeline) { item in
-                    AgentTimelineRow(item: item, sessionID: session.id) { input in
-                        LocalAgentUserInputCard(value: input, session: session)
-                    }
-                    .background { AgentTranscriptReadingRow() }
-                }
-            }
+            LocalAgentTranscript(session: session, isRunning: session.state == .running)
+                .id(session.id)
 
             LocalAgentComposer(session: session, drafts: session.drafts, isGitOpen: isGitOpen)
         }
     }
+}
 
-    private var visibleTimeline: [AgentTimelineItem] {
-        session.timeline.filter {
+struct LocalAgentTranscript: View {
+    let session: LocalStructuredAgentSession
+    let isRunning: Bool
+    @AppStorage("agentTranscriptAutoScroll") private var autoScroll = true
+    @State private var readingStart: String?
+    private let pageSize = 48
+
+    var body: some View {
+        let history = session.timeline.filter {
             if case .approval = $0 { return false }
             return true
         }
+        let latest = max(0, history.count - pageSize)
+        // Hold the first row while reading; a moving suffix would evict the reader's position.
+        let start = autoScroll ? latest : readingStart.map { id in
+            min(latest, history.firstIndex { $0.id == id } ?? 0)
+        } ?? latest
+        // Keep one extra page for incoming rows while the user is reading, not the whole session.
+        let end = min(history.count, start + pageSize * 2)
+        let rows = history[start..<end]
+        let earlierQuestions = history[..<start].filter(\.isPendingQuestion)
+        let laterQuestions = history[end...].filter(\.isPendingQuestion)
+        AgentTranscript(sessionID: session.id, directory: session.directory, isRunning: isRunning && end == history.count,
+                        firstRowID: rows.first?.id, onJumpToEnd: {
+            if !autoScroll, !history.isEmpty { readingStart = history[latest].id }
+        }) {
+            if start > 0 {
+                Button(autoScroll ? "查看更早消息并关闭自动滚动" : "显示更早消息") {
+                    readingStart = history[max(0, start - pageSize)].id
+                    autoScroll = false
+                }
+                .frame(maxWidth: .infinity)
+            }
+            ForEach(earlierQuestions + rows + laterQuestions) { item in
+                LocalTimelineRow(item: item, session: session).equatable()
+            }
+            if end < history.count {
+                Button("显示较新消息（还有 \(history.count - end) 条）") {
+                    readingStart = history[min(latest, start + pageSize)].id
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .onChange(of: autoScroll, initial: true) {
+            if autoScroll { readingStart = nil }
+            else if readingStart == nil { readingStart = rows.first?.id }
+        }
+        .onChange(of: rows.first?.id) {
+            if !autoScroll { readingStart = rows.first?.id }
+        }
+    }
+}
+
+private extension AgentTimelineItem {
+    var isPendingQuestion: Bool {
+        if case .userInput(let input) = self { return input.answers == nil }
+        return false
+    }
+}
+
+private struct LocalTimelineRow: View, Equatable {
+    let item: AgentTimelineItem
+    let session: LocalStructuredAgentSession
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session === rhs.session && lhs.item == rhs.item
+    }
+
+    var body: some View {
+        AgentTimelineRow(item: item, sessionID: session.id) { input in
+            LocalAgentUserInputCard(value: input, session: session)
+        }
+        .background { AgentTranscriptReadingRow() }
     }
 }
 
@@ -707,7 +768,7 @@ private struct LocalAgentComposer: View {
 
     private var canSend: Bool {
         !replying && session.canUpdateTodo
-            && (!session.draftAttachments.isEmpty || drafts.prompt.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil)
+            && (!session.draftAttachments.isEmpty || drafts.hasPrompt)
             && !session.preparingAttachments
             && (session.draftAttachments.isEmpty || !queueOccupied)
     }

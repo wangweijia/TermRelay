@@ -5,6 +5,7 @@ struct AgentTranscript<Rows: View>: View {
     var directory: URL? = nil
     let isRunning: Bool
     let firstRowID: String?
+    var onJumpToEnd: (() -> Void)? = nil
     @ViewBuilder let rows: Rows
     @AppStorage("agentTranscriptAutoScroll") private var autoScroll = true
     @State private var textInteraction = AgentTextInteraction()
@@ -35,6 +36,7 @@ struct AgentTranscript<Rows: View>: View {
                     .toggleStyle(.checkbox)
                     .help("有新内容时自动滚动到会话末尾")
                 Button {
+                    onJumpToEnd?()
                     jumpRequest = (sessionID, UUID())
                 } label: {
                     Label("跳到末尾", systemImage: "arrow.down.to.line")
@@ -182,6 +184,11 @@ struct AgentMessageBubble: View {
     var allowsFileLinks = true
     var loadAttachment: ((ChatAttachment) async -> (available: Bool, data: Data?))? = nil
 
+    private var renderMarkdown: Bool {
+        // Long streaming replies use the incremental text path until the final Markdown arrives.
+        message.role == .assistant && (!message.isStreaming || message.text.utf8.count < 4096)
+    }
+
     var body: some View {
         HStack {
             if message.role == .user { Spacer(minLength: 80) }
@@ -189,7 +196,7 @@ struct AgentMessageBubble: View {
                 Text(message.role == .user ? "你" : "Agent")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                AgentMarkdownView(text: message.text, markdown: message.role == .assistant,
+                AgentMarkdownView(text: message.text, markdown: renderMarkdown,
                                   allowsFileLinks: allowsFileLinks)
                 if message.role == .user {
                     ForEach(message.attachments) { attachment in

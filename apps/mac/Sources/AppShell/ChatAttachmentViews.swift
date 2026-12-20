@@ -69,7 +69,10 @@ struct AttachmentTextEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? AttachmentPasteTextView else { return }
         context.coordinator.parent = self
-        if !view.hasMarkedText(), view.string != text { view.string = text }
+        if !view.hasMarkedText(), context.coordinator.syncedText != text {
+            view.string = text
+            context.coordinator.syncedText = text
+        }
         if view.isEditable != !disabled { view.isEditable = !disabled }
         view.onFiles = onFiles
         view.onImage = onImage
@@ -79,9 +82,12 @@ struct AttachmentTextEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: AttachmentTextEditor
+        var syncedText = ""
         init(_ parent: AttachmentTextEditor) { self.parent = parent }
         func textDidChange(_ notification: Notification) {
-            if let view = notification.object as? NSTextView { parent.text = view.string }
+            guard let view = notification.object as? NSTextView else { return }
+            syncedText = view.string
+            parent.text = syncedText
         }
     }
 }

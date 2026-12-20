@@ -4,10 +4,23 @@ import Observation
 @MainActor
 @Observable
 final class AgentSessionDrafts {
-    var prompt = ""
+    private static let nonWhitespace = CharacterSet.whitespacesAndNewlines.inverted
+    var prompt = "" {
+        didSet {
+            let hasText = prompt.rangeOfCharacter(from: Self.nonWhitespace) != nil
+            if hasText != hasPrompt { hasPrompt = hasText }
+        }
+    }
+    private(set) var hasPrompt = false
     var manualModel = ""
     var selections: [String: [String: String]] = [:]
     var customAnswers: [String: [String: String]] = [:]
+}
+
+@MainActor
+@Observable
+final class AgentTranscriptState {
+    fileprivate(set) var items: [AgentTimelineItem] = []
 }
 
 @MainActor
@@ -23,7 +36,8 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private var supportsSteering = false
     @Published private(set) var state: StructuredSessionState = .created
     private(set) var events: [ToolEvent] = []
-    @Published private(set) var timeline: [AgentTimelineItem] = []
+    private let transcript = AgentTranscriptState()
+    var timeline: [AgentTimelineItem] { transcript.items }
     @Published private(set) var failureMessage: String?
     private(set) var providerReference: AgentSessionReference?
     @Published private(set) var autoApprovePolicy = 0
@@ -487,11 +501,9 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private func flushTimelineEvents() {
         guard !pendingTimelineEvents.isEmpty else { return }
         var projected = timeline
-        for event in pendingTimelineEvents {
-            AgentTimelineProjector.apply(event, to: &projected)
-        }
+        AgentTimelineProjector.applyBatch(pendingTimelineEvents, to: &projected)
         pendingTimelineEvents.removeAll(keepingCapacity: true)
-        timeline = Self.trimTimeline(projected)
+        transcript.items = Self.trimTimeline(projected)
     }
 
     private static func trimTimeline(_ items: [AgentTimelineItem]) -> [AgentTimelineItem] {

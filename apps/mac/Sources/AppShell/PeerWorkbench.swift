@@ -13,14 +13,17 @@ final class PeerWorkbench: ObservableObject {
     @Published private(set) var terminal: PeerTerminalScreen?
     @Published private(set) var message: String?
     @Published var selectedSession: UUID?
-    @Published var inputSelections: [String: [String: String]] = [:]
-    @Published var inputCustomAnswers: [String: [String: String]] = [:]
-    @Published private var drafts: [DraftKey: String] = [:]
+    @MainActor @Observable
+    fileprivate final class PromptDrafts {
+        var text: [DraftKey: String] = [:]
+    }
+    private let drafts = PromptDrafts()
+    let answers = AgentSessionDrafts()
     @Published private var attachmentDrafts: [DraftKey: [ChatAttachment]] = [:]
     @Published private(set) var preparingAttachments = false
     private let attachmentCacheID = UUID()
 
-    private struct DraftKey: Hashable {
+    fileprivate struct DraftKey: Hashable {
         let grantID: String
         let sessionID: UUID
     }
@@ -28,11 +31,11 @@ final class PeerWorkbench: ObservableObject {
     var draft: String {
         get {
             guard let grantID, let selectedSession else { return "" }
-            return drafts[DraftKey(grantID: grantID, sessionID: selectedSession)] ?? ""
+            return drafts.text[DraftKey(grantID: grantID, sessionID: selectedSession)] ?? ""
         }
         set {
             guard let grantID, let selectedSession else { return }
-            drafts[DraftKey(grantID: grantID, sessionID: selectedSession)] = newValue.isEmpty ? nil : newValue
+            drafts.text[DraftKey(grantID: grantID, sessionID: selectedSession)] = newValue.isEmpty ? nil : newValue
         }
     }
 
@@ -224,8 +227,8 @@ final class PeerWorkbench: ObservableObject {
         terminalInputTask?.cancel()
         terminalInputTask = nil
         terminalInputBuffer.removeAll()
-        inputSelections.removeAll()
-        inputCustomAnswers.removeAll()
+        answers.selections.removeAll()
+        answers.customAnswers.removeAll()
     }
 
     func refresh(using app: AppModel, list: Bool = false) async {
@@ -428,7 +431,7 @@ final class PeerWorkbench: ObservableObject {
             switch acknowledgement.status {
             case "completed":
                 let key = DraftKey(grantID: pending.grantID, sessionID: request.sessionId)
-                if ["turn.start", "todo.add"].contains(request.type), request.text == drafts[key] { drafts[key] = nil }
+                if ["turn.start", "todo.add"].contains(request.type), request.text == drafts.text[key] { drafts.text[key] = nil }
                 if let ids = request.attachmentIDs {
                     attachmentDrafts[key]?.removeAll { ids.contains($0.id) }
                     Task { [attachmentCacheID] in

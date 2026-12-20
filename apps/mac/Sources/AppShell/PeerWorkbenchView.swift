@@ -169,18 +169,7 @@ struct PeerWorkbenchView: View {
     }
 
     private func conversationView(_ conversation: PeerConversation) -> some View {
-        let draftRequest = promptRequest(sessionID: conversation.sessionId)
-        let tooLong = !draftRequest.promptFits
-        let canSend = workbench.canOperate && canSendPrompt(in: conversation) && !tooLong
-        let send = {
-            guard workbench.canOperate, let current = workbench.conversation, current.sessionId == conversation.sessionId,
-                  canSendPrompt(in: current) else { return }
-            let request = promptRequest(sessionID: conversation.sessionId)
-            guard request.promptFits else { return }
-            submit(request)
-        }
-
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running,
                             firstRowID: conversation.timeline?.first?.id ?? conversation.messages.first?.id) {
                 if let timeline = conversation.timeline {
@@ -192,10 +181,10 @@ struct PeerWorkbenchView: View {
                         }) { input in
                             AgentUserInputCard(
                                 value: input,
-                                selected: Binding(get: { workbench.inputSelections[input.id] ?? [:] },
-                                                  set: { workbench.inputSelections[input.id] = $0 }),
-                                custom: Binding(get: { workbench.inputCustomAnswers[input.id] ?? [:] },
-                                                set: { workbench.inputCustomAnswers[input.id] = $0 }),
+                                selected: Binding(get: { workbench.answers.selections[input.id] ?? [:] },
+                                                  set: { workbench.answers.selections[input.id] = $0 }),
+                                custom: Binding(get: { workbench.answers.customAnswers[input.id] ?? [:] },
+                                                set: { workbench.answers.customAnswers[input.id] = $0 }),
                                 enabled: workbench.canOperate
                             ) { answers in
                                 await workbench.sendAndWait(.init(type: "userInput.resolve", sessionId: conversation.sessionId,
@@ -222,6 +211,28 @@ struct PeerWorkbenchView: View {
             })
             .overlay(alignment: .topTrailing) { approvalPanel(for: conversation) }
 
+            PeerComposer(workbench: workbench, conversation: conversation, selectedGrant: selectedGrant, submit: submit)
+        }
+    }
+
+    private struct PeerComposer: View {
+        @EnvironmentObject private var app: AppModel
+        @ObservedObject var workbench: PeerWorkbench
+        let conversation: PeerConversation
+        let selectedGrant: PeerGrant?
+        let submit: (PeerCommandRequest) -> Void
+
+        var body: some View {
+            let draftRequest = promptRequest(sessionID: conversation.sessionId)
+            let tooLong = !draftRequest.promptFits
+            let canSend = workbench.canOperate && canSendPrompt(in: conversation) && !tooLong
+            let send = {
+                guard workbench.canOperate, let current = workbench.conversation, current.sessionId == conversation.sessionId,
+                      canSendPrompt(in: current) else { return }
+                let request = promptRequest(sessionID: conversation.sessionId)
+                guard request.promptFits else { return }
+                submit(request)
+            }
             AgentComposer(
                 sendTitle: conversation.queueOccupied ? "加入待办" : "发送并执行",
                 sendHelp: "发送快捷键 \(app.acpSendShortcut.displayName)",
@@ -312,6 +323,19 @@ struct PeerWorkbenchView: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
         }
+
+        private func canSendPrompt(in conversation: PeerConversation) -> Bool {
+            guard !workbench.preparingAttachments else { return false }
+            if !workbench.draftAttachments.isEmpty { return conversation.ready && !conversation.queueOccupied }
+            return conversation.canSend && workbench.draft.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil
+        }
+
+        private func promptRequest(sessionID: UUID) -> PeerCommandRequest {
+            let ids = workbench.draftAttachments.map(\.id)
+            let direct = !ids.isEmpty || workbench.conversation?.todo == nil
+            return .init(type: direct ? "turn.start" : "todo.add", sessionId: sessionID,
+                         commandId: UUID(), text: workbench.draft, attachmentIDs: ids.isEmpty ? nil : ids)
+        }
     }
 
     private func approvalPanel(for conversation: PeerConversation) -> some View {
@@ -341,19 +365,6 @@ struct PeerWorkbenchView: View {
         }
         .padding(.top, 8)
         .padding(.trailing, 16)
-    }
-
-    private func canSendPrompt(in conversation: PeerConversation) -> Bool {
-        guard !workbench.preparingAttachments else { return false }
-        if !workbench.draftAttachments.isEmpty { return conversation.ready && !conversation.queueOccupied }
-        return conversation.canSend && !workbench.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func promptRequest(sessionID: UUID) -> PeerCommandRequest {
-        let ids = workbench.draftAttachments.map(\.id)
-        let direct = !ids.isEmpty || workbench.conversation?.todo == nil
-        return .init(type: direct ? "turn.start" : "todo.add", sessionId: sessionID,
-                     commandId: UUID(), text: workbench.draft, attachmentIDs: ids.isEmpty ? nil : ids)
     }
 
     private func submit(_ request: PeerCommandRequest) {

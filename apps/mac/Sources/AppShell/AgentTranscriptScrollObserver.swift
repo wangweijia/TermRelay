@@ -82,6 +82,9 @@ final class AgentTranscriptScrollAnchor: NSView {
 
     func configure(sessionID: UUID, interaction: AgentTextInteraction, firstRowID: String? = nil, autoScroll: Bool = true,
                    jumpID: UUID? = nil) {
+        // Frame notifications already cover content growth. An editor refresh is not a scroll request.
+        guard isStopped || self.sessionID != sessionID || self.interaction !== interaction
+                || self.firstRowID != firstRowID || self.autoScroll != autoScroll || self.jumpID != jumpID else { return }
         isStopped = false
         let newJump = jumpID != nil && self.jumpID != jumpID
         if self.sessionID != sessionID {
