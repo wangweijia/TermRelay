@@ -540,7 +540,6 @@ private struct StructuredAgentSessionView: View {
     let displayName: String
     let isGitOpen: Bool
     let toggleGit: () -> Void
-    @State private var configurationError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -588,75 +587,94 @@ private struct StructuredAgentSessionView: View {
                 }
             }
 
-            AgentComposer(
-                sendTitle: session.isExternal ? nil : queueOccupied ? "加入待办" : "发送并执行",
-                sendHelp: session.draftAttachments.isEmpty || !queueOccupied
-                    ? "发送快捷键 \(appModel.acpSendShortcut.displayName)"
-                    : "带附件的消息可在会话空闲后发送",
-                canSend: canSend,
-                canInterrupt: [.running, .awaitingApproval, .awaitingUserInput].contains(session.state),
-                send: submitPrompt,
-                interrupt: { Task { _ = await session.interrupt() } }
-            ) {
-                if !session.configurationOptions.isEmpty {
-                    AgentConfigurationBar {
-                        ForEach(session.configurationOptions, id: \.id) { option in
-                            if option.choices.isEmpty && option.id == "model" {
-                                TextField("模型 ID", text: $session.manualModelDraft)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 220)
-                                Button("切换模型") { submitManualModel() }
-                                    .disabled(!session.canStartDirectTurn || !validManualModel)
-                            } else if !option.choices.isEmpty {
-                                AgentConfigurationPicker(
-                                    option: option, disabled: session.state != .ready || session.configurationUpdating
-                                ) { value in
-                                    Task {
-                                        let result = await session.setConfiguration(id: option.id, value: value)
-                                        configurationError = result.message
-                                    }
+            LocalAgentComposer(session: session, drafts: session.drafts, isGitOpen: isGitOpen)
+        }
+    }
+
+    private var visibleTimeline: [AgentTimelineItem] {
+        session.timeline.filter {
+            if case .approval = $0 { return false }
+            return true
+        }
+    }
+}
+
+private struct LocalAgentComposer: View {
+    @EnvironmentObject private var appModel: AppModel
+    @ObservedObject var session: LocalStructuredAgentSession
+    @Bindable var drafts: AgentSessionDrafts
+    let isGitOpen: Bool
+    @State private var configurationError: String?
+
+    var body: some View {
+        AgentComposer(
+            sendTitle: session.isExternal ? nil : queueOccupied ? "加入待办" : "发送并执行",
+            sendHelp: session.draftAttachments.isEmpty || !queueOccupied
+                ? "发送快捷键 \(appModel.acpSendShortcut.displayName)"
+                : "带附件的消息可在会话空闲后发送",
+            canSend: canSend,
+            canInterrupt: [.running, .awaitingApproval, .awaitingUserInput].contains(session.state),
+            send: submitPrompt,
+            interrupt: { Task { _ = await session.interrupt() } }
+        ) {
+            if !session.configurationOptions.isEmpty {
+                AgentConfigurationBar {
+                    ForEach(session.configurationOptions, id: \.id) { option in
+                        if option.choices.isEmpty && option.id == "model" {
+                            TextField("模型 ID", text: $drafts.manualModel)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 220)
+                            Button("切换模型") { submitManualModel() }
+                                .disabled(!session.canStartDirectTurn || !validManualModel)
+                        } else if !option.choices.isEmpty {
+                            AgentConfigurationPicker(
+                                option: option, disabled: session.state != .ready || session.configurationUpdating
+                            ) { value in
+                                Task {
+                                    let result = await session.setConfiguration(id: option.id, value: value)
+                                    configurationError = result.message
                                 }
                             }
                         }
                     }
                 }
-                if let configurationError {
-                    Text(configurationError).font(.caption).foregroundStyle(.red)
-                }
-                if !session.draftAttachments.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack {
-                            ForEach(session.draftAttachments) { attachment in
-                                ChatAttachmentCard(attachment: attachment, sessionID: session.id, remove: {
-                                    session.removeAttachment(attachment)
-                                })
-                            }
+            }
+            if let configurationError {
+                Text(configurationError).font(.caption).foregroundStyle(.red)
+            }
+            if !session.draftAttachments.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(session.draftAttachments) { attachment in
+                            ChatAttachmentCard(attachment: attachment, sessionID: session.id, remove: {
+                                session.removeAttachment(attachment)
+                            })
                         }
                     }
                 }
-                if let error = session.attachmentError { Text(error).font(.caption).foregroundStyle(.red) }
-            } input: {
-                if session.isExternal {
-                    Label("由项目 API 提交消息", systemImage: "link")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    AgentPromptEditor(
-                        text: $session.promptDraft, disabled: isGitOpen, shortcut: appModel.acpSendShortcut,
-                        onFiles: { urls in Task { await session.addAttachments(urls) } },
-                        onImage: { data in Task { await session.pasteImage(data) } },
-                        send: submitPrompt
-                    )
-                    .dropDestination(for: URL.self) { urls, _ in
-                        guard !session.isExternal, !session.preparingAttachments else { return false }
-                        Task { await session.addAttachments(urls) }
-                        return true
-                    }
-                }
-            } settings: {
-                composerSettings
             }
+            if let error = session.attachmentError { Text(error).font(.caption).foregroundStyle(.red) }
+        } input: {
+            if session.isExternal {
+                Label("由项目 API 提交消息", systemImage: "link")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                AgentPromptEditor(
+                    text: $drafts.prompt, disabled: isGitOpen, shortcut: appModel.acpSendShortcut,
+                    onFiles: { urls in Task { await session.addAttachments(urls) } },
+                    onImage: { data in Task { await session.pasteImage(data) } },
+                    send: submitPrompt
+                )
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard !session.isExternal, !session.preparingAttachments else { return false }
+                    Task { await session.addAttachments(urls) }
+                    return true
+                }
+            }
+        } settings: {
+            composerSettings
         }
     }
 
@@ -679,7 +697,7 @@ private struct StructuredAgentSessionView: View {
 
     private var canSend: Bool {
         session.canUpdateTodo
-            && (!session.promptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !session.draftAttachments.isEmpty)
+            && (!session.draftAttachments.isEmpty || drafts.prompt.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil)
             && !session.preparingAttachments
             && (session.draftAttachments.isEmpty || !queueOccupied)
     }
@@ -688,15 +706,8 @@ private struct StructuredAgentSessionView: View {
         session.state != .ready || session.todo.running != nil || !session.todo.pending.isEmpty
     }
 
-    private var visibleTimeline: [AgentTimelineItem] {
-        session.timeline.filter {
-            if case .approval = $0 { return false }
-            return true
-        }
-    }
-
     private var validManualModel: Bool {
-        let value = session.manualModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = drafts.manualModel.trimmingCharacters(in: .whitespacesAndNewlines)
         return !value.isEmpty && value.count <= 128 && value.allSatisfy {
             $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-")
         }
@@ -704,8 +715,8 @@ private struct StructuredAgentSessionView: View {
 
     private func submitManualModel() {
         guard session.canStartDirectTurn, validManualModel else { return }
-        let model = session.manualModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        session.manualModelDraft = ""
+        let model = drafts.manualModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        drafts.manualModel = ""
         Task {
             let result = await session.startTurn("/model --session \(model)", idempotencyKey: UUID())
             configurationError = result.message
@@ -714,18 +725,18 @@ private struct StructuredAgentSessionView: View {
 
     private func submitPrompt() {
         guard canSend else { return }
-        let text = session.promptDraft
+        let text = drafts.prompt
         let attachments = session.draftAttachments
         if attachments.isEmpty {
             let result = session.updateTodo(.add(text))
             session.attachmentError = result.message
-            if result.succeeded { session.promptDraft = "" }
+            if result.succeeded { drafts.prompt = "" }
             return
         }
         Task {
             let result = await session.startTurn(text, attachmentIDs: attachments.map(\.id), idempotencyKey: UUID())
             if result.succeeded {
-                if session.promptDraft == text { session.promptDraft = "" }
+                if drafts.prompt == text { drafts.prompt = "" }
                 session.draftAttachments.removeAll { sent in attachments.contains { $0.id == sent.id } }
             }
         }
@@ -1112,10 +1123,10 @@ private struct LocalAgentUserInputCard: View {
         let id = value.id
         AgentUserInputCard(
             value: value,
-            selected: Binding(get: { session.userInputSelections[id] ?? [:] },
-                              set: { session.userInputSelections[id] = $0 }),
-            custom: Binding(get: { session.userInputCustomAnswers[id] ?? [:] },
-                            set: { session.userInputCustomAnswers[id] = $0 }),
+            selected: Binding(get: { session.drafts.selections[id] ?? [:] },
+                              set: { session.drafts.selections[id] = $0 }),
+            custom: Binding(get: { session.drafts.customAnswers[id] ?? [:] },
+                            set: { session.drafts.customAnswers[id] = $0 }),
             enabled: true
         ) { answers in
             await session.resolveUserInput(requestID: id, turnID: value.request.turnID, answers: answers)

@@ -1,4 +1,14 @@
 import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class AgentSessionDrafts {
+    var prompt = ""
+    var manualModel = ""
+    var selections: [String: [String: String]] = [:]
+    var customAnswers: [String: [String: String]] = [:]
+}
 
 @MainActor
 final class LocalStructuredAgentSession: ObservableObject, Identifiable {
@@ -21,11 +31,8 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     @Published var draftAttachments: [ChatAttachment] = []
     @Published var attachmentError: String?
     @Published var preparingAttachments = false
-    @Published var promptDraft = ""
-    @Published var manualModelDraft = ""
+    let drafts = AgentSessionDrafts()
     @Published private(set) var todo = SessionTodo()
-    @Published var userInputSelections: [String: [String: String]] = [:]
-    @Published var userInputCustomAnswers: [String: [String: String]] = [:]
 
     private let adapter: any StructuredAgentAdapter
     let providerSessionID: String?
@@ -101,13 +108,13 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
                         self.configurationOptions = options
                     }
                     if case .userInputResolved(let requestID, _, _) = event.payload {
-                        self.userInputSelections[requestID] = nil
-                        self.userInputCustomAnswers[requestID] = nil
+                        self.drafts.selections[requestID] = nil
+                        self.drafts.customAnswers[requestID] = nil
                     }
                     if case .turnCompleted = event.payload {
                         self.autoApprovalAttempts.removeAll()
-                        self.userInputSelections.removeAll()
-                        self.userInputCustomAnswers.removeAll()
+                        self.drafts.selections.removeAll()
+                        self.drafts.customAnswers.removeAll()
                     }
                     self.enqueueTimelineEvent(event)
                     self.observeTodoTurn(event)

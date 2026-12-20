@@ -5,6 +5,35 @@ import XCTest
 
 final class ChatInputTests: XCTestCase {
     @MainActor
+    func testTypingDoesNotInvalidateTheSessionTranscript() async throws {
+        let session = LocalStructuredAgentSession(
+            directory: FileManager.default.temporaryDirectory, adapter: CodexStructuredAdapter(),
+            eventHandler: { _ in }, stateHandler: { _, _ in }
+        )
+        let changes = session.objectWillChange.sink { XCTFail("Typing invalidated the entire session") }
+        defer { changes.cancel() }
+        @Bindable var drafts = session.drafts
+        let host = NSHostingView(rootView: AgentPromptEditor(
+            text: $drafts.prompt, shortcut: .commandEnter, send: {}
+        ))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 400, height: 110),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        await settle(host)
+        let editor = try XCTUnwrap(textView(in: host))
+        window.makeFirstResponder(editor)
+        for character in "连续输入一段话" {
+            editor.insertText(String(character), replacementRange: editor.selectedRange())
+        }
+        XCTAssertEqual(session.drafts.prompt, "连续输入一段话")
+        session.drafts.customAnswers["request"] = ["answer": "补充信息"]
+        session.drafts.prompt = ""
+        await settle(host)
+        XCTAssertEqual(editor.string, "")
+    }
+
+    @MainActor
     func testInputWrapsLongLinesAndOnlyScrollsVertically() async throws {
         var draft = String(repeating: "a", count: 2_000) + "\n"
             + String(repeating: "long-path/中文😀", count: 100)
