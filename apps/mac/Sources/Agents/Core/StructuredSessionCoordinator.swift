@@ -54,13 +54,16 @@ actor StructuredSessionCoordinator {
                 }
             }
             state = .running
-        case .steer:
-            guard state == .running else {
-                throw AgentError.invalidState(expected: "running", actual: state)
-            }
+        case .steer(_, let turnID):
             guard await runtime.descriptor.capabilities.contains(.steering) else {
                 throw AgentError.unsupportedCapability("steering")
             }
+            guard state == .running, activeTurnID == turnID else {
+                throw AgentError.correlationMismatch("该轮次已结束、已切换或正在等待审批或回答")
+            }
+            // Rejecting a late reply must not degrade the current or subsequent turn.
+            try await runtime.send(action)
+            return
         case .interrupt:
             if let expectedTurnID, activeTurnID != expectedTurnID {
                 throw AgentError.correlationMismatch("该轮次已结束或已切换")

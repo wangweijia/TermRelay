@@ -137,7 +137,7 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
             protocolVersion: "v2",
             capabilities: [
                 .streamingText, .reasoning, .commandExecution, .commandOutput,
-                .fileChanges, .approvals, .userInput, .plans, .images,
+                .fileChanges, .approvals, .userInput, .plans, .images, .steering,
             ]
         )
         let stream = AsyncStream<ToolEvent>.makeStream()
@@ -172,6 +172,14 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
         ]
         if request.interactive {
             params["config"] = .object(["features.default_mode_request_user_input": .bool(true)])
+            params["developerInstructions"] = .string("""
+            When asking the user for information, examples, preferences or a decision, you must use \
+            request_user_input, not a question in a progress message. Ask in the user's language. \
+            Call it alone and wait for the user's answer before continuing. Do not run commands or \
+            other tools in parallel with the question. Never infer an answer from tool approvals. \
+            If the tool is unavailable, ask in your final message and end the turn without further work. \
+            Use the normal approval mechanism for permissions, not user questions.
+            """)
         }
         let result = try await client.request(method: "thread/start", params: .object(params))
         guard let id = result.object?["thread"]?.object?["id"]?.string else {
@@ -222,8 +230,24 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
                 activeTurnID = turnID
                 emit(.turnStarted(turnID: turnID), turnID: turnID)
             }
-        case .steer:
-            throw AgentError.unsupportedCapability("steering")
+        case .steer(let text, let turnID):
+            guard activeTurnID == turnID, pendingUserInputs.isEmpty else {
+                throw AgentError.correlationMismatch("该轮次已结束或有待回答的问题")
+            }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AgentError.protocolFailure("回复不能为空")
+            }
+            let messageID = UUID().uuidString.lowercased()
+            let result = try await request(method: "turn/steer", params: .object([
+                "threadId": .string(threadID),
+                "expectedTurnId": .string(turnID),
+                "clientUserMessageId": .string(messageID),
+                "input": .array([.object(["type": .string("text"), "text": .string(text)])]),
+            ]))
+            guard result.object?["turnId"]?.string == turnID else {
+                throw AgentError.correlationMismatch("Codex 未确认当前轮次的回复")
+            }
+            emit(.userMessage(messageID: messageID, text: text), turnID: turnID, itemID: messageID)
         case .interrupt:
             guard let activeTurnID else {
                 throw AgentError.invalidState(expected: "active turn", actual: .ready)

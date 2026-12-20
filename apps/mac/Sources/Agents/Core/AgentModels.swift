@@ -111,7 +111,7 @@ struct ApprovalResolution: Sendable, Equatable {
 
 enum ToolAction: Sendable, Equatable {
     case startTurn(TurnInput, idempotencyKey: UUID)
-    case steer(TurnInput)
+    case steer(text: String, turnID: String)
     case interrupt
     case resolveApproval(ApprovalResolution)
     case resolveUserInput(UserInputResolution)

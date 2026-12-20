@@ -10,7 +10,7 @@
 
 - 远程使用终端，输入命令、查看输出。
 - 与 Codex、GitHub Copilot CLI、DeepSeek DSH 对话。
-- AI 需要补充信息时，在聊天里的「Agent 需要你的回答」卡片选择或填写答案，点「提交回答」继续当前任务。普通输入框用于新任务；「全部审批」不会代答。
+- AI 需要补充信息时，在「Agent 需要你的回答」卡片选择或填写答案，点「提交回答」继续当前任务。「全部审批」不会代答。Mac 本地 Codex 运行中若只发了普通问句，在输入框填写纯文本后点「回复当前任务」；「加入待办」和发送快捷键仍用于排队新任务。
 - 在 Mac 的「设置 → 用量」或 Web／手机的「配置 → 工具用量」查看 Codex 和 GitHub Copilot 账号的剩余额度及重置时间（不是累计 token 数）。Web 查询需更新 Mac App 和 Server，并保持 Mac 在线；无需在 Mac 上另行授权。
 - 在 Mac 和 Web / 手机的聊天中添加图片、PDF、TXT、Markdown 文件；详见[聊天附件](docs/CHAT_ATTACHMENTS.md)。
 - 在 Mac、Web 和手机查看项目 Git 状态及逐文件 Diff，或执行简单的 Pull / Push。

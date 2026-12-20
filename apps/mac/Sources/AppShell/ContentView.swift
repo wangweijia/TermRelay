@@ -605,6 +605,7 @@ private struct LocalAgentComposer: View {
     @Bindable var drafts: AgentSessionDrafts
     let isGitOpen: Bool
     @State private var configurationError: String?
+    @State private var replying = false
 
     var body: some View {
         AgentComposer(
@@ -689,6 +690,15 @@ private struct LocalAgentComposer: View {
                 AutoApprovalSettingsButton(policy: session.autoApprovePolicy) { policy in
                     appModel.setAutoApprove(sessionID: session.id, policy: policy)
                 }
+                if let turnID = session.replyTurnID {
+                    Button {
+                        reply(to: turnID)
+                    } label: {
+                        Label("回复当前任务", systemImage: "arrowshape.turn.up.left")
+                    }
+                    .disabled(!canSend || !session.draftAttachments.isEmpty)
+                    .help("将纯文本直接发给正在运行的任务，不加入待办")
+                }
             }
         }
         .controlSize(.small)
@@ -696,7 +706,7 @@ private struct LocalAgentComposer: View {
     }
 
     private var canSend: Bool {
-        session.canUpdateTodo
+        !replying && session.canUpdateTodo
             && (!session.draftAttachments.isEmpty || drafts.prompt.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil)
             && !session.preparingAttachments
             && (session.draftAttachments.isEmpty || !queueOccupied)
@@ -720,6 +730,18 @@ private struct LocalAgentComposer: View {
         Task {
             let result = await session.startTurn("/model --session \(model)", idempotencyKey: UUID())
             configurationError = result.message
+        }
+    }
+
+    private func reply(to turnID: String) {
+        guard canSend, session.draftAttachments.isEmpty else { return }
+        let text = drafts.prompt
+        replying = true
+        Task {
+            defer { replying = false }
+            let result = await session.replyToTurn(text, turnID: turnID)
+            session.attachmentError = result.message
+            if result.succeeded, drafts.prompt == text { drafts.prompt = "" }
         }
     }
 

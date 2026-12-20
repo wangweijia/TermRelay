@@ -15,7 +15,7 @@ Mac 和 Linux 会先尝试按当前策略自动处理新请求。成功后只对
 
 ## 问答与审批
 
-Mac 和 Linux 新建普通 Codex 会话时为当前线程开启 `features.default_mode_request_user_input`，不修改全局配置。问题通过 `item/tool/requestUserInput` 独立处理。默认模式下 Codex 仍可能并行执行其他工作，是否发起提问由模型决定。
+Mac 和 Linux 新建普通 Codex 会话时为当前线程开启 `features.default_mode_request_user_input`，不修改全局配置。问题通过 `item/tool/requestUserInput` 独立处理。Mac 本地交互会话还通过 `developerInstructions` 要求 Codex 单独调用提问工具并等待回答，不并行执行其他操作。该指令不能强制暂停已经运行的命令。若模型仍用普通文本提问，可点「回复当前任务」通过 `turn/steer` 向指定轮次追加文字；不创建新任务，不替代问答卡片，轮次不匹配或发送失败时保留草稿。
 
 Mac 的 Copilot、DSH 支持 ACP `elicitation/create` 会话表单（文本、单选、布尔值）。对不提供原生表单的 CLI，TermRelay 会提示模型在确需用户补充信息时以单独一行 `需要你回答：具体问题` 结束回复。收到 `end_turn` 后，当前任务保留，提交回答在原 ACP 会话继续；中断则结束本轮。该兼容方式依赖模型遵守格式，不用问号或一般进度说明猜测是否需要暂停，也不用于收集凭据。外部 AI API 的提示词不变。
 

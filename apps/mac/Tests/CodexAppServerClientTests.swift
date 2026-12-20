@@ -190,6 +190,8 @@ final class CodexAppServerClientTests: XCTestCase {
         XCTAssertEqual(threadStart["method"] as? String, "thread/start")
         let config = (threadStart["params"] as? [String: Any])?["config"] as? [String: Any]
         XCTAssertEqual(config?["features.default_mode_request_user_input"] as? Bool, true)
+        let instructions = (threadStart["params"] as? [String: Any])?["developerInstructions"] as? String
+        XCTAssertTrue(instructions?.contains("request_user_input") == true)
         try await transport.respondToRequest(at: 2, result: [
             "thread": ["id": "thread-a"],
         ])
@@ -276,6 +278,10 @@ final class CodexAppServerClientTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(20))
         let inputState = await coordinator.state
         XCTAssertEqual(inputState, .awaitingUserInput)
+        do {
+            try await coordinator.send(.steer(text: "普通消息", turnID: "turn-a"))
+            XCTFail("A reply must not bypass the pending question")
+        } catch { XCTAssertTrue(error is AgentError) }
         try await coordinator.send(.resolveUserInput(UserInputResolution(
             requestID: "input:901", turnID: "turn-a", answers: ["strategy": ["修复"]]
         )))
@@ -337,6 +343,53 @@ final class CodexAppServerClientTests: XCTestCase {
         let deleteThread = try await transport.waitForSentMessage(at: 3)
         XCTAssertEqual(deleteThread["method"] as? String, "thread/delete")
         try await transport.respondToRequest(at: 3, result: [:])
+        await stopping.value
+    }
+
+    func testReplyTargetsOnlyTheRunningTurnAndDoesNotStartANewTurn() async throws {
+        let id = UUID()
+        let workspace = FileManager.default.temporaryDirectory
+        let transport = FakeCodexTransport()
+        let runtime = CodexStructuredRuntime(
+            sessionID: id, workspaceURL: workspace, providerVersion: "test",
+            client: CodexAppServerClient(transport: transport, timeout: .seconds(1))
+        )
+        let coordinator = StructuredSessionCoordinator(runtime: runtime)
+        let starting = Task { try await coordinator.start(request: .init(sessionID: id, workspaceURL: workspace)) }
+        try await transport.respondToRequest(at: 0, result: [:])
+        try await transport.respondToRequest(at: 2, result: ["thread": ["id": "thread"]])
+        try await starting.value
+        let turn = Task { try await coordinator.send(.startTurn(.init(text: "检查搜索"), idempotencyKey: UUID())) }
+        try await transport.respondToRequest(at: 3, result: ["turn": ["id": "current"]])
+        try await turn.value
+        for _ in 0..<100 {
+            if await coordinator.activeTurnID == "current" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        do {
+            try await coordinator.send(.steer(text: "过期回复", turnID: "previous"))
+            XCTFail("A stale reply must not reach a different turn")
+        } catch { XCTAssertTrue(error is AgentError) }
+        let reply = Task { try await coordinator.send(.steer(text: "关键词是接口", turnID: "current")) }
+        let request = try await transport.waitForSentMessage(at: 4)
+        XCTAssertEqual(request["method"] as? String, "turn/steer")
+        let params = try XCTUnwrap(request["params"] as? [String: Any])
+        XCTAssertEqual(params["threadId"] as? String, "thread")
+        XCTAssertEqual(params["expectedTurnId"] as? String, "current")
+        XCTAssertEqual(params["input"] as? [[String: String]], [["type": "text", "text": "关键词是接口"]])
+        try await transport.respondToRequest(at: 4, result: ["turnId": "current"])
+        try await reply.value
+        let rejected = Task { try await coordinator.send(.steer(text: "下一条", turnID: "current")) }
+        try await transport.respondToRequest(at: 5, result: ["turnId": "different"])
+        do {
+            try await rejected.value
+            XCTFail("A mismatched acknowledgement must not clear the draft")
+        } catch { XCTAssertTrue(error is AgentError) }
+        let state = await coordinator.state
+        XCTAssertEqual(state, .running)
+        let stopping = Task { await coordinator.stop() }
+        try await transport.respondToRequest(at: 6, result: [:])
+        try await transport.respondToRequest(at: 7, result: [:])
         await stopping.value
     }
 

@@ -19,7 +19,8 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     let id: UUID
     let directory: URL
     let startedAt: String
-    private(set) var activeTurnID: String?
+    @Published private(set) var activeTurnID: String?
+    private var supportsSteering = false
     @Published private(set) var state: StructuredSessionState = .created
     private(set) var events: [ToolEvent] = []
     @Published private(set) var timeline: [AgentTimelineItem] = []
@@ -89,6 +90,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
                 workspaceURL: directory,
                 environment: environment
             ))
+            supportsSteering = await runtime.descriptor.capabilities.contains(.steering)
             let coordinator = StructuredSessionCoordinator(runtime: runtime)
             self.coordinator = coordinator
             let stream = coordinator.events
@@ -189,6 +191,17 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
             attachmentError = message
             return .rejected("attachment_failed", message)
         }
+    }
+
+    var replyTurnID: String? {
+        !isExternal && supportsSteering && state == .running ? activeTurnID : nil
+    }
+
+    func replyToTurn(_ text: String, turnID: String) async -> RemoteCommandResult {
+        guard replyTurnID == turnID else {
+            return .rejected("turn_unavailable", "当前任务已结束或暂时无法接收回复")
+        }
+        return await send(.steer(text: text, turnID: turnID))
     }
 
     var canUpdateTodo: Bool {
@@ -383,7 +396,7 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
     private func refreshState() async {
         guard let coordinator else { return }
         let snapshot = await coordinator.snapshot()
-        activeTurnID = snapshot.activeTurnID
+        if activeTurnID != snapshot.activeTurnID { activeTurnID = snapshot.activeTurnID }
         setState(snapshot.state)
         dispatchTodoIfReady()
     }
