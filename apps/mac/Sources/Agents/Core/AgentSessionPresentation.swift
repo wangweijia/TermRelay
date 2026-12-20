@@ -150,6 +150,11 @@ enum AgentTimelineProjector {
                 items[index] = .userInput(value)
             }
         case .turnCompleted(let turnID, let status):
+            for index in items.indices {
+                guard case .userInput(let input) = items[index], input.request.turnID == turnID,
+                      input.answers == nil else { continue }
+                items[index] = .notice(id: "closed-input:\(input.id)", text: "本轮已结束，问题未回答", isError: false)
+            }
             upsertNotice(
                 id: "turn-complete-\(turnID)",
                 text: status == .completed ? "执行完成" : "执行结束：\(status.rawValue)",

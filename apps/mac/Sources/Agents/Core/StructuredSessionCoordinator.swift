@@ -129,6 +129,10 @@ actor StructuredSessionCoordinator {
         pendingApprovals.values.sorted { $0.approvalID < $1.approvalID }
     }
 
+    func outstandingQuestions() -> [UserInputRequest] {
+        pendingUserInputs.values.sorted { $0.requestID < $1.requestID }
+    }
+
     func supportsImageInput() async -> Bool { await runtime.supportsImageInput() }
 
     func configurationOptions() async throws -> [AgentConfigOption] {
@@ -254,7 +258,8 @@ actor StructuredSessionCoordinator {
 
     private func refreshHumanRequestState() {
         guard state == .running || state == .awaitingApproval || state == .awaitingUserInput else { return }
-        if pendingUserInputs.values.contains(where: \.isBlocking) {
+        // Codex default mode can continue working while a question is still open.
+        if !pendingUserInputs.isEmpty {
             state = .awaitingUserInput
         } else {
             state = pendingApprovals.isEmpty ? .running : .awaitingApproval

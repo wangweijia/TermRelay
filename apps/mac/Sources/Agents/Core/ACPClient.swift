@@ -4,6 +4,7 @@ enum ACPMessage: Sendable {
     case notification(method: String, params: JSONValue)
     case request(id: JSONValue, method: String, params: JSONValue)
     case requestCompleted(method: String)
+    case promptCompleted(result: JSONValue)
 }
 
 protocol ACPTransport: Sendable {
@@ -39,12 +40,12 @@ actor ACPClient {
         messageContinuation = stream.continuation
     }
 
-    func start() async throws -> JSONValue {
+    func start(supportsForms: Bool = false) async throws -> JSONValue {
         try startTransport()
         do {
             return try await request(method: "initialize", params: .object([
                 "protocolVersion": .number(1),
-                "clientCapabilities": .object([:]),
+                "clientCapabilities": .object(supportsForms ? ["elicitation": .object(["form": .object([:])])] : [:]),
                 "clientInfo": .object([
                     "name": .string("termrelay"),
                     "title": .string("TermRelay"),
@@ -142,6 +143,9 @@ actor ACPClient {
                 if request.method == "session/load" {
                     // Keep replay notifications ahead of the load-completion barrier.
                     messageContinuation.yield(.requestCompleted(method: request.method))
+                } else if request.method == "session/prompt" {
+                    // Inspect the final response only after every preceding message chunk has been consumed.
+                    messageContinuation.yield(.promptCompleted(result: envelope.result ?? .null))
                 }
                 request.continuation.resume(returning: envelope.result ?? .null)
             }

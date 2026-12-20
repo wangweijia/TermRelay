@@ -144,7 +144,7 @@ actor AIRuntimeManager {
             try? await Task.sleep(for:.seconds(30)); guard !Task.isCancelled else { return }; await self?.startupExpired(c.id)
         }
         do {
-            try await coordinator.start(request:AgentSessionRequest(sessionID:uuid,workspaceURL:directory))
+            try await coordinator.start(request:AgentSessionRequest(sessionID:uuid,workspaceURL:directory,interactive:false))
             guard online, epoch == generation, entries[c.id] != nil else { await coordinator.stop(); return }
             let options = try await coordinator.configurationOptions()
             if let model = c.model { _ = try await coordinator.setConfiguration(id:"model",value:model) }

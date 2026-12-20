@@ -104,6 +104,7 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
     private var providerSessionID: String?
     private var activeTurnID: String?
     private var pendingApprovals: [String: PendingApproval] = [:]
+    private var userInput = ACPUserInput()
     private var assistantMessages: [String: String] = [:]
     private var sequence: UInt64 = 0
     private var stopped = false
@@ -127,7 +128,7 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
             protocolVersion: "1",
             capabilities: [
                 .streamingText, .reasoning, .commandExecution, .commandOutput,
-                .fileChanges, .approvals, .plans, .usage,
+                .fileChanges, .approvals, .userInput, .plans, .usage,
             ]
         )
         let stream = AsyncStream<ToolEvent>.makeStream()
@@ -136,7 +137,7 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
     }
 
     func start() async throws {
-        let initialized = try await client.start()
+        let initialized = try await client.start(supportsForms: true)
         guard initialized.object?["protocolVersion"]?.integer == 1 else {
             throw AgentError.protocolFailure("DSH 未协商到 ACP v1")
         }
@@ -156,6 +157,7 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
               request.workspaceURL.standardizedFileURL == workspaceURL.standardizedFileURL else {
             throw AgentError.correlationMismatch("创建请求不属于当前 DSH runtime")
         }
+        userInput.interactive = request.interactive
         let result = try await client.request(method: "session/new", params: .object([
             "cwd": .string(workspaceURL.path),
             "mcpServers": .array([]),
@@ -183,12 +185,12 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
         switch action {
         case .startTurn(let input, let idempotencyKey):
             guard input.images.isEmpty || imageInputSupported else { throw AgentError.unsupportedCapability("image input") }
-            guard promptTask == nil else {
+            guard activeTurnID == nil else {
                 throw AgentError.invalidState(expected: "no active prompt", actual: .running)
             }
             let text = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty || !input.attachments.isEmpty || !input.images.isEmpty else { throw AgentError.protocolFailure("Turn 输入不能为空") }
-            let content = try input.acpContent(supportsImages: imageInputSupported)
+            let content = userInput.prepare(try input.acpContent(supportsImages: imageInputSupported))
             let turnID = idempotencyKey.uuidString.lowercased()
             activeTurnID = turnID
             assistantMessages.removeAll()
@@ -200,9 +202,15 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
         case .steer:
             throw AgentError.unsupportedCapability("steering")
         case .interrupt:
-            guard activeTurnID != nil else {
+            guard let activeTurnID else {
                 throw AgentError.invalidState(expected: "active turn", actual: .ready)
             }
+            if userInput.interrupt() {
+                self.activeTurnID = nil
+                emit(.turnCompleted(turnID: activeTurnID, status: .interrupted), turnID: activeTurnID)
+                return
+            }
+            await cancelForms()
             try await client.notify(method: "session/cancel", params: .object([
                 "sessionId": .string(providerSessionID),
             ]))
@@ -235,14 +243,27 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
                 itemID: pending.itemID,
                 approvalID: resolution.approvalID
             )
-        case .resolveUserInput:
-            throw AgentError.unsupportedCapability("requestUserInput")
+        case .resolveUserInput(let resolution):
+            guard activeTurnID == resolution.turnID else { throw AgentError.correlationMismatch("问题已结束") }
+            if let form = userInput.forms[resolution.requestID] {
+                try await client.respond(id: form.rpcID, result: form.response(resolution))
+                userInput.forms.removeValue(forKey: resolution.requestID)
+            } else {
+                let content = try userInput.resume(resolution)
+                assistantMessages.removeAll()
+                promptTask = Task { [weak self] in
+                    await self?.runPrompt(sessionID: providerSessionID, turnID: resolution.turnID, content: content)
+                }
+            }
+            emit(.userInputResolved(requestID: resolution.requestID, turnID: resolution.turnID, answers: resolution.answers),
+                 turnID: resolution.turnID, itemID: resolution.requestID)
         }
     }
 
     func stop() async {
         guard !stopped else { return }
         stopped = true
+        await cancelForms()
         for pending in pendingApprovals.values {
             try? await client.respond(
                 id: pending.rpcID,
@@ -273,35 +294,57 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
 
     private func runPrompt(sessionID: String, turnID: String, content: [JSONValue]) async {
         do {
-            let result = try await client.request(method: "session/prompt", params: .object([
+            _ = try await client.request(method: "session/prompt", params: .object([
                 "sessionId": .string(sessionID),
                 "prompt": .array(content),
             ]), timeout: nil)
-            guard activeTurnID == turnID else { return }
-            for (messageID, text) in assistantMessages where !text.isEmpty {
-                emit(.assistantMessageCompleted(text: text), turnID: turnID, itemID: messageID)
-            }
-            let stopReason = result.object?["stopReason"]?.string
-            let status: TurnCompletionStatus = stopReason == "cancelled" ? .interrupted
-                : stopReason == nil ? .failed : .completed
-            emit(.turnCompleted(turnID: turnID, status: status), turnID: turnID)
         } catch {
             guard activeTurnID == turnID, !stopped else { return }
+            userInput.forms.removeAll()
+            activeTurnID = nil
+            promptTask = nil
             emit(.failed(code: "dsh_prompt", message: error.localizedDescription), turnID: turnID)
             emit(.turnCompleted(turnID: turnID, status: .failed), turnID: turnID)
         }
-        if activeTurnID == turnID { activeTurnID = nil }
-        promptTask = nil
+    }
+
+    private func cancelForms() async {
+        let forms = userInput.forms.values
+        userInput.forms.removeAll()
+        for form in forms {
+            try? await client.respond(id: form.rpcID, result: .object(["action": .string("cancel")]))
+        }
     }
 
     private func receive(_ message: ACPMessage) async {
         switch message {
+        case .promptCompleted(let result):
+            guard !stopped, let turnID = activeTurnID else { return }
+            promptTask = nil
+            for (messageID, text) in assistantMessages where !text.isEmpty {
+                emit(.assistantMessageCompleted(text: text), turnID: turnID, itemID: messageID)
+            }
+            if let request = userInput.finishPrompt(result, turnID: turnID, messages: assistantMessages) {
+                emit(.userInputRequested(request), turnID: turnID, itemID: request.itemID)
+                return
+            }
+            let reason = result.object?["stopReason"]?.string
+            let status: TurnCompletionStatus = reason == "cancelled" ? .interrupted : reason == nil ? .failed : .completed
+            activeTurnID = nil
+            userInput.forms.removeAll()
+            emit(.turnCompleted(turnID: turnID, status: status), turnID: turnID)
         case .requestCompleted:
             break
         case .notification(let method, let params):
             if method == "session/update" { receiveSessionUpdate(params) }
         case .request(let id, let method, let params):
-            if method == "session/request_permission" {
+            if method == "elicitation/create" {
+                if let request = userInput.receiveForm(id: id, params: params, sessionID: providerSessionID, turnID: activeTurnID) {
+                    emit(.userInputRequested(request), turnID: request.turnID, itemID: request.itemID)
+                } else {
+                    try? await client.respond(id: id, result: .object(["action": .string("decline")]))
+                }
+            } else if method == "session/request_permission" {
                 await receivePermissionRequest(id: id, params: params)
             } else {
                 try? await client.respond(
@@ -322,7 +365,7 @@ actor DSHStructuredRuntime: StructuredAgentRuntime {
         switch kind {
         case "agent_message_chunk":
             guard let text = textContent(update["content"]), !text.isEmpty else { return }
-            let messageID = update["messageId"]?.string ?? "assistant-\(turnID)"
+            let messageID = userInput.messageID(update["messageId"]?.string, turnID: turnID)
             assistantMessages[messageID, default: ""] += text
             emit(.assistantTextDelta(text: text), turnID: turnID, itemID: messageID)
         case "agent_thought_chunk":

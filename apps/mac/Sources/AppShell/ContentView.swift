@@ -990,7 +990,7 @@ private struct AgentApprovalToast: View {
             }
         }
         .disabled(
-            submittingDecision != nil || session.state != .awaitingApproval
+            submittingDecision != nil || ![.awaitingApproval, .awaitingUserInput].contains(session.state)
                 || request.expiresAt <= Date()
         )
     }
@@ -1085,7 +1085,7 @@ struct AutoApprovalSettingsButton: View {
                     }
                 }
                 Divider()
-                Text("仅对此会话生效，自动批准使用单次授权。")
+                Text("仅对此会话生效，自动批准使用单次授权。全部审批也不会代你回答问题。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

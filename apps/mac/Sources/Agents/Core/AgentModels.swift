@@ -23,6 +23,7 @@ struct AgentCapabilities: OptionSet, Codable, Sendable {
     static let approvals = Self(rawValue: 1 << 5)
     static let plans = Self(rawValue: 1 << 6)
     static let steering = Self(rawValue: 1 << 7)
+    static let userInput = Self(rawValue: 1 << 8)
     static let images = Self(rawValue: 1 << 10)
     static let subagents = Self(rawValue: 1 << 11)
     static let usage = Self(rawValue: 1 << 12)
@@ -63,11 +64,13 @@ struct AgentSessionRequest: Sendable {
     let sessionID: UUID
     let workspaceURL: URL
     let providerSessionID: String?
+    let interactive: Bool
 
-    init(sessionID: UUID, workspaceURL: URL, providerSessionID: String? = nil) {
+    init(sessionID: UUID, workspaceURL: URL, providerSessionID: String? = nil, interactive: Bool = true) {
         self.sessionID = sessionID
         self.workspaceURL = workspaceURL
         self.providerSessionID = providerSessionID
+        self.interactive = interactive
     }
 }
 

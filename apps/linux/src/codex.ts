@@ -62,6 +62,7 @@ export class CodexRuntime implements AgentRuntime {
     await this.client.notify('initialized', {});
     const result = record(await this.client.request('thread/start', {
       cwd: this.directory, approvalPolicy: 'on-request', approvalsReviewer: 'user',
+      config: { 'features.default_mode_request_user_input': true },
       sandbox: 'workspace-write', ephemeral: true, serviceName: 'termrelay',
     }));
     this.threadId = text(record(result.thread).id);

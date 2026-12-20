@@ -439,6 +439,100 @@ final class CopilotACPClientTests: XCTestCase {
 }
 
 final class ACPClientTests: XCTestCase {
+    func testBothProvidersWaitForFormsAndResumeClarificationsInTheSameTurn() async throws {
+        for provider in ["Copilot", "DSH"] {
+            let transport = FakeCopilotACPTransport()
+            let client = ACPClient(transport: transport, providerName: provider)
+            let sessionID = UUID()
+            let directory = FileManager.default.temporaryDirectory
+            let runtime: any StructuredAgentRuntime = if provider == "Copilot" {
+                CopilotStructuredRuntime(sessionID: sessionID, workspaceURL: directory, providerVersion: "test", client: client)
+            } else {
+                DSHStructuredRuntime(sessionID: sessionID, workspaceURL: directory, providerVersion: "test",
+                                     client: client, runtimeHome: directory.appendingPathComponent(UUID().uuidString))
+            }
+            let coordinator = StructuredSessionCoordinator(runtime: runtime)
+            let starting = Task {
+                try await coordinator.start(request: .init(sessionID: sessionID, workspaceURL: directory))
+            }
+            let initialize = try await transport.waitForSentMessage(at: 0)
+            let capabilities = (initialize["params"] as? [String: Any])?["clientCapabilities"] as? [String: Any]
+            XCTAssertNotNil((capabilities?["elicitation"] as? [String: Any])?["form"])
+            transport.respond(to: initialize, result: ["protocolVersion": 1])
+            transport.respond(to: try await transport.waitForSentMessage(at: 1), result: ["sessionId": "acp-session"])
+            try await starting.value
+            let turn = UUID()
+            let turnID = turn.uuidString.lowercased()
+            try await coordinator.send(.startTurn(.init(text: "选择接口"), idempotencyKey: turn))
+            let prompt = try await transport.waitForSentMessage(at: 2)
+            func pendingQuestion() async throws -> UserInputRequest {
+                for _ in 0..<100 {
+                    if let question = await coordinator.outstandingQuestions().first { return question }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                throw AgentError.protocolFailure("Missing user input for \(provider)")
+            }
+            func form(_ session: String, id: Int) {
+                transport.receive(["jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": [
+                    "sessionId": session, "mode": "form", "message": "选择接口",
+                    "requestedSchema": ["type": "object", "properties": [
+                        "connector": ["type": "string", "oneOf": [["title": "两针", "const": "2P"]]],
+                        "notes": ["type": "string"],
+                    ], "required": ["connector", "notes"]],
+                ]])
+            }
+            form("other-session", id: 41)
+            let declined = try await transport.waitForSentMessage(at: 3)
+            XCTAssertEqual((declined["result"] as? [String: Any])?["action"] as? String, "decline")
+            form("acp-session", id: 42)
+            let question = try await pendingQuestion()
+            let state = await coordinator.state
+            XCTAssertEqual(state, .awaitingUserInput)
+            XCTAssertEqual(question.questions.count, 2)
+            do {
+                try await coordinator.send(.resolveUserInput(.init(requestID: question.requestID, turnID: turnID,
+                                                                    answers: ["connector": ["两针"]])))
+                XCTFail("A missing answer must keep the request pending.")
+            } catch { XCTAssertTrue(error is AgentError) }
+            try await coordinator.send(.resolveUserInput(.init(requestID: question.requestID, turnID: turnID,
+                                                                answers: ["connector": ["两针"], "notes": ["白色"]])))
+            let response = try await transport.waitForSentMessage(at: 4)
+            XCTAssertEqual(response["id"] as? Int, 42)
+            let result = try XCTUnwrap(response["result"] as? [String: Any])
+            XCTAssertEqual(result["action"] as? String, "accept")
+            XCTAssertEqual(result["content"] as? [String: String], ["connector": "2P", "notes": "白色"])
+
+            for text in ["请核对。\n需要你", "回答：插头间距是多少？"] {
+                transport.receive(["method": "session/update", "params": ["sessionId": "acp-session", "update": [
+                    "sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": text],
+                ]]])
+            }
+            transport.respond(to: prompt, result: ["stopReason": "end_turn"])
+            let followUp = try await pendingQuestion()
+            XCTAssertEqual(followUp.questions.first?.question, "插头间距是多少？")
+            XCTAssertEqual(followUp.turnID, turnID)
+            try await coordinator.send(.resolveUserInput(.init(requestID: followUp.requestID, turnID: turnID,
+                                                                answers: ["answer": ["2 mm"]])))
+            let next = try await transport.waitForSentMessage(at: 5)
+            XCTAssertEqual(next["method"] as? String, "session/prompt")
+            let params = try XCTUnwrap(next["params"] as? [String: Any])
+            XCTAssertEqual(params["sessionId"] as? String, "acp-session")
+            XCTAssertTrue((params["prompt"] as? [[String: String]])?.first?["text"]?.contains("2 mm") == true)
+            transport.respond(to: next, result: ["stopReason": "end_turn"])
+            for _ in 0..<100 {
+                if await coordinator.state == .ready { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let finished = await coordinator.state
+            XCTAssertEqual(finished, .ready)
+            let stopping = Task { await coordinator.stop() }
+            if provider == "DSH" {
+                transport.respond(to: try await transport.waitForSentMessage(at: 6), result: [:])
+            }
+            await stopping.value
+        }
+    }
+
     func testLoadCompletionFollowsReplayNotificationsForBothProviders() async throws {
         for provider in ["Copilot", "DSH"] {
             let (client, transport) = try await startedClient(provider: provider)
@@ -448,7 +542,7 @@ final class ACPClientTests: XCTestCase {
                     switch message {
                     case .notification(let method, _): received.append(method)
                     case .requestCompleted(let method): received.append("completed:\(method)")
-                    case .request: XCTFail("Unexpected server request")
+                    case .request, .promptCompleted: XCTFail("Unexpected message during session load")
                     }
                 }
                 return received

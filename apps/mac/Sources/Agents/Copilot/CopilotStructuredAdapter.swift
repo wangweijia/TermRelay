@@ -174,6 +174,7 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
     private var modelCommandAvailable = false
     private var activeTurnID: String?
     private var pendingApprovals: [String: PendingApproval] = [:]
+    private var userInput = ACPUserInput()
     private var assistantMessages: [String: String] = [:]
     private var assistantMessageOrder: [String] = []
     private var sequence: UInt64 = 0
@@ -197,7 +198,7 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
             protocolVersion: "1",
             capabilities: [
                 .streamingText, .reasoning, .commandExecution, .commandOutput,
-                .fileChanges, .approvals, .plans, .subagents, .usage,
+                .fileChanges, .approvals, .userInput, .plans, .subagents, .usage,
             ]
         )
         let stream = AsyncStream<ToolEvent>.makeStream()
@@ -206,7 +207,7 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
     }
 
     func start() async throws {
-        let initialized = try await client.start()
+        let initialized = try await client.start(supportsForms: true)
         guard initialized.object?["protocolVersion"]?.integer == 1 else {
             throw AgentError.protocolFailure("Copilot CLI 未协商到 ACP v1")
         }
@@ -226,6 +227,7 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
               request.workspaceURL.standardizedFileURL == workspaceURL.standardizedFileURL else {
             throw AgentError.correlationMismatch("创建请求不属于当前 Copilot runtime")
         }
+        userInput.interactive = request.interactive
         let restoringID = request.providerSessionID
         if restoringID != nil && !supportsLoadSession {
             throw AgentError.unsupportedCapability("Copilot ACP session/load")
@@ -338,7 +340,7 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
         switch action {
         case .startTurn(let input, let idempotencyKey):
             guard input.images.isEmpty || imageInputSupported else { throw AgentError.unsupportedCapability("image input") }
-            guard promptTask == nil else {
+            guard activeTurnID == nil else {
                 throw AgentError.invalidState(expected: "no active prompt", actual: .running)
             }
             let text = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -358,15 +360,22 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
                 initialContextContent[0] = .object(["type": .string("text"), "text": .string(prompt + String(input.textWithDocuments.dropFirst(input.text.count)))])
             }
             if !input.text.hasPrefix("/model --session ") { initialContext = nil }
+            let promptContent = userInput.prepare(initialContextContent)
             promptTask = Task { [weak self] in
-                await self?.runPrompt(sessionID: providerSessionID, turnID: turnID, content: initialContextContent)
+                await self?.runPrompt(sessionID: providerSessionID, turnID: turnID, content: promptContent)
             }
         case .steer:
             throw AgentError.unsupportedCapability("steering")
         case .interrupt:
-            guard activeTurnID != nil else {
+            guard let activeTurnID else {
                 throw AgentError.invalidState(expected: "active turn", actual: .ready)
             }
+            if userInput.interrupt() {
+                self.activeTurnID = nil
+                emit(.turnCompleted(turnID: activeTurnID, status: .interrupted), turnID: activeTurnID)
+                return
+            }
+            await cancelForms()
             try await client.notify(method: "session/cancel", params: .object([
                 "sessionId": .string(providerSessionID),
             ]))
@@ -399,14 +408,28 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
                 itemID: pending.itemID,
                 approvalID: resolution.approvalID
             )
-        case .resolveUserInput:
-            throw AgentError.unsupportedCapability("requestUserInput")
+        case .resolveUserInput(let resolution):
+            guard activeTurnID == resolution.turnID else { throw AgentError.correlationMismatch("问题已结束") }
+            if let form = userInput.forms[resolution.requestID] {
+                try await client.respond(id: form.rpcID, result: form.response(resolution))
+                userInput.forms.removeValue(forKey: resolution.requestID)
+            } else {
+                let content = try userInput.resume(resolution)
+                assistantMessages.removeAll()
+                assistantMessageOrder.removeAll()
+                promptTask = Task { [weak self] in
+                    await self?.runPrompt(sessionID: providerSessionID, turnID: resolution.turnID, content: content)
+                }
+            }
+            emit(.userInputResolved(requestID: resolution.requestID, turnID: resolution.turnID, answers: resolution.answers),
+                 turnID: resolution.turnID, itemID: resolution.requestID)
         }
     }
 
     func stop() async {
         guard !stopped else { return }
         stopped = true
+        await cancelForms()
         replayError = .providerUnavailable("Copilot ACP 会话已停止")
         replayCompletion?.resume()
         replayCompletion = nil
@@ -434,31 +457,47 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
 
     private func runPrompt(sessionID: String, turnID: String, content: [JSONValue]) async {
         do {
-            let result = try await client.request(method: "session/prompt", params: .object([
+            _ = try await client.request(method: "session/prompt", params: .object([
                 "sessionId": .string(sessionID),
                 "prompt": .array(content),
             ]), timeout: nil)
-            guard activeTurnID == turnID else { return }
+        } catch {
+            guard activeTurnID == turnID, !stopped else { return }
+            userInput.forms.removeAll()
+            activeTurnID = nil
+            promptTask = nil
+            emit(.failed(code: "copilot_prompt", message: error.localizedDescription), turnID: turnID)
+            emit(.turnCompleted(turnID: turnID, status: .failed), turnID: turnID)
+        }
+    }
+
+    private func cancelForms() async {
+        let forms = userInput.forms.values
+        userInput.forms.removeAll()
+        for form in forms {
+            try? await client.respond(id: form.rpcID, result: .object(["action": .string("cancel")]))
+        }
+    }
+
+    private func receive(_ message: ACPMessage) async {
+        switch message {
+        case .promptCompleted(let result):
+            guard !stopped, let turnID = activeTurnID else { return }
+            promptTask = nil
             for messageID in assistantMessageOrder {
                 if let text = assistantMessages[messageID], !text.isEmpty {
                     emit(.assistantMessageCompleted(text: text), turnID: turnID, itemID: messageID)
                 }
             }
-            let stopReason = result.object?["stopReason"]?.string
-            let status: TurnCompletionStatus = stopReason == "cancelled" ? .interrupted
-                : stopReason == nil ? .failed : .completed
+            if let request = userInput.finishPrompt(result, turnID: turnID, messages: assistantMessages) {
+                emit(.userInputRequested(request), turnID: turnID, itemID: request.itemID)
+                return
+            }
+            let reason = result.object?["stopReason"]?.string
+            let status: TurnCompletionStatus = reason == "cancelled" ? .interrupted : reason == nil ? .failed : .completed
+            activeTurnID = nil
+            userInput.forms.removeAll()
             emit(.turnCompleted(turnID: turnID, status: status), turnID: turnID)
-        } catch {
-            guard activeTurnID == turnID, !stopped else { return }
-            emit(.failed(code: "copilot_prompt", message: error.localizedDescription), turnID: turnID)
-            emit(.turnCompleted(turnID: turnID, status: .failed), turnID: turnID)
-        }
-        if activeTurnID == turnID { activeTurnID = nil }
-        promptTask = nil
-    }
-
-    private func receive(_ message: ACPMessage) async {
-        switch message {
         case .notification(let method, let params):
             if method == "session/update" { receiveSessionUpdate(params) }
         case .requestCompleted(let method):
@@ -468,7 +507,13 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
                 replayCompletion = nil
             }
         case .request(let id, let method, let params):
-            if method == "session/request_permission" {
+            if method == "elicitation/create" {
+                if let request = userInput.receiveForm(id: id, params: params, sessionID: providerSessionID, turnID: activeTurnID) {
+                    emit(.userInputRequested(request), turnID: request.turnID, itemID: request.itemID)
+                } else {
+                    try? await client.respond(id: id, result: .object(["action": .string("decline")]))
+                }
+            } else if method == "session/request_permission" {
                 await receivePermissionRequest(id: id, params: params)
             } else {
                 try? await client.respond(
@@ -527,7 +572,7 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
         switch kind {
         case "agent_message_chunk":
             guard let text = textContent(update["content"]), !text.isEmpty else { return }
-            let messageID = update["messageId"]?.string ?? "assistant-\(turnID)"
+            let messageID = userInput.messageID(update["messageId"]?.string, turnID: turnID)
             assistantMessages[messageID, default: ""] += text
             assistantMessageOrder.removeAll { $0 == messageID }
             assistantMessageOrder.append(messageID)
@@ -579,7 +624,7 @@ actor CopilotStructuredRuntime: StructuredAgentRuntime {
                 turn += 1
                 let id = "replay-\(turn)"
                 turnID = id
-                emit(.userMessage(messageID: message.id, text: message.text), turnID: id, itemID: message.id)
+                emit(.userMessage(messageID: message.id, text: ACPUserInput.replayText(message.text)), turnID: id, itemID: message.id)
                 emit(.turnStarted(turnID: id), turnID: id)
             } else {
                 if turnID == nil {

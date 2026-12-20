@@ -104,7 +104,11 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
                         self.userInputSelections[requestID] = nil
                         self.userInputCustomAnswers[requestID] = nil
                     }
-                    if case .turnCompleted = event.payload { self.autoApprovalAttempts.removeAll() }
+                    if case .turnCompleted = event.payload {
+                        self.autoApprovalAttempts.removeAll()
+                        self.userInputSelections.removeAll()
+                        self.userInputCustomAnswers.removeAll()
+                    }
                     self.enqueueTimelineEvent(event)
                     self.observeTodoTurn(event)
                 }

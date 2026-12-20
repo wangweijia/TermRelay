@@ -137,7 +137,7 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
             protocolVersion: "v2",
             capabilities: [
                 .streamingText, .reasoning, .commandExecution, .commandOutput,
-                .fileChanges, .approvals, .plans, .images,
+                .fileChanges, .approvals, .userInput, .plans, .images,
             ]
         )
         let stream = AsyncStream<ToolEvent>.makeStream()
@@ -162,14 +162,18 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
               request.workspaceURL.standardizedFileURL == workspaceURL.standardizedFileURL else {
             throw AgentError.correlationMismatch("创建请求不属于当前 runtime")
         }
-        let result = try await client.request(method: "thread/start", params: .object([
+        var params: [String: JSONValue] = [
             "cwd": .string(workspaceURL.path),
             "approvalPolicy": .string("on-request"),
             "approvalsReviewer": .string("user"),
             "sandbox": .string(factsOnly ? "read-only" : "workspace-write"),
             "ephemeral": .bool(true),
             "serviceName": .string("termrelay"),
-        ]))
+        ]
+        if request.interactive {
+            params["config"] = .object(["features.default_mode_request_user_input": .bool(true)])
+        }
+        let result = try await client.request(method: "thread/start", params: .object(params))
         guard let id = result.object?["thread"]?.object?["id"]?.string else {
             throw AgentError.protocolFailure("thread/start 未返回 thread.id")
         }
@@ -252,6 +256,7 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
         case .resolveUserInput(let resolution):
             guard let pending = pendingUserInputs[resolution.requestID],
                   pending.request.turnID == resolution.turnID,
+                  resolution.turnID == activeTurnID,
                   resolution.answers.keys.allSatisfy({ key in
                       pending.request.questions.contains { $0.id == key }
                   }),
@@ -440,6 +445,7 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
             guard let turn = object["turn"]?.object,
                   let completedID = turn["id"]?.string else { return }
             let status = completionStatus(turn["status"]?.string)
+            pendingUserInputs = pendingUserInputs.filter { $0.value.request.turnID != completedID }
             emit(.turnCompleted(turnID: completedID, status: status), turnID: completedID)
             if activeTurnID == completedID { activeTurnID = nil }
         case "error":
@@ -552,6 +558,7 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
 
     private func receiveUserInputRequest(id: JSONValue, params: JSONValue) async {
         guard let object = params.object,
+              object["threadId"] == nil || object["threadId"]?.string == threadID,
               let turnID = object["turnId"]?.string,
               let itemID = object["itemId"]?.string,
               turnID == activeTurnID else {
@@ -561,24 +568,24 @@ actor CodexStructuredRuntime: StructuredAgentRuntime {
         let questions = object["questions"]?.array?.compactMap { value -> UserInputQuestion? in
             guard let question = value.object,
                   let id = question["id"]?.string,
-                  let header = question["header"]?.string,
+                  !id.isEmpty,
                   let text = question["question"]?.string else { return nil }
             let options = question["options"]?.array?.compactMap { option -> UserInputOption? in
                 guard let value = option.object,
-                      let label = value["label"]?.string,
-                      let description = value["description"]?.string else { return nil }
-                return UserInputOption(label: label, description: description)
+                      let label = value["label"]?.string else { return nil }
+                return UserInputOption(label: label, description: value["description"]?.string ?? "")
             } ?? []
             return UserInputQuestion(
                 id: id,
-                header: header,
+                header: question["header"]?.string ?? "",
                 question: text,
                 options: options,
                 allowsOther: question["isOther"]?.bool ?? options.isEmpty,
                 isSecret: question["isSecret"]?.bool ?? false
             )
         } ?? []
-        guard !questions.isEmpty else {
+        guard !questions.isEmpty, questions.count == object["questions"]?.array?.count,
+              Set(questions.map(\.id)).count == questions.count else {
             try? await client.respondError(id: id, code: -32602, message: "requestUserInput has no valid questions")
             return
         }

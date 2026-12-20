@@ -248,6 +248,11 @@ function applyToolEvent(event: { seq: number; payload: ToolEventPayload }): void
     if (kind === 'turn.completed') {
       turnActive.value = false;
       awaitingHuman.value = false;
+      for (const item of timeline.value) {
+        if (item.kind !== 'user-input.requested' || item.resolved || item.turnId !== text(data, 'turnId')) continue;
+        clearAnswerDraft(item);
+        item.kind = 'user-input.closed';
+      }
       turnCompleted.value = text(data, 'status') === 'completed';
       const lastAnswer = [...timeline.value].reverse().find((item) =>
         item.kind === 'assistant' && item.turnId === text(data, 'turnId') && !item.isStreaming);
@@ -263,15 +268,7 @@ function applyToolEvent(event: { seq: number; payload: ToolEventPayload }): void
       if (prior) {
         prior.resolved = true;
         if (kind === 'approval.resolved') prior.decision = data.decision;
-        else {
-          const requestId = text(data, 'requestId');
-          for (const question of records(prior.data.questions)) {
-            const answer = answerKey(requestId, text(question, 'id'));
-            delete answers[answer];
-            delete customAnswers[answer];
-          }
-          delete answerErrors[requestId];
-        }
+        else clearAnswerDraft(prior);
       }
       awaitingHuman.value = timeline.value.some((item) => item.turnId === (correlation.turnId ?? text(data, 'turnId'))
         && !item.resolved && (item.kind === 'approval.requested' || item.kind === 'user-input.requested'));
@@ -371,9 +368,19 @@ function appendBounded(current: string, addition: string, maximum: number): stri
 function strings(data: Record<string, unknown>, field: string): string[] { return Array.isArray(data[field]) ? (data[field] as unknown[]).filter((value): value is string => typeof value === 'string') : []; }
 function records(value: unknown): Record<string, unknown>[] { return Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object') : []; }
 function answerKey(requestId: string, questionId: string): string { return `${requestId}:${questionId}`; }
+function clearAnswerDraft(item: TimelineItem): void {
+  const requestId = text(item.data, 'requestId');
+  for (const question of records(item.data.questions)) {
+    const key = answerKey(requestId, text(question, 'id'));
+    delete answers[key];
+    delete customAnswers[key];
+  }
+  delete answerErrors[requestId];
+}
 function itemLabel(kind: string): string {
   if (kind === 'user.message') return '你';
   if (kind === 'assistant') return 'Agent';
+  if (kind === 'user-input.requested' || kind === 'user-input.closed') return '问答';
   if (kind === 'reasoning.delta') return '思考过程';
   if (kind === 'plan.updated') return '执行计划';
   return kind;
@@ -605,6 +612,7 @@ function submitAnswers(item: TimelineItem): void {
           <p v-if="answerErrors[text(item.data, 'requestId')]" role="alert">{{ answerErrors[text(item.data, 'requestId')] }}</p>
           <button v-if="!item.resolved" type="button" class="approve" :disabled="!interactive" @click="submitAnswers(item)">提交回答</button><p v-else>回答已提交</p>
         </div>
+        <p v-else-if="item.kind === 'user-input.closed'">本轮已结束，问题未回答</p>
         <p v-else-if="item.kind === 'file.changed'">{{ item.text }}</p>
         <p v-else-if="item.kind === 'warning' || item.kind === 'error'">{{ text(item.data, 'message') }}</p>
         </div>
@@ -682,7 +690,7 @@ function submitAnswers(item: TimelineItem): void {
                   @click.prevent="emit('setAutoApprove', selectedApprovalCategories ^ category.bit)">
               </label>
             </fieldset>
-            <small>仅对此会话生效，自动批准使用单次授权。</small>
+            <small>仅对此会话生效，自动批准使用单次授权。全部审批也不会代你回答问题。</small>
           </div>
         </details>
         <label v-if="shortcutEnabled" class="shortcut-picker">

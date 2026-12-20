@@ -188,6 +188,8 @@ final class CodexAppServerClientTests: XCTestCase {
         try await transport.respondToRequest(at: 0, result: [:])
         let threadStart = try await transport.waitForSentMessage(at: 2)
         XCTAssertEqual(threadStart["method"] as? String, "thread/start")
+        let config = (threadStart["params"] as? [String: Any])?["config"] as? [String: Any]
+        XCTAssertEqual(config?["features.default_mode_request_user_input"] as? Bool, true)
         try await transport.respondToRequest(at: 2, result: [
             "thread": ["id": "thread-a"],
         ])
@@ -263,7 +265,7 @@ final class CodexAppServerClientTests: XCTestCase {
             "method": "item/tool/requestUserInput",
             "params": [
                 "threadId": "thread-a", "turnId": "turn-a", "itemId": "item-q",
-                "isBlocking": true,
+                "isBlocking": false,
                 "questions": [[
                     "id": "strategy", "header": "方案", "question": "选择处理方式",
                     "options": [["label": "修复", "description": "直接修复问题"]],
