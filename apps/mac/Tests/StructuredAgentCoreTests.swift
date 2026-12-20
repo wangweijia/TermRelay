@@ -478,13 +478,10 @@ final class StructuredAgentCoreTests: XCTestCase {
         let changes = session.objectWillChange.sink { XCTFail("Output invalidated the entire session") }
         defer { changes.cancel() }
         @Bindable var drafts = session.drafts
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: id.uuidString))
-        defer { defaults.removePersistentDomain(forName: id.uuidString) }
-        defaults.set(true, forKey: "agentTranscriptAutoScroll")
         let host = NSHostingView(rootView: VStack {
             LocalAgentTranscript(session: session, isRunning: true)
             AgentPromptEditor(text: $drafts.prompt, shortcut: .commandEnter, send: {})
-        }.defaultAppStorage(defaults))
+        })
         let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 640, height: 480),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -504,13 +501,11 @@ final class StructuredAgentCoreTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
         }
         let rendered = editors(host).compactMap { $0 as? AgentSelectableTextView }
-        XCTAssertLessThanOrEqual(rendered.count, 48)
+        XCTAssertLessThanOrEqual(rendered.count, 52)
         XCTAssertTrue(rendered.contains { $0.string == "History 504" })
         XCTAssertEqual(session.drafts.prompt, "连续输入")
         XCTAssertTrue(window.firstResponder === editor)
 
-        defaults.set(false, forKey: "agentTranscriptAutoScroll")
-        try await Task.sleep(for: .milliseconds(50))
         await runtime.emitHistory(count: 160)
         for _ in 0..<100 {
             if session.timeline.last?.id == "message:seq-664" { break }
@@ -518,7 +513,7 @@ final class StructuredAgentCoreTests: XCTestCase {
         }
         host.layoutSubtreeIfNeeded()
         let manual = editors(host).compactMap { $0 as? AgentSelectableTextView }
-        XCTAssertTrue(manual.contains { $0.string == "History 457" })
+        XCTAssertTrue(manual.contains { $0.string == "History 453" })
         XCTAssertLessThanOrEqual(manual.count, 96)
         XCTAssertEqual(session.timeline.last?.id, "message:seq-664")
         XCTAssertTrue(window.firstResponder === editor)

@@ -174,20 +174,14 @@ final class AgentMarkdownTests: XCTestCase {
     }
 
     @MainActor
-    func testStreamingAppendPreservesSelectionAndDoesNotMoveFocus() async {
+    func testStreamingAppendPreservesSelection() async {
         let view = AgentSelectableTextView(frame: .zero)
         view.update(text: "中文😀\n- first\n- second", markdown: true, style: .body)
-        let interaction = AgentTextInteraction()
-        view.interaction = interaction
         let selection = (view.string as NSString).range(of: "中文😀\n•\tfirst")
         view.setSelectedRange(selection)
-        XCTAssertTrue(interaction.preventsAutomaticScroll)
         view.update(text: "中文😀\n- first\n- second\n- third", markdown: true, style: .body)
         XCTAssertEqual(view.selectedRange(), selection)
         XCTAssertEqual((view.string as NSString).substring(with: view.selectedRange()), "中文😀\n•\tfirst")
-        XCTAssertTrue(interaction.preventsAutomaticScroll)
-        view.setSelectedRange(NSRange(location: 0, length: 0))
-        XCTAssertFalse(interaction.preventsAutomaticScroll)
     }
 
     @MainActor

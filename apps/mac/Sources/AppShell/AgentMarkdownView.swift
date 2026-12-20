@@ -289,22 +289,6 @@ enum AgentRichText {
     }
 }
 
-@MainActor
-final class AgentTextInteraction {
-    weak var owner: AgentSelectableTextView?
-    weak var outputBeingRead: AgentCommandOutputScrollView?
-    let transcriptRows = NSHashTable<NSView>.weakObjects()
-
-    var preventsAutomaticScroll: Bool {
-        let selecting = owner.map { $0.isSelecting || $0.selectedRange().length > 0 } ?? false
-        return selecting || outputBeingRead?.isReadingEarlierOutput == true
-    }
-}
-
-private struct AgentTextInteractionKey: EnvironmentKey {
-    static let defaultValue: AgentTextInteraction? = nil
-}
-
 private struct AgentLinkDirectoryKey: EnvironmentKey {
     static let defaultValue: URL? = nil
 }
@@ -323,11 +307,6 @@ extension EnvironmentValues {
         get { self[AgentLinkDirectoryKey.self] }
         set { self[AgentLinkDirectoryKey.self] = newValue }
     }
-
-    var agentTextInteraction: AgentTextInteraction? {
-        get { self[AgentTextInteractionKey.self] }
-        set { self[AgentTextInteractionKey.self] = newValue }
-    }
 }
 
 struct AgentMarkdownView: NSViewRepresentable {
@@ -335,7 +314,6 @@ struct AgentMarkdownView: NSViewRepresentable {
     var markdown = true
     var style: AgentTextStyle = .body
     var allowsFileLinks = true
-    @Environment(\.agentTextInteraction) private var interaction
     @Environment(\.agentLinkDirectory) private var linkDirectory
     @Environment(\.openPeerFileLink) private var openPeerFileLink
 
@@ -344,7 +322,6 @@ struct AgentMarkdownView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: AgentSelectableTextView, context: Context) {
-        view.interaction = interaction
         view.linkDirectory = linkDirectory
         view.allowsFileLinks = allowsFileLinks
         view.openPeerFileLink = openPeerFileLink
@@ -358,11 +335,9 @@ struct AgentMarkdownView: NSViewRepresentable {
 
 @MainActor
 final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
-    weak var interaction: AgentTextInteraction?
     var linkDirectory: URL?
     var allowsFileLinks = true
     var openPeerFileLink: (@MainActor (PeerFileLink) -> Void)?
-    private(set) var isSelecting = false
     private var source: String?
     private var markdown = true
     private var style: AgentTextStyle = .body
@@ -446,22 +421,6 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
             }
         }
         return true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        interaction?.owner = self
-        isSelecting = true
-        defer { isSelecting = false }
-        super.mouseDown(with: event)
-    }
-
-    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        if selectedRange().length > 0 || isSelecting || stillSelecting {
-            interaction?.owner = self
-        } else if interaction?.owner === self {
-            interaction?.owner = nil
-        }
     }
 
     @discardableResult

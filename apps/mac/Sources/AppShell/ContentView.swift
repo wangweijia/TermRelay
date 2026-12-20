@@ -587,7 +587,6 @@ private struct StructuredAgentSessionView: View {
 struct LocalAgentTranscript: View {
     let session: LocalStructuredAgentSession
     let isRunning: Bool
-    @AppStorage("agentTranscriptAutoScroll") private var autoScroll = true
     @State private var readingStart: String?
     private let pageSize = 48
 
@@ -598,7 +597,7 @@ struct LocalAgentTranscript: View {
         }
         let latest = max(0, history.count - pageSize)
         // Hold the first row while reading; a moving suffix would evict the reader's position.
-        let start = autoScroll ? latest : readingStart.map { id in
+        let start = readingStart.map { id in
             min(latest, history.firstIndex { $0.id == id } ?? 0)
         } ?? latest
         // Keep one extra page for incoming rows while the user is reading, not the whole session.
@@ -606,14 +605,13 @@ struct LocalAgentTranscript: View {
         let rows = history[start..<end]
         let earlierQuestions = history[..<start].filter(\.isPendingQuestion)
         let laterQuestions = history[end...].filter(\.isPendingQuestion)
-        AgentTranscript(sessionID: session.id, directory: session.directory, isRunning: isRunning && end == history.count,
-                        firstRowID: rows.first?.id, onJumpToEnd: {
-            if !autoScroll, !history.isEmpty { readingStart = history[latest].id }
-        }) {
+        AgentTranscript(
+            sessionID: session.id, directory: session.directory, isRunning: isRunning && end == history.count,
+            onJumpToEnd: { readingStart = history.suffix(pageSize).first?.id }
+        ) {
             if start > 0 {
-                Button(autoScroll ? "查看更早消息并关闭自动滚动" : "显示更早消息") {
+                Button("显示更早消息") {
                     readingStart = history[max(0, start - pageSize)].id
-                    autoScroll = false
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -627,12 +625,8 @@ struct LocalAgentTranscript: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .onChange(of: autoScroll, initial: true) {
-            if autoScroll { readingStart = nil }
-            else if readingStart == nil { readingStart = rows.first?.id }
-        }
-        .onChange(of: rows.first?.id) {
-            if !autoScroll { readingStart = rows.first?.id }
+        .onChange(of: rows.first?.id, initial: true) {
+            readingStart = rows.first?.id
         }
     }
 }
@@ -656,7 +650,6 @@ private struct LocalTimelineRow: View, Equatable {
         AgentTimelineRow(item: item, sessionID: session.id) { input in
             LocalAgentUserInputCard(value: input, session: session)
         }
-        .background { AgentTranscriptReadingRow() }
     }
 }
 

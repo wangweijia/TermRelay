@@ -362,7 +362,7 @@ Composer
 UI 行为：
 
 - delta 更新现有 cell，不新增 cell。
-- 自动滚动只在用户位于底部附近时发生；用户向上阅读时不抢滚动位置。
+- 聊天和命令输出仅手动滚动；用户点击「跳到末尾」时才将聊天定位到最新消息。
 - command output 默认限制高度，可展开、复制。
 - reasoning 默认折叠。
 - pending approval/question 固定有明显状态，完成后按钮禁用并显示结果。

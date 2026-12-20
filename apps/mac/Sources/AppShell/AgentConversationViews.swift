@@ -4,65 +4,43 @@ struct AgentTranscript<Rows: View>: View {
     let sessionID: UUID
     var directory: URL? = nil
     let isRunning: Bool
-    let firstRowID: String?
     var onJumpToEnd: (() -> Void)? = nil
     @ViewBuilder let rows: Rows
-    @AppStorage("agentTranscriptAutoScroll") private var autoScroll = true
-    @State private var textInteraction = AgentTextInteraction()
-    @State private var jumpRequest: (sessionID: UUID, id: UUID)?
+    @State private var jumpRequest = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                AgentTranscriptRows {
-                    rows
-                    if isRunning { AgentTurnLoadingBubble() }
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        rows
+                        if isRunning { AgentTurnLoadingBubble() }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .id(sessionID)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
-                .background {
-                    AgentTranscriptScrollObserver(
-                        sessionID: sessionID, interaction: textInteraction, firstRowID: firstRowID, autoScroll: autoScroll,
-                        jumpID: jumpRequest?.sessionID == sessionID ? jumpRequest?.id : nil
-                    )
+                .environment(\.agentLinkDirectory, directory)
+                .onChange(of: jumpRequest) {
+                    // The latest page must be in the view hierarchy before targeting its bottom.
+                    proxy.scrollTo(sessionID, anchor: .bottom)
                 }
-            }
-            .environment(\.agentTextInteraction, textInteraction)
-            .environment(\.agentLinkDirectory, directory)
-            .id(sessionID)
-            Divider()
-            HStack(spacing: 12) {
-                Toggle("自动滚动", isOn: $autoScroll)
-                    .toggleStyle(.checkbox)
-                    .help("有新内容时自动滚动到会话末尾")
+                Divider()
                 Button {
                     onJumpToEnd?()
-                    jumpRequest = (sessionID, UUID())
+                    jumpRequest += 1
                 } label: {
                     Label("跳到末尾", systemImage: "arrow.down.to.line")
-                        .labelStyle(.iconOnly)
                 }
-                .help("跳到末尾")
+                .font(.caption)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 5)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
-            .font(.caption)
-            .controlSize(.small)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 5)
-            .background(Color(nsColor: .windowBackgroundColor))
         }
-        .onChange(of: sessionID) { jumpRequest = nil }
         .background(Color(nsColor: .textBackgroundColor))
-    }
-}
-
-struct AgentTranscriptRows<Rows: View>: View {
-    @ViewBuilder let rows: Rows
-
-    var body: some View {
-        // The published timelines are bounded. Measure them once in order so streaming cannot move
-        // a row between stacks or make the viewport chase changing estimates of older row heights.
-        VStack(alignment: .leading, spacing: 12) { rows }
     }
 }
 
