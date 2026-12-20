@@ -381,6 +381,9 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
 .agent-markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
 .agent-markdown th, .agent-markdown td { padding: 5px 10px; border: 1px solid #3b4b59; }
 .agent-markdown hr { border: 0; border-top: 1px solid #3b4b59; }
+.agent-flowchart { max-width: 100%; overflow-x: auto; }
+.agent-flowchart svg { display: block; max-width: none; margin-inline: auto; }
+.agent-flowchart-label { height: 100%; display: grid; place-content: center; text-align: center; font: 13px/1.2 system-ui, sans-serif; overflow-wrap: anywhere; overflow: hidden; }
 .turn-loading {
   display: flex;
   width: max-content;

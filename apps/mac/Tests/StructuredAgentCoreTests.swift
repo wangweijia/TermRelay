@@ -501,8 +501,9 @@ final class StructuredAgentCoreTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
         }
         let rendered = editors(host).compactMap { $0 as? AgentSelectableTextView }
-        XCTAssertLessThanOrEqual(rendered.count, 52)
-        XCTAssertTrue(rendered.contains { $0.string == "History 504" })
+        XCTAssertLessThan(rendered.count, 48, "Offscreen text must not be laid out while typing.")
+        XCTAssertTrue(rendered.contains { $0.string == "History 453" })
+        XCTAssertEqual(session.timeline.last?.id, "message:seq-504")
         XCTAssertEqual(session.drafts.prompt, "连续输入")
         XCTAssertTrue(window.firstResponder === editor)
 
@@ -514,7 +515,7 @@ final class StructuredAgentCoreTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let manual = editors(host).compactMap { $0 as? AgentSelectableTextView }
         XCTAssertTrue(manual.contains { $0.string == "History 453" })
-        XCTAssertLessThanOrEqual(manual.count, 96)
+        XCTAssertLessThan(manual.count, 48, "New output must not eagerly lay out the current history page.")
         XCTAssertEqual(session.timeline.last?.id, "message:seq-664")
         XCTAssertTrue(window.firstResponder === editor)
     }

@@ -12,13 +12,13 @@ struct AgentTranscript<Rows: View>: View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         rows
                         if isRunning { AgentTurnLoadingBubble() }
+                        Color.clear.frame(height: 18).id(sessionID)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(18)
-                    .id(sessionID)
+                    .padding([.horizontal, .top], 18)
                 }
                 .environment(\.agentLinkDirectory, directory)
                 .onChange(of: jumpRequest) {
@@ -174,8 +174,8 @@ struct AgentMessageBubble: View {
                 Text(message.role == .user ? "你" : "Agent")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                AgentMarkdownView(text: message.text, markdown: renderMarkdown,
-                                  allowsFileLinks: allowsFileLinks)
+                AgentFormattedReply(text: message.text, markdown: renderMarkdown, diagrams: !message.isStreaming,
+                                    allowsFileLinks: allowsFileLinks)
                 if message.role == .user {
                     ForEach(message.attachments) { attachment in
                         if allowsFileLinks || loadAttachment != nil {

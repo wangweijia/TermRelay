@@ -18,7 +18,9 @@ private struct PagedTranscript: View {
 
     var body: some View {
         AgentTranscript(sessionID: sessionID, isRunning: false, onJumpToEnd: { latest = true }) {
-            AgentMarkdownView(text: String(repeating: "消息\n", count: latest ? 200 + extraLines : 100), markdown: false)
+            ForEach(0..<(latest ? 48 + extraLines : 30), id: \.self) { index in
+                AgentMarkdownView(text: String(repeating: "消息 \(index)\n", count: index % 5 + 1), markdown: false)
+            }
         }
     }
 }
@@ -61,7 +63,7 @@ final class AgentChatScrollingTests: XCTestCase {
         XCTAssertGreaterThan(document.bounds.height, initialHeight)
         XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
         let position = scroll.documentVisibleRect.minY
-        host.rootView = transcript(extraLines: 40)
+        host.rootView = transcript(extraLines: 12)
         try await settle()
         XCTAssertEqual(scroll.documentVisibleRect.minY, position, accuracy: 1)
         XCTAssertLessThan(scroll.documentVisibleRect.maxY, document.bounds.maxY)

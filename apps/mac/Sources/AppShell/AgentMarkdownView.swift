@@ -183,7 +183,7 @@ enum AgentRichText {
         }
         let result = NSMutableAttributedString(string: "")
         for block in MarkdownBlock.parse(text) {
-            if result.length > 0, !result.string.hasSuffix("\n") {
+            if result.length > 0, result.mutableString.character(at: result.length - 1) != 10 {
                 result.append(NSAttributedString(string: "\n"))
             }
             let paragraph = NSMutableParagraphStyle()
@@ -446,6 +446,12 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
 
     func replaceContent(with content: NSAttributedString) {
         guard let storage = textStorage, !storage.isEqual(to: content) else { return }
+        if storage.length == 0 {
+            storage.setAttributedString(content)
+            cachedMeasurements.removeAll(keepingCapacity: true)
+            invalidateIntrinsicContentSize()
+            return
+        }
         let selection = selectedRange()
         let old = storage.string as NSString
         let new = content.string as NSString

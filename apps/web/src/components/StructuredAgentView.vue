@@ -3,7 +3,8 @@ import type { TurnReceipt } from '../turn-confirmation';
 import { useVirtualizer } from '@tanstack/vue-virtual';
 import { computed, nextTick, onDeactivated, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
 import type { SessionEventRecord, ToolEventPayload } from '../types';
-import { isAgentMarkdown, localPreviewPath, renderAgentMarkdown } from '../agent-markdown';
+import { localPreviewPath } from '../agent-markdown';
+import AgentMessageText from './AgentMessageText.vue';
 import { approvalPresentation } from '../approval-presentation';
 import FilePreview from './FilePreview.vue';
 import ChatAttachmentCard from './ChatAttachmentCard.vue';
@@ -577,8 +578,7 @@ function submitAnswers(item: TimelineItem): void {
         <div class="agent-event" :data-kind="item.kind">
         <small>{{ itemLabel(item.kind) }}</small>
         <template v-if="['user.message', 'assistant', 'reasoning.delta', 'plan.updated'].includes(item.kind)">
-          <div v-if="item.kind !== 'user.message' && item.text && isAgentMarkdown(item.text)" class="agent-markdown" v-html="renderAgentMarkdown(item.text)" />
-          <p v-else>{{ item.text }}</p>
+          <AgentMessageText :text="item.text ?? ''" :markdown="item.kind !== 'user.message'" :streaming="item.isStreaming" />
           <ChatAttachmentCard v-for="attachment in messageAttachments(item.data)" :key="attachment.id" :session-id="sessionId" :attachment="attachment" @resize="virtualizer.measure()" />
         </template>
         <div v-else-if="item.kind === 'command'">

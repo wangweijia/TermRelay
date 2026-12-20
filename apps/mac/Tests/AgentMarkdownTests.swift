@@ -4,6 +4,33 @@ import XCTest
 @testable import TermRelay
 
 final class AgentMarkdownTests: XCTestCase {
+    @MainActor
+    func testFlowchartSupportsChineseLabelsChainedAndLabeledEdgesAndTrailingProse() throws {
+        let graph = """
+        flowchart TD
+            A["手机 H5 / 快捷指令 / 分享菜单"]
+            B["ai-t 公网服务 8015"]
+            C["个人兴趣档案"]
+            A --> B --> C
+
+            B -->|用户开启记录| D["搜索兴趣事件"]
+            D --> C
+        """
+        for message in [graph + "\n现有 PC 流程保持独立", "```mermaid\n\(graph)\n```\n现有 PC 流程保持独立"] {
+            let sections = try XCTUnwrap(AgentFlowchart.split(message))
+            guard sections.count == 2, case .chart(let chart) = sections[0], case .text(let prose) = sections[1] else {
+                return XCTFail("Expected a chart followed by prose")
+            }
+            XCTAssertEqual(chart.rows, [["A"], ["B"], ["D"], ["C"]])
+            XCTAssertEqual(chart.edges.count, 4)
+            XCTAssertEqual(chart.edges[2].label, "用户开启记录")
+            XCTAssertEqual(chart.labels["A"], "手机 H5 / 快捷指令 / 分享菜单")
+            XCTAssertEqual(prose, "现有 PC 流程保持独立")
+        }
+        XCTAssertNil(AgentFlowchart.split("```mermaid\nsequenceDiagram\nA->>B: test\n```"))
+        XCTAssertNil(AgentFlowchart.split("~~~text\n\(graph)\n~~~"))
+    }
+
     func testDetectsStructuredMarkdownButNotPlainOutput() {
         for value in [
             "# Heading", "Heading\n===", "- first\n- second", "```swift\nlet x = 1\n```",

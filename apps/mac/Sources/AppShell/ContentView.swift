@@ -505,7 +505,7 @@ private struct CopilotHistoryView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(message.role).font(.caption.bold()).foregroundStyle(.secondary)
                             if isProject && [archive.toolKey, "思考", "计划"].contains(message.role) {
-                                AgentMarkdownView(text: message.text)
+                                AgentFormattedReply(text: message.text)
                             } else {
                                 AgentMarkdownView(text: message.text, markdown: false)
                             }
@@ -902,7 +902,7 @@ struct AgentTimelineRow<UserInput: View>: View {
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
         case .plan(_, let text):
             AgentCard(title: "计划", icon: "list.bullet.clipboard") {
-                AgentMarkdownView(text: text, allowsFileLinks: allowsFileLinks)
+                AgentFormattedReply(text: text, allowsFileLinks: allowsFileLinks)
             }
         case .command(let command):
             AgentCard(
