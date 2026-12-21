@@ -28,6 +28,7 @@ struct ContentView: View {
     @State private var selectedSessionID: UUID?
     @State private var sidebarTab: SessionSidebarTab = .active
     @State private var newSessionTarget: NewSessionTarget?
+    @State private var peerCreationOrigin: PeerCreationOrigin?
     @State private var shortcutTarget: ShortcutTarget?
     @State private var gitTarget: GitTarget?
     @State private var gitSessionID: UUID?
@@ -38,14 +39,20 @@ struct ContentView: View {
     @State private var isDeletingHistory = false
     @State private var historyDeleteError: String?
 
+    private struct PeerCreationOrigin {
+        let grantID: String?
+        let sessionID: UUID?
+        let wasConnected: Bool
+    }
+
     private enum NewSessionTarget: Identifiable {
         case local
-        case peer(PeerGrant, PeerWorkspaceFeatures)
+        case peer
 
         var id: String {
             switch self {
             case .local: "local"
-            case .peer(let grant, _): grant.id
+            case .peer: "peer"
             }
         }
     }
@@ -85,6 +92,7 @@ struct ContentView: View {
                     historyPendingDelete = archive
                 },
                 closePeerSession: { peerSessionPendingClose = $0 },
+                createPeerSession: createPeerSession,
                 openPeerWindow: { grant, session in
                     openWindow(value: WorkbenchWindowTarget(grantID: grant.id, sessionID: session.id))
                 }
@@ -128,10 +136,10 @@ struct ContentView: View {
                 Button(action: createSession) {
                     Label("创建新会话", systemImage: "plus")
                 }
-                .keyboardShortcut("n", modifiers: [.command])
-                .disabled(showsRemote && (peerWorkbench.workspaceFeatures?.launchTools.isEmpty != false || !peerWorkbench.canOperate))
+                .disabled(showsRemote && peerWorkbench.hasPendingCommand)
             }
         }
+        .focusedSceneValue(\.newSessionAction, newSessionCommand)
         .overlay(alignment: .topTrailing) {
             if !showsRemote {
                 ApprovalToastCenter(selectedSessionID: $selectedSessionID)
@@ -139,13 +147,12 @@ struct ContentView: View {
                     .padding(.trailing, 16)
             }
         }
-        .sheet(item: $newSessionTarget) { target in
+        .sheet(item: $newSessionTarget, onDismiss: restorePeerSelection) { target in
             switch target {
-            case .peer(let workspace, let features):
-                PeerNewSessionSheet(workspace: workspace, tools: features.launchTools, subdirectories: { path in
-                    try await peerWorkbench.subdirectories(path, grantID: workspace.id)
-                }) { launch in
-                    await peerWorkbench.createSession(launch, grantID: workspace.id, using: appModel)
+            case .peer:
+                PeerNewSessionSheet(workbench: peerWorkbench, initialWorkspaceID: peerCreationOrigin?.grantID) {
+                    peerCreationOrigin = nil
+                    showsRemote = true
                 }
             case .local:
                 NewSessionSheet(
@@ -360,13 +367,37 @@ struct ContentView: View {
         appModel.outgoingPeerGrants.first { $0.id == peerWorkbench.grantID }
     }
 
+    private var newSessionCommand: (() -> Void)? {
+        guard newSessionTarget == nil, shortcutTarget == nil, gitTarget == nil,
+              !showsRemote || !peerWorkbench.hasPendingCommand else { return nil }
+        return createSession
+    }
+
     private func createSession() {
         if showsRemote {
-            guard let workspace = selectedPeerWorkspace, let features = peerWorkbench.workspaceFeatures,
-                  peerWorkbench.canOperate, !features.launchTools.isEmpty else { return }
-            newSessionTarget = .peer(workspace, features)
+            createPeerSession()
         } else {
             newSessionTarget = .local
+        }
+    }
+
+    private func createPeerSession() {
+        guard !peerWorkbench.hasPendingCommand else { return }
+        peerCreationOrigin = PeerCreationOrigin(grantID: peerWorkbench.grantID, sessionID: peerWorkbench.selectedSession,
+                                                wasConnected: peerWorkbench.connection != .disconnected)
+        newSessionTarget = .peer
+    }
+
+    private func restorePeerSelection() {
+        guard let origin = peerCreationOrigin else { return }
+        peerCreationOrigin = nil
+        guard peerWorkbench.grantID != origin.grantID || !origin.wasConnected else { return }
+        Task {
+            if origin.wasConnected, let grantID = origin.grantID {
+                await peerWorkbench.connect(grantID, select: origin.sessionID, using: appModel)
+            } else if peerWorkbench.connection != .disconnected {
+                await peerWorkbench.disconnect(using: appModel)
+            }
         }
     }
 

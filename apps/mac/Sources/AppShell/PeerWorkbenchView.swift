@@ -98,13 +98,16 @@ struct PeerWorkbenchView: View {
                         Label(workbench.sessions.isEmpty ? "暂无远端会话" : "选择一个远端会话",
                               systemImage: "bubble.left.and.bubble.right")
                     } actions: {
-                        if workbench.workspaceFeatures?.launchTools.isEmpty == false {
-                            Button("创建新会话", action: createSession).disabled(!workbench.canOperate)
-                        }
+                        Button("新建会话", action: createSession).disabled(workbench.hasPendingCommand)
                     }
                 } else {
-                    ContentUnavailableView(connectionStatus.label, systemImage: "link",
-                                           description: Text("从侧栏选择一台 Mac 或工作区。"))
+                    ContentUnavailableView {
+                        Label(connectionStatus.label, systemImage: "link")
+                    } description: {
+                        Text("从侧栏选择一台 Mac 或工作区。")
+                    } actions: {
+                        Button("新建会话", action: createSession).disabled(workbench.hasPendingCommand)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

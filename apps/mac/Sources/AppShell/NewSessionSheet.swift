@@ -292,104 +292,166 @@ private struct SessionCreationHeader: View {
 
 struct PeerNewSessionSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let workspace: PeerGrant
-    let tools: [String]
-    let subdirectories: (String?) async throws -> [String]
-    let create: (PeerSessionLaunch) async -> Bool
+    @EnvironmentObject private var app: AppModel
+    @ObservedObject var workbench: PeerWorkbench
+    let initialWorkspaceID: String?
+    let showPeerWorkbench: () -> Void
+
+    @State private var workspaceID = ""
     @State private var toolKey = ""
     @State private var name = ""
     @State private var subdirectory = ""
     @State private var folder = ""
-    @State private var folderDraft = ""
-    @State private var creatingFolder = false
     @State private var browsing = false
+    @State private var submitting = false
     @State private var error: String?
 
-    private var directory: String? { subdirectory.isEmpty ? nil : subdirectory }
-    private var newFolder: String? { folder.isEmpty ? nil : folder }
+    private var workspaces: [PeerGrant] {
+        app.outgoingPeerGrants.sorted {
+            ($0.host.name, $0.workspaceName, $0.id) < ($1.host.name, $1.workspaceName, $1.id)
+        }
+    }
+
+    private var workspace: PeerGrant? { workspaces.first { $0.id == workspaceID } }
+    private var tools: [String] {
+        guard workspace != nil, workbench.grantID == workspaceID, workbench.connection == .direct else { return [] }
+        return workbench.workspaceFeatures?.launchTools.filter { BuiltInTool(rawValue: $0) != nil } ?? []
+    }
+
+    private var directory: String? { optionalText(subdirectory) }
+    private var newFolder: String? { optionalText(folder) }
     private var valid: Bool {
-        tools.contains(toolKey) && name.count <= 128
+        workbench.canOperate && tools.contains(toolKey) && name.count <= 128
             && (directory.map(RemoteSessionStart.isValidSubdirectory) ?? true)
             && (newFolder.map(RemoteSessionStart.isValidFolderName) ?? true)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SessionCreationHeader(detail: workspace.host.name)
+        VStack(alignment: .leading, spacing: 16) {
+            Text("新建远端会话").font(.title2.weight(.semibold))
 
-            VStack(alignment: .leading, spacing: 9) {
-                Text("会话名称").font(.headline)
-                TextField("会话名称", text: $name, prompt: Text("留空使用默认名称"))
-                    .textFieldStyle(.roundedBorder)
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                Text("工作目录").font(.headline)
+            Form {
+                Picker("设备 / 工作区", selection: $workspaceID) {
+                    if workspaceID.isEmpty { Text("选择设备 / 工作区").tag("") }
+                    ForEach(workspaces) { workspace in
+                        Text("\(workspace.host.name) · \(workspace.workspaceName)").tag(workspace.id)
+                    }
+                }
+
                 HStack {
-                    Label(workspace.workspaceName, systemImage: "folder")
-                    Spacer()
-                    Button("选择…") { browsing = true }
-                        .popover(isPresented: $browsing) {
-                            PeerDirectoryPicker(root: workspace.workspaceName, list: subdirectories) { path in
-                                subdirectory = path
-                                browsing = false
+                    TextField("子目录（可选）", text: $subdirectory, prompt: Text("例如 projects/my-app"))
+                    if let workspace {
+                        Button("浏览…") { browsing = true }
+                            .disabled(workbench.grantID != workspace.id || workbench.workspaceFeatures == nil)
+                            .popover(isPresented: $browsing) {
+                                PeerDirectoryPicker(root: workspace.workspaceName, list: { path in
+                                    try await workbench.subdirectories(path, grantID: workspace.id)
+                                }) { path in
+                                    subdirectory = path
+                                    browsing = false
+                                }
                             }
-                        }
-                    Button("新建文件夹…") {
-                        folderDraft = folder
-                        creatingFolder = true
                     }
                 }
-                .padding(12)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
-                TextField("相对子目录", text: $subdirectory, prompt: Text("留空使用当前工作区"))
-                    .textFieldStyle(.roundedBorder)
-                if let newFolder {
-                    HStack {
-                        Label(newFolder, systemImage: "folder.badge.plus")
-                        Spacer()
-                        Button("移除") { folder = "" }
-                    }
-                }
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                Text("会话").font(.headline)
-                Picker("终端工具", selection: $toolKey) {
+                TextField("新建文件夹（可选）", text: $folder, prompt: Text("例如 my-app"))
+
+                Picker("工具 / 模式", selection: $toolKey) {
+                    if tools.isEmpty { Text("没有可用选项").tag("") }
                     ForEach(tools, id: \.self) { key in
                         if let tool = BuiltInTool(rawValue: key) {
-                            Label(tool.displayName, systemImage: tool.iconName).tag(key)
+                            Text("\(tool.displayName) · \(tool == .shell ? "PTY" : "ACP")").tag(key)
                         }
                     }
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
+                TextField("会话名称（可选）", text: $name, prompt: Text("留空使用默认名称"))
             }
+            .disabled(submitting)
 
-            if let error { Text(error).font(.callout).foregroundStyle(.red) }
+            connectionStatus
+
+            if directory.map({ !RemoteSessionStart.isValidSubdirectory($0) }) == true {
+                Text("请输入工作区内已有的相对子目录。").foregroundStyle(.red)
+            }
+            if newFolder.map({ !RemoteSessionStart.isValidFolderName($0) }) == true {
+                Text("请输入单个有效的文件夹名称。").foregroundStyle(.red)
+            }
+            if name.count > 128 { Text("会话名称最多 128 个字符。").foregroundStyle(.red) }
+            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+
             HStack {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("创建") {
-                    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let launch = PeerSessionLaunch(toolKey: toolKey, displayName: title.isEmpty ? nil : title,
-                                                   subdirectory: directory, newFolder: newFolder)
-                    Task {
-                        if await create(launch) { dismiss() }
-                        else { error = "远端工作区当前不可用，请重新连接后再试。" }
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!valid)
+                    .disabled(submitting)
+                Button(submitting ? "创建中…" : "创建会话", action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(submitting || !valid)
             }
         }
         .padding(24)
         .frame(width: 560)
-        .onAppear { toolKey = tools.first ?? "" }
-        .alert("新建文件夹", isPresented: $creatingFolder) {
-            TextField("文件夹名称", text: $folderDraft)
-            Button("取消", role: .cancel) {}
-            Button("使用此名称") { folder = folderDraft }
-                .disabled(!RemoteSessionStart.isValidFolderName(folderDraft))
+        .interactiveDismissDisabled(submitting)
+        .onChange(of: workspaces.map(\.id), initial: true) { _, ids in
+            guard !submitting, !ids.contains(workspaceID) else { return }
+            workspaceID = ids.first { $0 == initialWorkspaceID } ?? ids.first ?? ""
+        }
+        .onChange(of: workspaceID) {
+            subdirectory = ""
+            folder = ""
+            error = nil
+        }
+        .task(id: workspaceID) {
+            guard let workspace else { return }
+            await workbench.connect(workspace.id, using: app)
+        }
+        .onChange(of: tools, initial: true) { _, available in
+            if !available.contains(toolKey) { toolKey = available.first ?? "" }
+        }
+        .transaction { $0.disablesAnimations = true }
+    }
+
+    @ViewBuilder private var connectionStatus: some View {
+        if workspace == nil {
+            Text("没有可用的 P2P 工作区。请确认远端 Mac 已开启跨网连接。")
+                .foregroundStyle(.secondary)
+        } else if workbench.grantID != workspaceID || workbench.connection == .connecting
+                    || (workbench.connection == .direct && !workbench.hasLoadedWorkspace && workbench.message == nil) {
+            ProgressView("正在连接并获取可用工具…").controlSize(.small)
+        } else if workbench.connection == .disconnected {
+            HStack {
+                Text(workbench.message ?? "直连未建立。").foregroundStyle(.secondary)
+                Button("重新连接") {
+                    let id = workspaceID
+                    Task { await workbench.connect(id, using: app) }
+                }
+                .disabled(submitting)
+            }
+        } else if tools.isEmpty {
+            Text(workbench.message ?? "此工作区没有可用的会话工具。").foregroundStyle(.secondary)
+        }
+    }
+
+    private func optionalText(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func submit() {
+        guard !submitting, valid else { return }
+        let id = workspaceID
+        let launch = PeerSessionLaunch(toolKey: toolKey, displayName: optionalText(name),
+                                       subdirectory: directory, newFolder: newFolder)
+        submitting = true
+        error = nil
+        Task {
+            let result = await workbench.createSession(launch, grantID: id, using: app)
+            submitting = false
+            if result.succeeded || result.errorCode == "unknown" {
+                showPeerWorkbench()
+                dismiss()
+            } else {
+                error = result.message ?? "创建会话失败。"
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ final class PeerWorkbench: ObservableObject {
     @Published private(set) var sessions: [PeerSessionSummary] = []
     @Published private var cachedSessions: [String: [PeerSessionSummary]] = [:]
     @Published private(set) var workspaceFeatures: PeerWorkspaceFeatures?
+    @Published private(set) var hasLoadedWorkspace = false
     @Published private(set) var conversation: PeerConversation?
     @Published private(set) var terminal: PeerTerminalScreen?
     @Published private(set) var message: String?
@@ -171,7 +172,8 @@ final class PeerWorkbench: ObservableObject {
         if retained.count != cachedSessions.count { cachedSessions = retained }
     }
 
-    var canOperate: Bool { connection == .direct && pending == nil }
+    var hasPendingCommand: Bool { pending != nil }
+    var canOperate: Bool { connection == .direct && !hasPendingCommand }
     var canCheck: Bool { connection == .direct && canDismissReceipt && pending?.grantID == grantID }
     var canDismissReceipt: Bool { pending != nil && pending?.awaitingUntil == nil }
 
@@ -218,6 +220,7 @@ final class PeerWorkbench: ObservableObject {
     private func resetConversation() {
         sessions = []
         workspaceFeatures = nil
+        hasLoadedWorkspace = false
         selectAfterList = nil
         selectedSession = nil
         conversation = nil
@@ -293,9 +296,11 @@ final class PeerWorkbench: ObservableObject {
         }
     }
 
-    func createSession(_ launch: PeerSessionLaunch, grantID: String, using app: AppModel) async -> Bool {
-        guard self.grantID == grantID else { return false }
-        return await send(.init(type: "session.create", sessionId: UUID(), commandId: UUID(), launch: launch), using: app)
+    func createSession(_ launch: PeerSessionLaunch, grantID: String, using app: AppModel) async -> RemoteCommandResult {
+        guard self.grantID == grantID, workspaceFeatures?.launchTools.contains(launch.toolKey) == true else {
+            return .rejected("unavailable", "远端工作区或所选工具当前不可用。")
+        }
+        return await sendAndWait(.init(type: "session.create", sessionId: UUID(), commandId: UUID(), launch: launch), using: app)
     }
 
     func closeSession(_ sessionID: UUID, using app: AppModel) async {
@@ -398,6 +403,7 @@ final class PeerWorkbench: ObservableObject {
                 if sessions != items { sessions = items }
                 if let grantID, cachedSessions[grantID] != items { cachedSessions[grantID] = items }
                 workspaceFeatures = response.workspaceFeatures
+                hasLoadedWorkspace = true
                 if let id = selectAfterList {
                     selectAfterList = nil
                     selectedSession = items.contains(where: { $0.id == id }) ? id : nil

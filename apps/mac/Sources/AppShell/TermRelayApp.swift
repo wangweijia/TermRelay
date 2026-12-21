@@ -1,5 +1,30 @@
 import SwiftUI
 
+private struct NewSessionActionKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
+extension FocusedValues {
+    var newSessionAction: (() -> Void)? {
+        get { self[NewSessionActionKey.self] }
+        set { self[NewSessionActionKey.self] = newValue }
+    }
+}
+
+private struct SessionCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.newSessionAction) private var newSessionAction
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("新建会话") { newSessionAction?() }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(newSessionAction == nil)
+            Button("新建窗口") { openWindow(id: "workbench") }
+        }
+    }
+}
+
 @MainActor
 final class TermRelayAppDelegate: NSObject, NSApplicationDelegate {
     weak var appModel: AppModel?
@@ -43,7 +68,7 @@ struct TermRelayApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("TermRelay", for: WorkbenchWindowTarget.self) { $target in
+        WindowGroup("TermRelay", id: "workbench", for: WorkbenchWindowTarget.self) { $target in
             ContentView(initialTarget: target)
                 .environmentObject(appModel)
                 .onAppear {
@@ -54,6 +79,7 @@ struct TermRelayApp: App {
                 }
                 .task { appModel.connectToServer() }
         }
+        .commands { SessionCommands() }
         .windowToolbarStyle(.unified(showsTitle: true))
         Settings {
             AppSettingsView()

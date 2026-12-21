@@ -11,6 +11,7 @@ struct SessionSidebar: View {
     let closeAction: (UUID) -> Void
     let deleteHistoryAction: (CopilotHistorySession) -> Void
     let closePeerSession: (PeerSessionSummary) -> Void
+    let createPeerSession: () -> Void
     let openPeerWindow: (PeerGrant, PeerSessionSummary) -> Void
     @State private var localExpanded = true
     @State private var expandedDevices: Set<String> = []
@@ -21,6 +22,15 @@ struct SessionSidebar: View {
             HStack {
                 Text("设备与会话").font(.headline)
                 Spacer()
+                if showsRemote || !app.outgoingPeerGrants.isEmpty {
+                    Button(action: createPeerSession) {
+                        Label("新建远端会话", systemImage: "plus")
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("新建远端会话")
+                    .disabled(peer.hasPendingCommand)
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: sessionHeaderHeight)
