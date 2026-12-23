@@ -484,7 +484,9 @@ final class AppModel: ObservableObject {
               let grant = peerGrants.first(where: {
                   $0.id == signal.grantId && $0.host.id == device && peerWorkspaceIDs.contains($0.workspaceId)
               }), let identity = try? loadPeerIdentity(account: account, lan: usesLANPeer) else { return }
-        await peerConnection.accept(signal, identity: identity, grant: grant, send: { signal in
+        let engine = PeerCopilotHost(executable: configuredExecutableURL(for: .copilot) ?? ExecutableLocator.find(named: "copilot"),
+                                     proxy: proxyConfiguration(for: .copilot))
+        await peerConnection.accept(signal, identity: identity, grant: grant, copilot: engine, send: { signal in
             await remoteClient.publishPeerSignal(signal)
         }, read: { [weak self] request in
             await self?.readPeerWorkspace(grantID: grant.id, request: request)
@@ -601,7 +603,8 @@ final class AppModel: ObservableObject {
             do { response.shortcuts = try handlePeerShortcut(shortcut, in: directory, requestID: request.requestId) }
             catch { response.error = error.localizedDescription }
         } else if request.type == "sessions.list" {
-            response.workspaceFeatures = PeerWorkspaceFeatures(launchTools: peerLaunchOptions.map(\.toolKey), filePreview: true)
+            response.workspaceFeatures = PeerWorkspaceFeatures(launchTools: peerLaunchOptions.map(\.toolKey), filePreview: true,
+                                                               projectCopilot: true)
             response.sessions = available.filter { request.supportsTerminal == true || $0.runtimeMode == .acp }.map {
                 PeerSessionSummary(id: $0.id, name: String($0.displayName.prefix(256)), toolKey: $0.toolID,
                                    state: structuredSessions[$0.id]?.state.rawValue ?? terminalSessions[$0.id]?.state.rawValue,

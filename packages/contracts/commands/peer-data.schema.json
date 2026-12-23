@@ -6,6 +6,27 @@
     {"type": "string", "pattern": "^(ping|pong):[0-9a-f-]{36}$"},
     {
       "type": "object",
+      "required": ["type", "turnId"],
+      "properties": {
+        "type": {"enum": ["copilot.prompt", "copilot.tool", "copilot.result", "copilot.output", "copilot.done", "copilot.error", "copilot.close"]},
+        "turnId": {"type": "string", "format": "uuid"},
+        "callId": {"type": "string", "format": "uuid"},
+        "text": {"type": "string", "maxLength": 53248},
+        "name": {"enum": ["list_files", "search_text", "read_file", "edit_file", "create_file", "run_tests"]},
+        "arguments": {"type": "object", "additionalProperties": {"type": "string"}},
+        "result": {"type": "object"},
+        "error": {"type": "string"}
+      },
+      "oneOf": [
+        {"properties": {"type": {"enum": ["copilot.prompt", "copilot.output", "copilot.error"]}}, "required": ["text"]},
+        {"properties": {"type": {"const": "copilot.tool"}}, "required": ["callId", "name", "arguments"]},
+        {"properties": {"type": {"const": "copilot.result"}}, "required": ["callId"], "oneOf": [{"required": ["result"]}, {"required": ["error"]}]},
+        {"properties": {"type": {"enum": ["copilot.done", "copilot.close"]}}}
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
       "required": ["type", "sessionId", "commandId", "text"],
       "properties": {
         "type": {"const": "turn.start"},
@@ -95,6 +116,15 @@
       "properties": {
         "type": {"const": "peer.read.result"},
         "requestId": {"type": "string", "format": "uuid"},
+        "workspaceFeatures": {
+          "type": "object",
+          "required": ["launchTools"],
+          "properties": {
+            "launchTools": {"type": "array", "items": {"type": "string"}},
+            "filePreview": {"type": "boolean"},
+            "projectCopilot": {"type": "boolean"}
+          }
+        },
         "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}},
         "conversation": {"$ref": "#/$defs/conversation"},
         "error": {"type": "string"}

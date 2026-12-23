@@ -153,7 +153,7 @@ final class PeerWorkbench: ObservableObject {
     @Published private var pending: Command?
     private var pendingRead: (id: UUID, sessionID: UUID?, deadline: Date)?
     private let controllerID = UUID()
-    private let transport = MacPeerConnection()
+    let transport = MacPeerConnection()
     private var connectionGeneration = UUID()
     private var selectAfterList: UUID?
     private var nextListRefresh = Date.distantPast

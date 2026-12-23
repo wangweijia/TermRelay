@@ -29,6 +29,7 @@ final class CopilotACPProcess: @unchecked Sendable, ACPTransport {
     enum Mode: Sendable {
         case acp(CopilotReasoningEffort)
         case quota
+        case workspace([String])
     }
     let lines: AsyncThrowingStream<Data, Error>
 
@@ -50,12 +51,13 @@ final class CopilotACPProcess: @unchecked Sendable, ACPTransport {
         directory: URL,
         environment: [String: String],
         reasoningEffort: CopilotReasoningEffort = .automatic,
-        quotaOnly: Bool = false
+        quotaOnly: Bool = false,
+        workspaceArguments: [String]? = nil
     ) {
         self.executableURL = executableURL
         self.directory = directory
         self.environment = environment
-        mode = quotaOnly ? .quota : .acp(reasoningEffort)
+        mode = workspaceArguments.map(Mode.workspace) ?? (quotaOnly ? .quota : .acp(reasoningEffort))
         let stream = AsyncThrowingStream<Data, Error>.makeStream()
         lines = stream.stream
         continuation = stream.continuation
@@ -74,6 +76,7 @@ final class CopilotACPProcess: @unchecked Sendable, ACPTransport {
             switch mode {
             case .acp(let effort): process.arguments = effort.launchArguments
             case .quota: process.arguments = ["--headless", "--stdio", "--no-auto-update"]
+            case .workspace(let arguments): process.arguments = arguments
             }
             process.currentDirectoryURL = directory
             process.environment = environment

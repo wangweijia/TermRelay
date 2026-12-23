@@ -72,6 +72,7 @@ struct PeerSessionLaunch: Codable, Sendable {
 struct PeerWorkspaceFeatures: Codable, Sendable {
     let launchTools: [String]
     var filePreview: Bool? = nil
+    var projectCopilot: Bool? = nil
 }
 
 struct PeerShortcutRequest: Codable, Sendable {

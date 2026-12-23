@@ -80,8 +80,10 @@ final class PeerWorkbenchTransportTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
         let source = String(repeating: "let message = \"中文/\"\n", count: 3_000)
         try source.write(to: workspace.appendingPathComponent("App.swift"), atomically: true, encoding: .utf8)
+        let live = ProcessInfo.processInfo.environment["TERMRELAY_PROBE_PEER_COPILOT"] == "1"
+        let engine = live ? PeerCopilotHost(executable: ExecutableLocator.find(named: "copilot"), proxy: .inherited) : nil
         let started = await controller.connect(grant: grant, identity: identity, send: { signal in
-            await host.accept(signal, identity: identity, grant: grant, send: { answer in
+            await host.accept(signal, identity: identity, grant: grant, copilot: engine, send: { answer in
                 await controller.acceptAnswer(answer)
                 return true
             }, read: { request in
@@ -142,6 +144,38 @@ final class PeerWorkbenchTransportTests: XCTestCase {
             let sent = await controller.request(PeerTerminalInput(sessionId: sessionID, bytes: Data([3])))
             XCTAssertTrue(created && outputRequested && sent)
             await fulfillment(of: [createAck, terminalRead, terminalInput], timeout: 5)
+            if live {
+                let config = workspace.appendingPathComponent("config.json")
+                try #"{"pageSize":0}"#.write(to: config, atomically: true, encoding: .utf8)
+                try """
+                import assert from 'node:assert/strict';
+                import fs from 'node:fs';
+                assert.equal(JSON.parse(fs.readFileSync('config.json')).pageSize, 20);
+                """.write(to: workspace.appendingPathComponent("config.test.mjs"), atomically: true, encoding: .utf8)
+                let completed = expectation(description: "Copilot completed a local edit")
+                let tested = expectation(description: "Copilot ran the local tests")
+                tested.assertForOverFulfill = false
+                let project = UUID()
+                try await controller.promptProject(grantID: grant.id, session: project, root: workspace,
+                    text: "Remember the marker plum-312. Read config.json, use edit_file to set pageSize to 20, then run_tests and report the result.") { frame in
+                    if frame.type == .tool, frame.name == "run_tests" { tested.fulfill() }
+                    if frame.type == .error { XCTFail(frame.text ?? "Copilot failed"); completed.fulfill() }
+                    if frame.type == .done { completed.fulfill() }
+                }
+                await fulfillment(of: [tested, completed], timeout: 150)
+                let continued = expectation(description: "Copilot retained the previous turn")
+                let finished = expectation(description: "Follow-up finished")
+                try await controller.promptProject(grantID: grant.id, session: project, root: workspace,
+                    text: "Reply only with the marker from my previous message.") { frame in
+                    if frame.type == .output, frame.text?.contains("plum-312") == true { continued.fulfill() }
+                    if frame.type == .error { XCTFail(frame.text ?? "Copilot failed") }
+                    if frame.type == .done { finished.fulfill() }
+                }
+                await fulfillment(of: [continued, finished], timeout: 90)
+                await controller.endProject(session: project)
+                let result = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: config))
+                XCTAssertEqual(result["pageSize"], 20)
+            }
         } catch {
             await controller.disconnect()
             await host.disconnect()

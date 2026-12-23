@@ -259,6 +259,9 @@ cmake -S "$repo_root/packages/peer-transport" -B "$peer_build_dir" -G Ninja \
 cmake --build "$peer_build_dir" --target termrelay-peer
 mkdir -p "$contents_dir/Helpers"
 install -m 755 "$peer_build_dir/termrelay-peer" "$contents_dir/Helpers/termrelay-peer"
+ditto "$package_dir/scripts/workspace-peer.mjs" "$resources_dir/workspace-peer.mjs"
+ditto "$package_dir/scripts/workspace-tools.mjs" "$resources_dir/workspace-tools.mjs"
+ditto "$package_dir/scripts/workspace-mcp.mjs" "$resources_dir/workspace-mcp.mjs"
 
 preview_resources="$resources_dir/ChromeFeedback"
 mkdir -p "$preview_resources"

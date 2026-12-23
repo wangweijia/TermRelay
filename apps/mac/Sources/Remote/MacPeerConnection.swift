@@ -32,6 +32,8 @@ actor MacPeerConnection {
     }
 
     private var connections: [UUID: Probe] = [:]
+    private var engines: [UUID: PeerCopilotHost] = [:]
+    private var projects: [UUID: PeerCopilotPipe] = [:]
     private var ready: Set<UUID> = []
     private var recent: [UUID: Date] = [:]
     private var reviewedApprovals: [UUID: (UUID, [PeerConversation.Approval])] = [:]
@@ -66,7 +68,8 @@ actor MacPeerConnection {
     }
     private var callReplies: [UUID: CallReply] = [:]
 
-    func accept(_ offer: PeerSignal, identity: PeerIdentity, grant: PeerGrant, send: @escaping SendSignal,
+    func accept(_ offer: PeerSignal, identity: PeerIdentity, grant: PeerGrant, copilot: PeerCopilotHost? = nil,
+                send: @escaping SendSignal,
                 read: @escaping Read, execute: @escaping Execute, terminalInput: @escaping TerminalInput) {
         guard connections.count < 8, offer.kind == .offer, offer.grantId == grant.id,
               grant.host.publicKey == identity.publicKey,
@@ -79,6 +82,7 @@ actor MacPeerConnection {
                                     send: send, read: read, execute: execute, terminalInput: terminalInput) ?? false
         }) {
             recent[id] = .now.addingTimeInterval(120)
+            engines[id] = copilot
         }
     }
 
@@ -240,7 +244,9 @@ actor MacPeerConnection {
             }
             guard isReady(id) else { return false }
             let data = Data(text.utf8)
-            if let fragment = try? JSONDecoder().decode(PeerReplyFragment.self, from: data), fragment.type == "workspace.reply.part" {
+            if let frame = try? JSONDecoder().decode(PeerCopilotFrame.self, from: data) {
+                receiveProject(frame, id: id)
+            } else if let fragment = try? JSONDecoder().decode(PeerReplyFragment.self, from: data), fragment.type == "workspace.reply.part" {
                 receiveCallFragment(fragment)
             } else if let result = try? JSONDecoder().decode(PeerReadResponse.self, from: data), result.type == "peer.read.result" {
                 dial.event(.read(result))
@@ -274,7 +280,10 @@ actor MacPeerConnection {
             guard isReady(id), text.utf8.count <= peerRequestByteLimit else { return false }
             let data = Data(text.utf8)
             let response: Data
-            if let input = try? JSONDecoder().decode(PeerTerminalInput.self, from: data), input.type == "terminal.input" {
+            if let frame = try? JSONDecoder().decode(PeerCopilotFrame.self, from: data) {
+                receiveEngine(frame, id: id)
+                return true
+            } else if let input = try? JSONDecoder().decode(PeerTerminalInput.self, from: data), input.type == "terminal.input" {
                 await terminalInput(input)
                 return true
             } else if let request = try? JSONDecoder().decode(PeerReadRequest.self, from: data), request.type == "workspace.reply.next" {
@@ -442,6 +451,8 @@ actor MacPeerConnection {
 
     private func close(_ id: UUID) {
         guard let probe = connections.removeValue(forKey: id) else { return }
+        engines[id] = nil
+        stopProject(id, reason: "直连已关闭，未确认的修改请在本机检查。")
         servingCalls.remove(id)
         callReplies[id] = nil
         if let pending = pendingCall, pending.connectionID == id {
@@ -475,5 +486,130 @@ actor MacPeerConnection {
         withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
         frame.append(payload)
         try file.write(contentsOf: frame)
+    }
+}
+
+extension MacPeerConnection {
+    func promptProject(grantID: String, session: UUID, root: URL, text: String,
+                       event: @escaping PeerCopilotPipe.Event) throws {
+        guard let dial, dial.grant.id == grantID, isReady(dial.id) else { throw PeerOperationError.disconnected }
+        guard !text.isEmpty else { throw PeerOperationError.rejected("请输入消息。") }
+        let id = dial.id
+        if projects[id] == nil {
+            try startPipe(id, root: root, event: event, session: session)
+        }
+        guard let pipe = projects[id], pipe.session == session, pipe.turn == nil else {
+            throw PeerOperationError.rejected("已有本机项目正在使用这条直连。")
+        }
+        let frame = PeerCopilotFrame(type: .prompt, turnId: UUID(), text: text)
+        try sendProject(frame, id: id)
+        pipe.event = event
+        pipe.turn = frame.turnId
+    }
+
+    func endProject(session: UUID) {
+        guard let id = dial?.id, let pipe = projects[id], pipe.session == session else { return }
+        stopProject(id, reason: nil)
+    }
+
+    private func startPipe(_ id: UUID, root: URL? = nil, event: PeerCopilotPipe.Event? = nil, session: UUID = UUID()) throws {
+        let pipe = try PeerCopilotPipe(session: session, root: root, engine: engines[id], event: event)
+        projects[id] = pipe
+        let process = pipe.process
+        pipe.reader = Task { [weak self] in
+            do {
+                for try await line in process.lines {
+                    guard !Task.isCancelled else { return }
+                    let frame = try JSONDecoder().decode(PeerCopilotFrame.self, from: line)
+                    try await self?.forwardProject(frame, id: id, session: session)
+                }
+                if !Task.isCancelled { await self?.pipeFailed(id, session: session) }
+            } catch {
+                if !Task.isCancelled { await self?.pipeFailed(id, session: session) }
+            }
+        }
+    }
+
+    private func pipeFailed(_ id: UUID, session: UUID) {
+        guard projects[id]?.session == session else { return }
+        stopProject(id, reason: "Copilot 项目进程异常退出，请检查两端 Node.js 22+ 和远端 Copilot。")
+    }
+
+    private func sendProject(_ frame: PeerCopilotFrame, id: UUID) throws {
+        guard let active = connections[id], isReady(id) else { throw PeerOperationError.disconnected }
+        let data = try frame.encoded()
+        try Self.write("M", String(decoding: data, as: UTF8.self), to: active.input)
+    }
+
+    private func forwardProject(_ frame: PeerCopilotFrame, id: UUID, session: UUID) throws {
+        guard let pipe = projects[id], pipe.session == session, pipe.turn == frame.turnId else { return }
+        if pipe.event != nil {
+            guard frame.type == .result, let call = frame.callId, pipe.call == call else { return }
+            pipe.call = nil
+        } else if frame.type == .tool {
+            guard let call = frame.callId, pipe.call == nil else { throw PeerOperationError.unknown }
+            pipe.call = call
+        } else if frame.type == .done || frame.type == .error {
+            pipe.turn = nil
+            pipe.call = nil
+        } else if frame.type != .output { throw PeerOperationError.unknown }
+        try sendProject(frame, id: id)
+    }
+
+    private func receiveEngine(_ frame: PeerCopilotFrame, id: UUID) {
+        guard engines[id] != nil else { return }
+        if frame.type == .close {
+            stopProject(id, reason: nil)
+            return
+        }
+        do {
+            if frame.type == .prompt {
+                guard let text = frame.text, !text.isEmpty, projects[id]?.turn == nil else { return }
+                if projects[id] == nil { try startPipe(id) }
+                projects[id]?.turn = frame.turnId
+            } else {
+                guard frame.type == .result, let pipe = projects[id], pipe.turn == frame.turnId,
+                      let call = frame.callId, pipe.call == call else { return }
+                pipe.call = nil
+            }
+            try projects[id]?.process.send(frame.encoded())
+        } catch {
+            stopProject(id, reason: nil)
+            do { try sendProject(.init(type: .error, turnId: frame.turnId, text: error.localizedDescription), id: id) }
+            catch { close(id) }
+        }
+    }
+
+    private func receiveProject(_ frame: PeerCopilotFrame, id: UUID) {
+        guard let pipe = projects[id], pipe.turn == frame.turnId, let event = pipe.event else { return }
+        switch frame.type {
+        case .tool:
+            guard let call = frame.callId, pipe.call == nil, frame.name != nil, frame.arguments != nil else { return }
+            pipe.call = call
+            do { try pipe.process.send(frame.encoded()) }
+            catch { stopProject(id, reason: error.localizedDescription); return }
+        case .done, .error:
+            pipe.turn = nil
+            pipe.call = nil
+        case .output: break
+        default: return
+        }
+        event(frame)
+    }
+
+    private func stopProject(_ id: UUID, reason: String?) {
+        guard let pipe = projects.removeValue(forKey: id) else { return }
+        pipe.reader?.cancel()
+        let turn = pipe.turn ?? UUID()
+        let failure = PeerCopilotFrame(type: .error, turnId: turn, text: reason)
+        if reason != nil { pipe.event?(failure) }
+        if isReady(id) {
+            do {
+                if pipe.event != nil { try sendProject(.init(type: .close, turnId: turn), id: id) }
+                else if reason != nil { try sendProject(failure, id: id) }
+            } catch { close(id) }
+        }
+        let process = pipe.process
+        Task.detached { process.stop() }
     }
 }

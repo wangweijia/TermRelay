@@ -10,6 +10,13 @@ struct PeerWorkbenchView: View {
     let isVisible: Bool
     @State private var confirmDiscard = false
     @State private var filePreview: FilePreviewTarget?
+    @State private var project: LocalProject?
+
+    private struct LocalProject: Identifiable {
+        let id = UUID()
+        let root: URL
+        let grant: PeerGrant
+    }
 
     private struct FilePreviewTarget: Identifiable {
         let id = UUID()
@@ -39,6 +46,24 @@ struct PeerWorkbenchView: View {
                                      commandId: UUID(), value: itemID.uuidString))
                         return nil
                     }
+                }
+                if let grant = selectedGrant, workbench.connection == .direct,
+                   workbench.workspaceFeatures?.projectCopilot == true,
+                   workbench.workspaceFeatures?.launchTools.contains(BuiltInTool.copilot.rawValue) == true {
+                    Button {
+                        let panel = NSOpenPanel()
+                        panel.title = "选择由远端 Copilot 开发的本机项目"
+                        panel.prompt = "打开本机项目"
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        panel.directoryURL = app.workingDirectory
+                        if panel.runModal() == .OK, let url = panel.url {
+                            project = LocalProject(root: url, grant: grant)
+                        }
+                    } label: {
+                        Label("本机项目", systemImage: "folder.badge.gearshape")
+                    }
+                    .help("用远端 Copilot 开发本机项目")
                 }
                 Button(action: openGit) {
                     Label("Git", systemImage: "point.3.connected.trianglepath.dotted")
@@ -136,6 +161,9 @@ struct PeerWorkbenchView: View {
             Button("清除记录", role: .destructive) { workbench.dismissReceipt() }
         } message: {
             Text("远端可能已经执行该操作。清除后将无法从此窗口查询原回执。")
+        }
+        .sheet(item: $project) { target in
+            PeerCopilotView(workbench: workbench, grant: target.grant, root: target.root)
         }
         .sheet(item: $filePreview) { target in
             PeerFilePreviewView(file: target.file) {
