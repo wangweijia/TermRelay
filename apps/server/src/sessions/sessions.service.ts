@@ -22,6 +22,7 @@ import {
   type SessionWriteResult,
 } from './session.repository';
 import { WorkspaceRepository } from './workspace.repository';
+import { timelinePage, type TimelinePage } from './timeline';
 
 export type ClientEventResult =
   | { status: 'accepted' | 'duplicate' }
@@ -255,6 +256,11 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
     return this.sessions.listEvents(sessionId, afterSeq, limit);
   }
 
+  async timeline(sessionId: string, beforeSeq: number): Promise<TimelinePage> {
+    await this.waitForWrites();
+    return timelinePage((before, limit) => this.sessions.listEventsBefore(sessionId, before, limit), beforeSeq);
+  }
+
   async listHumanRequests(sessionId: string, beforeSeq?: number, limit = 20): Promise<SessionEventRecord[]> {
     await this.waitForWrites();
     return this.sessions.listHumanRequests(sessionId, beforeSeq, limit);
@@ -274,10 +280,11 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
     sessionId: string,
     beforeSeq: number | undefined,
     limit: number,
+    messagesOnly = false,
   ): Promise<SessionEventRecord[] | undefined> {
     await this.waitForWrites();
     if (!(await this.sessions.findById(sessionId))) return undefined;
-    return this.sessions.listEventsBefore(sessionId, beforeSeq, limit);
+    return this.sessions.listEventsBefore(sessionId, beforeSeq, limit, messagesOnly);
   }
 
   subscribe(listener: SessionEventListener): () => void {

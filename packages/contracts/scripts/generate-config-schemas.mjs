@@ -4,6 +4,7 @@ const root = new URL('../', import.meta.url);
 const indexURL = new URL('./generated/typescript/index.ts', root);
 let source = await readFile(indexURL, 'utf8');
 for (const [name, path, next] of [
+  ['sessionSubscribeSchema', './web/session-subscribe.schema.json', 'sessionUnsubscribeSchema'],
   ['toolTurnStartSchema', './commands/tool-turn-start.schema.json', 'toolTurnInterruptSchema'],
   ['deviceRegisterSchema', './events/device-register.schema.json', 'deviceHeartbeatSchema'],
   ['toolEventSchema', './events/tool-event.schema.json', 'toolTurnStartSchema'],
@@ -23,6 +24,7 @@ for (const [name, path, next] of [
     source = source.slice(0, end) + declaration + source.slice(end);
   }
 }
+source = source.replace(/export interface SessionSubscribePayload \{[^}]*\}/, 'export interface SessionSubscribePayload {\n  afterSeq?: number;\n  timeline?: boolean;\n}');
 source = source.replace(/export interface ToolTurnStartPayload \{[^}]*\}/, 'export interface ToolTurnStartPayload {\n  text: string;\n  attachments?: string[];\n}');
 const deviceRegister = JSON.parse(await readFile(new URL('./events/device-register.schema.json', root), 'utf8'));
 const toolEvent = JSON.parse(await readFile(new URL('./events/tool-event.schema.json', root), 'utf8'));
@@ -244,6 +246,7 @@ export interface SessionHistoryListedPayload {
 }
 
 export interface SessionHistoryRequestPayload {
+  messagesOnly?: boolean;
   beforeSeq?: number;
   limit?: number;
 }

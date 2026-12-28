@@ -60,6 +60,13 @@ export class SessionsController {
     return session;
   }
 
+  @Get(':id/timeline')
+  async timeline(@Param('id') id: string, @Query('beforeSeq') before?: string) {
+    const session = await this.sessions.findById(id);
+    if (session?.runtimeMode !== 'acp') throw new NotFoundException('ACP session not found');
+    return this.sessions.timeline(id, parseInteger(before, session.stateVersion + 1, 0, Number.MAX_SAFE_INTEGER));
+  }
+
   @Get(':id/events')
   async listEvents(
     @Param('id') id: string,

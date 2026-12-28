@@ -22,7 +22,7 @@ final class PeerWorkbenchTransportTests: XCTestCase {
                                             timeline: timeline, options: [], includesTimeline: true)
         conversation.supportsSteering = true
         let snapshot = try XCTUnwrap(conversation.timeline)
-        XCTAssertEqual(snapshot.count, 32)
+        XCTAssertEqual(snapshot.count, 21, "Keep the pending question outside the 20-row history budget.")
         XCTAssertEqual(snapshot.first, reasoning)
         XCTAssertTrue(snapshot.contains(question))
         XCTAssertEqual(snapshot.last, answer)
@@ -51,7 +51,12 @@ final class PeerWorkbenchTransportTests: XCTestCase {
                                             options: [], includesTimeline: true)
         let snapshot = try XCTUnwrap(conversation.timeline)
         XCTAssertFalse(snapshot.contains(oldReasoning))
-        XCTAssertEqual(snapshot, notices)
+        XCTAssertEqual(snapshot, Array(notices.suffix(20)))
+        let older = PeerConversation(sessionId: conversation.sessionId, ready: false, activeTurnId: "new-turn",
+                                     timeline: [oldReasoning, newPrompt] + notices, options: [],
+                                     includesTimeline: true, beforeItemID: try XCTUnwrap(conversation.olderCursor))
+        XCTAssertEqual(older.timeline, [oldReasoning, newPrompt] + notices.prefix(12))
+        XCTAssertNil(older.olderCursor)
     }
 
     private func message(_ id: String, role: AgentMessageRole) -> AgentTimelineItem {

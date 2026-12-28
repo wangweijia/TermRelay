@@ -192,9 +192,15 @@ struct AgentFormattedReply: View {
     var markdown = true
     var diagrams = true
     var allowsFileLinks = true
+    @State private var expanded = false
 
     var body: some View {
-        if markdown, diagrams, let sections = AgentFlowchart.split(text) {
+        if text.utf8.count > 8192 && !expanded {
+            VStack(alignment: .leading) {
+                AgentMarkdownView(text: String(text.prefix(240)) + "…", markdown: false)
+                Button("展开完整内容") { expanded = true }
+            }
+        } else if markdown, diagrams, let sections = AgentFlowchart.split(text) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(sections.indices, id: \.self) { index in
                     switch sections[index] {

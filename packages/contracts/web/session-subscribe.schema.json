@@ -4,6 +4,7 @@
   "title": "session.subscribe payload",
   "type": "object",
   "properties": {
+    "timeline": { "type": "boolean" },
     "afterSeq": {
       "type": "integer",
       "minimum": -1,

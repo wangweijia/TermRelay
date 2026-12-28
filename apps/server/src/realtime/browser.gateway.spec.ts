@@ -81,6 +81,35 @@ test('buffers live events while the history snapshot is loading', async () => {
   gateway.onModuleDestroy();
 });
 
+test('desktop ACP subscription snapshots a long replay but keeps small reconnects incremental', async () => {
+  const sessions = new FakeSessionsService();
+  sessions.session.runtimeMode = 'acp';
+  sessions.session.stateVersion = 100000;
+  const pending = event(5, 'pending');
+  const service = Object.assign(sessions, {
+    timeline: async (_id: string, before: number) => {
+      assert.equal(before, 100001);
+      return { events: [event(100000, 'last')], beforeSeq: 100000 };
+    },
+    listHumanRequests: async () => [pending],
+    listEvents: async (_id: string, after: number, limit: number) => {
+      assert.equal(after, 99999);
+      assert.equal(limit, 1);
+      return [event(100000, 'last')];
+    },
+  });
+  const gateway = new BrowserGateway(new BrowserProtocolValidator(), service as unknown as SessionsService);
+  const socket = new FakeSocket();
+  gateway.handleConnection(socket.asWebSocket());
+  for (const afterSeq of [-1, 20, 99999]) {
+    await gateway.handleMessage(socket.asWebSocket(), envelope('session.subscribe', { timeline: true, afterSeq }));
+    const payload = socket.messages.at(-1)!.data.payload;
+    assert.equal(payload.beforeSeq, afterSeq === 99999 ? undefined : 100000);
+    assert.equal(payload.latestSeq, 100000);
+    assert.deepEqual(payload.pending, [pending]);
+  }
+});
+
 test('includes the latest ACP configuration even when it precedes the replay range', async () => {
   const sessions = new FakeSessionsService();
   sessions.session.runtimeMode = 'acp';

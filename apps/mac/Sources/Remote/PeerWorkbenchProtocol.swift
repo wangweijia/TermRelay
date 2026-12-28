@@ -23,6 +23,7 @@ struct PeerReadRequest: Codable, Sendable {
     var terminalOffset: UInt64?
     var supportsTerminal: Bool?
     var supportsTimeline: Bool?
+    var beforeItemID: String?
     var attachment: AttachmentTransfer?
     var shortcut: PeerShortcutRequest?
     var subdirectory: String?
@@ -163,21 +164,23 @@ struct PeerConversation: Codable, Sendable {
     private(set) var messages: [Message]
     var todo: SessionTodo?
     var timeline: [AgentTimelineItem]?
+    var olderCursor: String?
+    var readingHistory: Bool?
     let options: [Option]
     let approvals: [Approval]
     var autoApprovalPolicy: Int?
 
     init(sessionId: UUID, ready: Bool, activeTurnId: String?, timeline: [AgentTimelineItem], options: [AgentConfigOption],
-         includesTimeline: Bool = false) {
+         includesTimeline: Bool = false, beforeItemID: String? = nil) {
         self.sessionId = sessionId
         self.ready = ready
         self.activeTurnId = activeTurnId
-        self.messages = Array(timeline.lazy.reversed().compactMap { item -> Message? in
+        self.messages = includesTimeline ? [] : Array(timeline.lazy.reversed().compactMap { item -> Message? in
             guard case .message(let message) = item, !message.text.isEmpty else { return nil }
             let excerpt = message.text.suffix(1_600)
             return Message(id: message.id, role: message.role == .user ? "user" : "assistant",
                            text: (excerpt.startIndex == message.text.startIndex ? "" : "…") + String(excerpt))
-        }.prefix(24).reversed())
+        }.prefix(AgentTimelineItem.pageSize).reversed())
         self.options = options.map { option in
             Option(id: option.id, name: option.name, value: option.currentValue,
                    choices: option.choices.map { Option.Choice(value: $0.value, name: $0.name) })
@@ -191,13 +194,27 @@ struct PeerConversation: Codable, Sendable {
                             canDeny: request.availableDecisions.contains(.deny))
         }.prefix(8))
         if includesTimeline {
-            var snapshot = Array(timeline.lazy.reversed().compactMap { $0.peerExcerpt() }.prefix(32).reversed())
-            if let index = Self.latestReasoningIndex(in: timeline),
+            let end = beforeItemID.flatMap { id in timeline.firstIndex { $0.id == id } } ?? timeline.count
+            readingHistory = end < timeline.count
+            let candidates = timeline[..<end].indices.reversed().lazy.filter { index in
+                if case .approval = timeline[index] { return false }
+                return Self.canDiscard(timeline[index])
+            }
+            let page = Array(candidates.prefix(AgentTimelineItem.pageSize + 1))
+            let start = page.prefix(AgentTimelineItem.pageSize).last ?? end
+            if page.count > AgentTimelineItem.pageSize { olderCursor = timeline[start].id }
+            var snapshot = timeline.indices.compactMap { index in
+                let item = timeline[index]
+                return (start..<end).contains(index) || !Self.canDiscard(item) ? item.peerExcerpt() : nil
+            }
+            if end == timeline.count, let index = Self.latestReasoningIndex(in: timeline),
                let reasoning = timeline[index].peerExcerpt(),
-               !snapshot.contains(where: { $0.id == reasoning.id }),
-               let replace = snapshot.indices.dropLast().first(where: { Self.canDiscard(snapshot[$0]) }) {
-                snapshot.remove(at: replace)
+               !snapshot.contains(where: { $0.id == reasoning.id }) {
                 snapshot.insert(reasoning, at: 0)
+                if let replace = snapshot.indices.dropFirst().dropLast().first(where: { Self.canDiscard(snapshot[$0]) }) {
+                    snapshot.remove(at: replace)
+                    olderCursor = snapshot.dropFirst().first(where: Self.canDiscard)?.id
+                }
             }
             self.timeline = snapshot
         }
@@ -230,6 +247,9 @@ struct PeerConversation: Codable, Sendable {
         let index = items.indices.dropLast().first { $0 != reasoning && Self.canDiscard(items[$0]) }
             ?? items.indices.first { Self.canDiscard(items[$0]) }
         guard let index else { return false }
+        if let next = items.dropFirst(index + 1).first(where: Self.canDiscard) {
+            olderCursor = next.id
+        }
         timeline?.remove(at: index)
         return true
     }

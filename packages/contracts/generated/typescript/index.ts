@@ -365,6 +365,7 @@ export type SessionStopPayload = Record<string, never>;
 
 export interface SessionSubscribePayload {
   afterSeq?: number;
+  timeline?: boolean;
 }
 
 export type SessionUnsubscribePayload = Record<string, never>;
@@ -1229,18 +1230,21 @@ export const sessionStopSchema = {
 } as const;
 
 export const sessionSubscribeSchema = {
-  $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: 'https://termrelay.local/contracts/web/session-subscribe.schema.json',
-  title: 'session.subscribe payload',
-  type: 'object',
-  properties: {
-    afterSeq: {
-      type: 'integer',
-      minimum: -1,
-      maximum: Number.MAX_SAFE_INTEGER,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/web/session-subscribe.schema.json",
+  "title": "session.subscribe payload",
+  "type": "object",
+  "properties": {
+    "timeline": {
+      "type": "boolean"
     },
+    "afterSeq": {
+      "type": "integer",
+      "minimum": -1,
+      "maximum": 9007199254740991
+    }
   },
-  additionalProperties: false,
+  "additionalProperties": false
 } as const;
 
 export const sessionUnsubscribeSchema = {
@@ -1300,6 +1304,7 @@ export interface SessionHistoryListedPayload {
 }
 
 export interface SessionHistoryRequestPayload {
+  messagesOnly?: boolean;
   beforeSeq?: number;
   limit?: number;
 }
@@ -1454,6 +1459,9 @@ export const sessionHistoryRequestSchema = {
   "title": "session.history.request payload",
   "type": "object",
   "properties": {
+    "messagesOnly": {
+      "type": "boolean"
+    },
     "beforeSeq": {
       "type": "integer",
       "minimum": 0,

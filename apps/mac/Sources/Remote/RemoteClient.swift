@@ -212,34 +212,35 @@ actor RemoteClient {
 
     func loadCopilotHistory(sessionID: UUID) async throws -> [RelayHistoryEvent] {
         var beforeSeq: Int?
-        var pages = 0
-        var more = true
         var result: [RelayHistoryEvent] = []
-        repeat {
-            var payload: [String: JSONValue] = ["limit": .number(20)]
-            if let beforeSeq { payload["beforeSeq"] = .number(Double(beforeSeq)) }
-            let response = try await requestReply(
-                type: "session.history.request",
-                sessionId: sessionID.uuidString.lowercased(),
-                payload: payload
-            )
-            guard response.type == "session.history",
-                  response.sessionId?.caseInsensitiveCompare(sessionID.uuidString) == .orderedSame,
-                  let object = response.payload.object,
-                  let items = object["events"]?.array,
-                  let hasMore = object["hasMore"]?.bool else {
-                throw AgentError.protocolFailure("Server 返回的会话历史无效")
-            }
-            let page = try items.map { try decodePayload($0, as: RelayHistoryEvent.self) }
-            guard !hasMore || (page.first.map { $0.seq < (beforeSeq ?? Int.max) } == true) else {
-                throw AgentError.protocolFailure("Server 历史分页没有推进")
-            }
-            result.insert(contentsOf: page, at: 0)
-            beforeSeq = page.first?.seq
-            pages += 1
-            more = hasMore
-        } while more && pages < 50
+        for _ in 0..<50 {
+            let page = try await historyPage(sessionID: sessionID, beforeSeq: beforeSeq, messagesOnly: false)
+            result.insert(contentsOf: page.events, at: 0)
+            guard let next = page.beforeSeq else { break }
+            beforeSeq = next
+        }
         return result
+    }
+
+    func historyPage(sessionID: UUID, beforeSeq: Int?, messagesOnly: Bool) async throws
+        -> (events: [RelayHistoryEvent], beforeSeq: Int?) {
+        var payload: [String: JSONValue] = ["limit": .number(Double(AgentTimelineItem.pageSize))]
+        if messagesOnly { payload["messagesOnly"] = .bool(true) }
+        if let beforeSeq { payload["beforeSeq"] = .number(Double(beforeSeq)) }
+        let response = try await requestReply(
+            type: "session.history.request", sessionId: sessionID.uuidString.lowercased(), payload: payload
+        )
+        guard response.type == "session.history",
+              response.sessionId?.caseInsensitiveCompare(sessionID.uuidString) == .orderedSame,
+              let object = response.payload.object, let items = object["events"]?.array,
+              let hasMore = object["hasMore"]?.bool else {
+            throw AgentError.protocolFailure("Server 返回的会话历史无效")
+        }
+        let page = try items.map { try decodePayload($0, as: RelayHistoryEvent.self) }
+        guard !hasMore || (page.first.map { $0.seq < (beforeSeq ?? Int.max) } == true) else {
+            throw AgentError.protocolFailure("Server 历史分页没有推进")
+        }
+        return (page, hasMore ? page.first?.seq : nil)
     }
 
     func deleteCopilotHistory(sessionID: UUID, purge: Bool) async throws {

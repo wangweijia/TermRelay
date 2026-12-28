@@ -13,7 +13,10 @@ final class PeerWorkbench: ObservableObject {
     @Published private(set) var conversation: PeerConversation?
     @Published private(set) var terminal: PeerTerminalScreen?
     @Published private(set) var message: String?
-    @Published var selectedSession: UUID?
+    @Published var selectedSession: UUID? {
+        didSet { if oldValue != selectedSession { historyCursors.removeAll() } }
+    }
+    private var historyCursors: [String] = []
     @MainActor @Observable
     fileprivate final class PromptDrafts {
         var text: [DraftKey: String] = [:]
@@ -243,12 +246,28 @@ final class PeerWorkbench: ObservableObject {
         let type = sessionID == nil ? "sessions.list" : (isTerminalSelected ? "terminal.read" : "session.read")
         let request = PeerReadRequest(type: type, requestId: UUID(), sessionId: sessionID,
                                       terminalOffset: isTerminalSelected ? terminal?.offset : nil,
-                                      supportsTerminal: true, supportsTimeline: true)
+                                      supportsTerminal: true, supportsTimeline: true,
+                                      beforeItemID: type == "session.read" ? historyCursors.last : nil)
         pendingRead = (request.requestId, sessionID, .now.addingTimeInterval(8))
         if !(await transport.request(request)), pendingRead?.id == request.requestId {
             pendingRead = nil
             message = "无法读取远端会话"
         }
+    }
+
+    enum HistoryDirection { case older, newer, latest }
+
+    func showHistory(_ direction: HistoryDirection, using app: AppModel) async {
+        guard let conversation, conversation.sessionId == selectedSession else { return }
+        switch direction {
+        case .older:
+            guard let cursor = conversation.olderCursor, historyCursors.last != cursor else { return }
+            historyCursors.append(cursor)
+        case .newer: _ = historyCursors.popLast()
+        case .latest: historyCursors.removeAll()
+        }
+        pendingRead = nil
+        await refresh(using: app)
     }
 
     func selectSession(using app: AppModel) async {
@@ -420,6 +439,7 @@ final class PeerWorkbench: ObservableObject {
                 screen.apply(page)
                 if terminal == nil { terminal = screen }
             } else if let snapshot = response.conversation, snapshot.sessionId == selectedSession {
+                if snapshot.readingHistory != true { historyCursors.removeAll() }
                 conversation = snapshot
             } else if let error = response.error {
                 message = error

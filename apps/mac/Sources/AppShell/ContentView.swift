@@ -325,6 +325,7 @@ struct ContentView: View {
             )
         } else if let id = selectedSessionID, let archive = appModel.projectArchive(id: id) {
             CopilotHistoryView(archive: archive, isProject: true) { false }
+                .id(archive.id)
         } else if let selectedSession {
             SessionSummaryView(session: selectedSession) {
                 newSessionTarget = .local
@@ -337,6 +338,7 @@ struct ContentView: View {
                 }
                 return false
             }
+            .id(archive.id)
         } else {
             EmptySessionView {
                 newSessionTarget = .local
@@ -500,6 +502,10 @@ private struct CopilotHistoryView: View {
     let resume: () async -> Bool
     @State private var error: String?
     @State private var importing = false
+    @State private var messages: [CopilotHistoryMessage] = []
+    @State private var cursors: [Int] = []
+    @State private var older: Int?
+    @State private var loading = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -510,7 +516,7 @@ private struct CopilotHistoryView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Text("历史记录 · 无法直接向旧会话发送消息")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text(isProject ? "新一轮由项目 API 提交。最多读取最近 1000 条保留事件。" : "最多读取最近 1000 条事件；过期的历史无法恢复。新会话会在第一条消息中参考这些记录。")
+                    Text(isProject ? "新一轮由项目 API 提交。" : "创建新会话时将参考最近 1000 条保留事件；过期的历史无法恢复。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -524,19 +530,25 @@ private struct CopilotHistoryView: View {
                 }
                 .disabled(importing || archive.directory == nil || appModel.connectionState != .connected) }
             }
-            if appModel.historyLoadingID == archive.id || importing {
-                ProgressView()
+            HStack {
+                if let older { Button("显示更早消息") { cursors.append(older) } }
+                if !cursors.isEmpty {
+                    Button("显示较新消息") { cursors.removeLast() }
+                    Button("跳到末尾") { cursors.removeAll() }
+                }
+                if loading || importing { ProgressView().controlSize(.small) }
             }
+            .disabled(loading || importing)
             if let error { Text(error).foregroundStyle(.red) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(Array((appModel.historyMessages[archive.id] ?? []).enumerated()), id: \.offset) { _, message in
+                    ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(message.role).font(.caption.bold()).foregroundStyle(.secondary)
                             if isProject && [archive.toolKey, "思考", "计划"].contains(message.role) {
                                 AgentFormattedReply(text: message.text)
                             } else {
-                                AgentMarkdownView(text: message.text, markdown: false)
+                                AgentFormattedReply(text: message.text, markdown: false)
                             }
                             ForEach(message.attachments) { attachment in
                                 ChatAttachmentCard(attachment: attachment, sessionID: archive.id)
@@ -547,16 +559,29 @@ private struct CopilotHistoryView: View {
                 }
                 .padding()
             }
+            .defaultScrollAnchor(cursors.isEmpty ? .bottom : .top)
+            .id(cursors.last)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.agentLinkDirectory, archive.directory)
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: archive.id) {
+        .task(id: cursors.last) {
             repeat {
-                do { _ = try await appModel.loadCopilotHistory(archive); self.error = nil }
-                catch { self.error = error.localizedDescription }
-                guard isProject, archive.status != "finished", archive.status != "failed" else { break }
+                loading = true
+                do {
+                    let page = try await appModel.historyPage(archive, beforeSeq: cursors.last)
+                    guard !Task.isCancelled else { return }
+                    messages = page.messages
+                    older = page.beforeSeq
+                    self.error = nil
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.error = error.localizedDescription
+                    older = nil
+                }
+                loading = false
+                guard cursors.isEmpty, isProject, archive.status != "finished", archive.status != "failed" else { break }
                 do { try await Task.sleep(for: .seconds(5)) } catch { break }
             } while !Task.isCancelled
         }
@@ -617,7 +642,7 @@ struct LocalAgentTranscript: View {
     let session: LocalStructuredAgentSession
     let isRunning: Bool
     @State private var readingStart: String?
-    private let pageSize = 48
+    private let pageSize = AgentTimelineItem.pageSize
 
     var body: some View {
         let history = session.timeline.filter {
@@ -944,8 +969,14 @@ struct AgentTimelineRow<UserInput: View>: View {
                     markdown: false, style: .command
                 )
                 if !command.output.isEmpty {
-                    AgentCommandOutputView(text: command.output)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if command.output.utf8.count > 4096 {
+                        DisclosureGroup("查看命令输出") {
+                            AgentCommandOutputView(text: command.output)
+                        }
+                    } else {
+                        AgentCommandOutputView(text: command.output)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 if !command.isRunning { Text("退出码：\(command.exitCode.map(String.init) ?? "—")").font(.caption) }
             }

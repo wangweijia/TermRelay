@@ -501,7 +501,7 @@ final class StructuredAgentCoreTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
         }
         let rendered = editors(host).compactMap { $0 as? AgentSelectableTextView }
-        XCTAssertLessThan(rendered.count, 48, "Offscreen text must not be laid out while typing.")
+        XCTAssertLessThan(rendered.count, 20, "Offscreen text must not be laid out while typing.")
         XCTAssertTrue(rendered.contains { $0.string == "History 500" }, "Open at the latest message, then hold that page.")
         XCTAssertEqual(session.timeline.last?.id, "message:seq-504")
         XCTAssertEqual(session.drafts.prompt, "连续输入")
@@ -515,7 +515,7 @@ final class StructuredAgentCoreTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let manual = editors(host).compactMap { $0 as? AgentSelectableTextView }
         XCTAssertTrue(manual.contains { $0.string == "History 500" }, "Appends must not evict the reader's position.")
-        XCTAssertLessThan(manual.count, 48, "New output must not eagerly lay out the current history page.")
+        XCTAssertLessThan(manual.count, 20, "New output must not eagerly lay out the current history page.")
         XCTAssertEqual(session.timeline.last?.id, "message:seq-664")
         XCTAssertTrue(window.firstResponder === editor)
     }

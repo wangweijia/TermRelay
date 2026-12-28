@@ -411,7 +411,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       }
       const limit = envelope.payload.limit ?? HISTORY_EVENT_LIMIT;
       const records = await this.sessions.listEventsBefore(
-        sessionId, envelope.payload.beforeSeq, limit + 1,
+        sessionId, envelope.payload.beforeSeq, limit + 1, envelope.payload.messagesOnly,
       );
       if (!records) {
         this.sendProtocolError(

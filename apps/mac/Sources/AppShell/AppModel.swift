@@ -24,8 +24,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var pendingApprovals = PendingApprovalInbox()
     @Published private(set) var projectHistory: [RelayHistorySession] = []
     @Published private(set) var copilotHistory: [CopilotHistorySession] = []
-    @Published private(set) var historyMessages: [UUID: [CopilotHistoryMessage]] = [:]
-    @Published private(set) var historyLoadingID: UUID?
     @Published private(set) var quickActions: [QuickAction] = []
     @Published private(set) var quickRuns: [UUID: QuickActionRun] = [:]
     @Published private(set) var workingDirectory: URL {
@@ -630,7 +628,8 @@ final class AppModel: ObservableObject {
             response.conversation = PeerConversation(sessionId: id, ready: structured.canStartDirectTurn,
                                                      activeTurnId: structured.activeTurnID,
                                                      timeline: structured.timeline, options: structured.configurationOptions,
-                                                     includesTimeline: request.supportsTimeline == true)
+                                                     includesTimeline: request.supportsTimeline == true,
+                                                     beforeItemID: request.beforeItemID)
             response.conversation?.state = structured.state.rawValue
             response.conversation?.supportsSteering = structured.replyTurnID != nil
             response.conversation?.autoApprovalPolicy = structured.autoApprovePolicy
@@ -1147,15 +1146,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func loadCopilotHistory(_ archive: CopilotHistorySession) async throws -> [RelayHistoryEvent] {
+    func historyPage(_ archive: CopilotHistorySession, beforeSeq: Int?) async throws
+        -> (messages: [CopilotHistoryMessage], beforeSeq: Int?) {
         guard let remoteClient else { throw AgentError.providerUnavailable("Server 未连接") }
-        historyLoadingID = archive.id
-        defer { historyLoadingID = nil }
-        let events = try await remoteClient.loadCopilotHistory(sessionID: archive.id)
-        historyMessages[archive.id] = projectArchive(id: archive.id) != nil
-            ? ProjectHistory.messages(from: events, provider: archive.toolKey)
-            : CopilotHistory.messages(from: events)
-        return events
+        let project = projectArchive(id: archive.id) != nil
+        let page = try await remoteClient.historyPage(sessionID: archive.id, beforeSeq: beforeSeq, messagesOnly: !project)
+        let messages = project ? ProjectHistory.messages(from: page.events, provider: archive.toolKey)
+            : CopilotHistory.messages(from: page.events)
+        return (messages, page.beforeSeq)
     }
 
     func deleteCopilotHistory(_ archive: CopilotHistorySession, purge: Bool) async throws {
@@ -1168,7 +1166,6 @@ final class AppModel: ObservableObject {
         try await AttachmentStore.shared.removeSession(archive.id)
         projectHistory.removeAll { UUID(uuidString: $0.id) == archive.id }
         copilotHistory.removeAll { $0.id == archive.id }
-        historyMessages[archive.id] = nil
     }
 
     func importCopilotHistory(_ archive: CopilotHistorySession) async -> UUID? {
@@ -1178,7 +1175,8 @@ final class AppModel: ObservableObject {
             return nil
         }
         do {
-            let events = try await loadCopilotHistory(archive)
+            guard let remoteClient else { throw AgentError.providerUnavailable("Server 未连接") }
+            let events = try await remoteClient.loadCopilotHistory(sessionID: archive.id)
             guard !CopilotHistory.messages(from: events, assistantName: archive.toolKey == "copilot" ? "Copilot" : archive.toolKey).isEmpty,
                   let context = CopilotHistory.context(from: events) else {
                 throw AgentError.providerUnavailable("Server 没有可用于继续的对话记录；历史可能已过期。")

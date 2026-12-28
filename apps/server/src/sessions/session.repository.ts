@@ -525,6 +525,7 @@ export class SessionRepository {
     sessionId: string,
     beforeSeq: number | undefined,
     limit: number,
+    messagesOnly = false,
   ): Promise<SessionEventRecord[]> {
     if (!this.dataSource) return [];
     const query = this.dataSource
@@ -532,6 +533,10 @@ export class SessionRepository {
       .createQueryBuilder('event')
       .where('event.sessionId = :sessionId', { sessionId })
       .andWhere('(event.expiresAt IS NULL OR event.expiresAt > CURRENT_TIMESTAMP(3))');
+    if (messagesOnly) {
+      query.andWhere("event.type = 'tool.event'")
+        .andWhere("JSON_UNQUOTE(JSON_EXTRACT(event.payload, '$.kind')) IN ('user.message','assistant.completed')");
+    }
     if (beforeSeq !== undefined) {
       query.andWhere('event.seq < :beforeSeq', { beforeSeq });
     }

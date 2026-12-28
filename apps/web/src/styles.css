@@ -314,6 +314,9 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
   animation: inbox-spinner-spin .7s linear infinite;
 }
 .agent-virtual-list { position: relative; width: 100%; }
+.desktop-timeline { container-type: size; }
+/* Even at extreme zoom, the viewport must fit inside the 32-row mount budget. */
+.desktop-timeline .agent-virtual-row { min-height: calc(100cqh / 28); }
 .agent-virtual-row {
   position: absolute;
   top: 0;

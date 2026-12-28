@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { TurnReceipt } from '../turn-confirmation';
 import { useVirtualizer } from '@tanstack/vue-virtual';
-import { computed, nextTick, onDeactivated, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
+import { mountedRange } from '../timeline-window';
+import TimelineDetail from './TimelineDetail.vue';
 import type { SessionEventRecord, ToolEventPayload } from '../types';
 import { localPreviewPath } from '../agent-markdown';
 import AgentMessageText from './AgentMessageText.vue';
@@ -35,6 +37,9 @@ const props = withDefaults(defineProps<{
   configurationUpdating?: boolean;
   sessionTurnActive?: boolean;
   desktop?: boolean;
+  readingHistory?: boolean;
+  latestSeq?: number;
+  pendingRequests?: SessionEventRecord[];
   replyTurnId?: string;
   replyToTurn?: (sessionId: string, turnId: string, text: string) => TurnReceipt | undefined;
   interactive: boolean;
@@ -62,6 +67,9 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   interrupt: [];
   loadOlder: [];
+  loadNewer: [];
+  jumpLatest: [];
+  readingAway: [away: boolean];
   resolveApproval: [approvalId: string, turnId: string, decision: Decision];
   resolveUserInput: [requestId: string, turnId: string, answers: Record<string, string[]>];
   setAutoApprove: [policy: number];
@@ -180,6 +188,7 @@ const timelineElement = ref<HTMLElement>();
 const sendShortcut = ref<SendShortcut>(loadSendShortcut());
 const answers = reactive<Record<string, string>>({});
 const customAnswers = reactive<Record<string, string>>({});
+const answerErrors = reactive<Record<string, string>>({});
 const timeline = shallowRef<TimelineItem[]>([]);
 const timelineById = new Map<string, TimelineItem>();
 const turnActive = ref(false);
@@ -189,18 +198,28 @@ defineExpose({ turnActive });
 const awaitingHuman = ref(false);
 const turnCompleted = ref(false);
 const turnCompletedWithAnswer = ref(false);
-const showTurnLoading = computed(() => turnActive.value && !awaitingHuman.value);
+const showTurnLoading = computed(() => !props.readingHistory && turnActive.value && !awaitingHuman.value);
 let processedEventCount = 0;
 let processedLastSeq: number | undefined;
 let loadingOlderRequested = false;
 let previousTimelineScrollTop = 0;
 const timelinePinnedToBottom = ref(true);
+watch(timelinePinnedToBottom, pinned => { if (props.desktop) emit('readingAway', !pinned); });
 const hasNewOutput = ref(false);
+const activeView = ref(true);
+onDeactivated(() => { if (props.desktop) activeView.value = false; });
+onActivated(() => {
+  if (!activeView.value) {
+    activeView.value = true;
+    void scrollToLatest(true);
+  }
+});
 
 const virtualizer = useVirtualizer(computed(() => {
   const items = timeline.value;
   return {
-    count: items.length,
+    count: activeView.value ? items.length : 0,
+    ...(props.desktop ? { rangeExtractor: mountedRange } : {}),
     getScrollElement: () => timelineElement.value ?? null,
     getItemKey: (index: number) => items[index]!.id,
     estimateSize: () => 112,
@@ -216,7 +235,7 @@ function measureVirtualElement(value: unknown): void {
 }
 
 function syncTimeline(): void {
-  const prefixChanged = processedEventCount > props.events.length || (
+  const prefixChanged = props.desktop || processedEventCount > props.events.length || (
     processedEventCount > 0 && props.events[processedEventCount - 1]?.seq !== processedLastSeq
   );
   if (prefixChanged) {
@@ -238,6 +257,21 @@ function syncTimeline(): void {
   }
   processedEventCount = props.events.length;
   processedLastSeq = props.events.at(-1)?.seq;
+  if (props.desktop && props.sessionTurnActive !== undefined) turnActive.value = props.sessionTurnActive;
+  if (props.desktop && props.pendingRequests) {
+    awaitingHuman.value = props.pendingRequests.length > 0;
+    const pending = new Set(props.pendingRequests.map(event => event.seq));
+    for (const event of props.events) {
+      const { kind, data } = event.payload as unknown as ToolEventPayload;
+      if (pending.has(event.seq) || (kind !== 'approval.requested' && kind !== 'user-input.requested')) continue;
+      const key = kind === 'approval.requested' ? `approval:${data.approvalId}` : `input:${data.requestId}`;
+      const item = timelineById.get(key);
+      if (item && !item.resolved) {
+        if (kind === 'user-input.requested') item.kind = 'user-input.closed';
+        else item.resolved = true;
+      }
+    }
+  }
   if (changed) timeline.value = [...timeline.value];
 }
 
@@ -299,7 +333,7 @@ function applyToolEvent(event: { seq: number; payload: ToolEventPayload }): void
       return;
     }
     if (kind === 'file.changed') {
-      const id = `file:${identity}`;
+      const id = data.preview && props.desktop ? `file:${identity}:${event.seq}` : `file:${identity}`;
       const prior = timelineById.get(id);
       if (prior) prior.text = (prior.text ?? '') + text(data, 'summary');
       else { const item = { id, kind, data, text: text(data, 'summary') }; timeline.value.push(item); timelineById.set(id, item); }
@@ -307,7 +341,7 @@ function applyToolEvent(event: { seq: number; payload: ToolEventPayload }): void
     }
     const mergeKind = ['reasoning.delta', 'plan.updated'].includes(kind);
     const id = kind === 'approval.requested' ? `approval:${text(data, 'approvalId')}`
-      : kind === 'user-input.requested' ? `input:${text(data, 'requestId')}` : `${kind}:${identity}`;
+      : kind === 'user-input.requested' ? `input:${text(data, 'requestId')}` : `${kind}:${mergeKind || !props.desktop ? identity : event.seq}`;
     if (mergeKind && timelineById.has(id)) {
       const prior = timelineById.get(id)!;
       prior.text = appendBounded(prior.text ?? '', text(data, 'text'), MAX_COMMAND_TEXT);
@@ -348,7 +382,7 @@ function updateAssistant(
   }
   const completeText = content.slice(-MAX_STREAMING_TEXT);
   const streamedText = segments.map((item) => item.text ?? '').join('');
-  if (!last || !content.startsWith(streamedText)) {
+  if (!last || preview(data) || segments.some(segment => preview(segment.data)) || !content.startsWith(streamedText)) {
     for (const segment of segments) {
       timeline.value.splice(timeline.value.indexOf(segment), 1);
       timelineById.delete(segment.id);
@@ -365,6 +399,13 @@ function updateAssistant(
   moveToEnd(last);
 }
 function text(data: Record<string, unknown>, field: string): string { return typeof data[field] === 'string' ? data[field] : ''; }
+function preview(data: Record<string, unknown>) {
+  const value = data.preview;
+  if (!props.desktop || !value || typeof value !== 'object') return;
+  const { from, to, field } = value as Record<string, unknown>;
+  if (typeof from === 'number' && typeof to === 'number' && from >= 0 && to >= from
+      && (field === 'text' || field === 'summary')) return { from, to, field };
+}
 function appendBounded(current: string, addition: string, maximum: number): string {
   const combined = current + addition;
   if (combined.length <= maximum) return combined;
@@ -468,7 +509,7 @@ function handleTimelineScroll(): void {
   const historyThreshold = window.matchMedia('(pointer: coarse)').matches
     ? HISTORY_TRIGGER_TOUCH_PX
     : HISTORY_TRIGGER_MOUSE_PX;
-  timelinePinnedToBottom.value = element.scrollHeight - currentScrollTop - element.clientHeight <= (props.desktop ? 1 : 80);
+  timelinePinnedToBottom.value = !props.readingHistory && element.scrollHeight - currentScrollTop - element.clientHeight <= (props.desktop ? 1 : 80);
   if (timelinePinnedToBottom.value) hasNewOutput.value = false;
   if (
     scrollingUp
@@ -482,8 +523,9 @@ function handleTimelineScroll(): void {
   previousTimelineScrollTop = currentScrollTop;
 }
 async function scrollToLatest(force: boolean): Promise<void> {
+  if (force && props.readingHistory) emit('jumpLatest');
   await nextTick();
-  if (!force && !timelinePinnedToBottom.value) return;
+  if (!activeView.value || (!force && (props.readingHistory || !timelinePinnedToBottom.value))) return;
   const element = timelineElement.value;
   if (!element) return;
   element.scrollTop = element.scrollHeight;
@@ -505,9 +547,14 @@ watch(virtualList, (list, previous) => {
   if (list) timelineResize?.observe(list);
 });
 onBeforeUnmount(() => timelineResize?.disconnect());
-watch([() => props.events.length, () => props.events.at(-1)?.seq], syncTimeline, { immediate: true });
+watch([() => props.events, () => props.events.length, () => props.events.at(-1)?.seq,
+  () => props.sessionTurnActive, () => props.pendingRequests], syncTimeline, { immediate: true });
+watch(() => props.readingHistory, (reading, previous) => {
+  if (reading) timelinePinnedToBottom.value = false;
+  else if (previous) void scrollToLatest(true);
+});
 watch(() => props.scrollRevision, () => void scrollToLatest(!props.desktop));
-watch(() => props.events.at(-1)?.seq, (seq, previous) => {
+watch(() => props.latestSeq ?? props.events.at(-1)?.seq, (seq, previous) => {
   if (props.desktop && !timelinePinnedToBottom.value && seq !== undefined && seq > (previous ?? 0)) {
     hasNewOutput.value = true;
   }
@@ -536,7 +583,6 @@ const approvalPresets = [
 const selectedApprovalCategories = computed(() => props.autoApprovePolicy === 8 ? 7 : props.autoApprovePolicy);
 const approvalPolicyLabel = computed(() =>
   approvalPresets.find(preset => preset.policy === props.autoApprovePolicy)?.label ?? '自定义');
-const answerErrors = reactive<Record<string, string>>({});
 const approvalSettings = ref<HTMLDetailsElement>();
 function dismissApprovalOnOutsideClick(event: MouseEvent): void {
   const details = approvalSettings.value;
@@ -588,7 +634,7 @@ function submitAnswers(item: TimelineItem): void {
 
 <template>
   <section class="agent-view">
-    <div ref="timelineElement" class="agent-timeline" @scroll.passive="handleTimelineScroll" @click="openFileLink">
+    <div ref="timelineElement" class="agent-timeline" :class="{ 'desktop-timeline': desktop }" @scroll.passive="handleTimelineScroll" @click="openFileLink">
       <div v-if="hasOlder || loadingOlder" class="timeline-history-status" :data-loading="loadingOlder">
         <span v-if="loadingOlder" class="timeline-history-spinner" aria-hidden="true" />
         <span v-if="loadingOlder">正在载入更早记录</span>
@@ -613,7 +659,7 @@ function submitAnswers(item: TimelineItem): void {
         <div class="agent-event" :data-kind="item.kind">
         <small>{{ itemLabel(item.kind) }}</small>
         <template v-if="['user.message', 'assistant', 'reasoning.delta', 'plan.updated'].includes(item.kind)">
-          <AgentMessageText :text="item.text ?? ''" :markdown="item.kind !== 'user.message'" :streaming="item.isStreaming" />
+          <AgentMessageText v-if="item.text" :text="item.text" :markdown="item.kind !== 'user.message'" :streaming="item.isStreaming" :bounded="desktop" />
           <ChatAttachmentCard v-for="attachment in messageAttachments(item.data)" :key="attachment.id" :session-id="sessionId" :attachment="attachment" @resize="virtualizer.measure()" />
         </template>
         <div v-else-if="item.kind === 'command'">
@@ -650,12 +696,16 @@ function submitAnswers(item: TimelineItem): void {
         <p v-else-if="item.kind === 'user-input.closed'">本轮已结束，问题未回答</p>
         <p v-else-if="item.kind === 'file.changed'">{{ item.text }}</p>
         <p v-else-if="item.kind === 'warning' || item.kind === 'error'">{{ text(item.data, 'message') }}</p>
+        <TimelineDetail v-if="preview(item.data)" :session-id="sessionId" v-bind="preview(item.data)!" />
         </div>
         </template>
         </template>
       </article>
       </div>
-      <div v-if="!timeline.length && !showTurnLoading" class="terminal-placeholder">还没有 ACP 消息</div>
+      <button v-if="readingHistory" type="button" :disabled="loadingOlder" @click="emit('loadNewer')">显示较新消息</button>
+      <div v-if="!timeline.length && !showTurnLoading" class="terminal-placeholder">
+        {{ desktop && latestSeq === -1 ? '正在加载会话历史…' : '还没有 ACP 消息' }}
+      </div>
       <div v-if="showTurnLoading" class="turn-loading" aria-live="polite">
         <span class="turn-loading-dots"><i /><i /><i /></span>
         <span>Agent 正在处理</span>
@@ -665,7 +715,7 @@ function submitAnswers(item: TimelineItem): void {
         <span>任务已完成</span>
       </div>
     </div>
-    <div v-if="desktop && !timelinePinnedToBottom" class="timeline-jump">
+    <div v-if="desktop && (readingHistory || !timelinePinnedToBottom)" class="timeline-jump">
       <button type="button" @click="scrollToLatest(true)">↓ {{ hasNewOutput ? '有新消息' : '跳到末尾' }}</button>
     </div>
     <p v-if="external">项目调用：新一轮由项目 API 提交，审批由 Mac 自动处理。

@@ -202,8 +202,17 @@ struct PeerWorkbenchView: View {
     private func conversationView(_ conversation: PeerConversation) -> some View {
         VStack(spacing: 0) {
             AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running,
-                            latestItemID: conversation.timeline?.last?.id ?? conversation.messages.last?.id) {
+                            latestItemID: conversation.timeline?.last?.id ?? conversation.messages.last?.id,
+                            hasNewerPage: conversation.readingHistory == true,
+                            onJumpToEnd: {
+                                if conversation.readingHistory == true {
+                                    Task { await workbench.showHistory(.latest, using: app) }
+                                }
+                            }) {
                 if let timeline = conversation.timeline {
+                    if conversation.olderCursor != nil {
+                        Button("显示更早消息") { Task { await workbench.showHistory(.older, using: app) } }
+                    }
                     ForEach(timeline) { item in
                         AgentTimelineRow(item: item, sessionID: conversation.sessionId, allowsFileLinks: false,
                                          loadAttachment: { attachment in
@@ -223,6 +232,9 @@ struct PeerWorkbenchView: View {
                                                                  userInputID: input.id, answers: answers), using: app)
                             }
                         }
+                    }
+                    if conversation.readingHistory == true {
+                        Button("显示较新消息") { Task { await workbench.showHistory(.newer, using: app) } }
                     }
                 } else {
                     ForEach(conversation.messages) { item in

@@ -2,12 +2,14 @@
 import { computed } from 'vue';
 import { isAgentMarkdown, renderAgentMarkdown } from '../agent-markdown';
 
-const props = defineProps<{ text: string; markdown: boolean; streaming?: boolean | undefined }>();
-const rendered = computed(() =>
-  props.markdown && (!props.streaming || props.text.length < 4096) && isAgentMarkdown(props.text)
-    ? renderAgentMarkdown(props.text, undefined, !props.streaming)
-    : undefined,
-);
+const props = defineProps<{ text: string; markdown: boolean; streaming?: boolean | undefined; bounded?: boolean }>();
+const rendered = computed(() => {
+  if (!props.markdown || (props.streaming && props.text.length >= 4096)
+    || (props.bounded && props.text.length > 8192) || !isAgentMarkdown(props.text)) return;
+  const html = renderAgentMarkdown(props.text, undefined, !props.streaming);
+  if (props.bounded && (html.match(/<[a-z]/gi)?.length ?? 0) > 160) return;
+  return html;
+});
 </script>
 
 <template>

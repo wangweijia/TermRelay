@@ -2,7 +2,7 @@ import { onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useRelayStore } from '../stores/relay';
 
-export function useWorkspaceSession() {
+export function useWorkspaceSession(desktop = false) {
   const route = useRoute();
   const router = useRouter();
   const relay = useRelayStore();
@@ -31,7 +31,7 @@ export function useWorkspaceSession() {
     }
   });
 
-  onMounted(() => void relay.initialize());
+  onMounted(() => void relay.initialize(desktop));
   onBeforeUnmount(() => relay.stop());
 
   return { relay, openSession };

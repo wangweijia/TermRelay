@@ -39,6 +39,7 @@ struct AgentUserInputViewState: Codable, Identifiable, Sendable, Equatable {
 }
 
 enum AgentTimelineItem: Codable, Identifiable, Sendable, Equatable {
+    static let pageSize = 20
     case message(AgentMessageViewState)
     case reasoning(id: String, text: String)
     case plan(id: String, text: String)

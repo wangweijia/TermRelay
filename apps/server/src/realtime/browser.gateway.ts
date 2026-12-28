@@ -37,6 +37,8 @@ interface SessionSubscribedPayload {
   events: SessionEventRecord[];
   latestSeq: number;
   configuration?: SessionEventRecord;
+  beforeSeq?: number | null;
+  pending?: SessionEventRecord[];
 }
 
 @WebSocketGateway({ path: '/ws/web' })
@@ -173,6 +175,7 @@ export class BrowserGateway
       subscribeEnvelope.sessionId!,
       subscribeEnvelope.payload.afterSeq ?? -1,
       subscribeEnvelope.messageId,
+      subscribeEnvelope.payload.timeline === true,
     );
   }
 
@@ -182,6 +185,7 @@ export class BrowserGateway
     sessionId: string,
     afterSeq: number,
     relatedMessageId: string,
+    timeline: boolean,
   ): Promise<void> {
     const subscriptions = this.browsers.get(client);
     if (!subscriptions) return;
@@ -214,12 +218,20 @@ export class BrowserGateway
     subscriptions.set(sessionId, subscription);
 
     try {
-      const [events, configuration] = await Promise.all([
-        this.loadReplayEvents(sessionId, afterSeq),
+      const compact = timeline && session.runtimeMode === 'acp';
+      // Establish the snapshot boundary after installing the live-event buffer.
+      const current = compact ? await this.sessions.findById(sessionId) : session;
+      if (!current || current.deviceId !== deviceId) throw new Error('Session no longer available');
+      const boundary = current.stateVersion;
+      const [page, configuration, pending] = await Promise.all([
+        compact ? this.desktopHistory(sessionId, afterSeq, boundary)
+          : this.loadReplayEvents(sessionId, afterSeq).then(events => ({ events, beforeSeq: undefined })),
         session.runtimeMode === 'acp' && session.origin !== 'external'
           ? this.sessions.latestConfiguration(sessionId)
           : undefined,
+        compact && current.status === 'running' ? this.sessions.listHumanRequests(sessionId, boundary + 1) : undefined,
       ]);
+      const { events } = page;
       if (subscriptions.get(sessionId) !== subscription) return;
       if (!events) {
         subscriptions.delete(sessionId);
@@ -233,7 +245,7 @@ export class BrowserGateway
       }
       const latestSeq = Math.max(
         afterSeq,
-        session.stateVersion,
+        boundary,
         ...events.map((event) => event.seq),
       );
       this.sendEnvelope<SessionSubscribedPayload>(client, {
@@ -244,7 +256,11 @@ export class BrowserGateway
         sessionId,
         seq: latestSeq,
         sentAt: new Date().toISOString(),
-        payload: { session, events, latestSeq, ...(configuration ? { configuration } : {}) },
+        payload: {
+          session: current, events, latestSeq, ...(configuration ? { configuration } : {}),
+          ...(page.beforeSeq !== undefined ? { beforeSeq: page.beforeSeq } : {}),
+          ...(pending ? { pending } : {}),
+        },
       });
       subscription.lastSeq = latestSeq;
       subscription.ready = true;
@@ -266,6 +282,18 @@ export class BrowserGateway
         relatedMessageId,
       );
     }
+  }
+
+  private async desktopHistory(sessionId: string, afterSeq: number, boundary: number) {
+    const gap = boundary - afterSeq;
+    if (afterSeq >= 0 && gap >= 0 && gap <= 64) {
+      const events = gap ? await this.sessions.listEvents(sessionId, afterSeq, gap) : [];
+      if (events?.length === gap && events.at(-1)?.seq === boundary && Buffer.byteLength(JSON.stringify(events)) <= 128 * 1024) {
+        return { events, beforeSeq: undefined };
+      }
+      if (!gap) return { events: [], beforeSeq: undefined };
+    }
+    return this.sessions.timeline(sessionId, boundary + 1);
   }
 
   private async loadReplayEvents(

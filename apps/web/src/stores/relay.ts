@@ -4,6 +4,7 @@ import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
 import { visiblePendingApprovals } from '../approval-inbox';
 import type { ApprovalDecision } from '../approval-presentation';
+import { appendTimeline, MAX_ROWS, updatePending, type HistoryWindow } from '../timeline-window';
 import { createUuid } from '../uuid';
 import {
   deleteSessionCache,
@@ -60,6 +61,11 @@ export const useRelayStore = defineStore('relay', {
     sessionsLoaded: false,
     loadingHistory: false,
     loadingOlderHistory: false,
+    desktop: false,
+    historyWindow: undefined as HistoryWindow | undefined,
+    timelineBefore: null as number | null,
+    readingAway: false,
+    pendingRequests: [] as SessionEventRecord[],
     error: undefined as string | undefined,
     socket: undefined as WebSocket | undefined,
     reconnectTimer: undefined as number | undefined,
@@ -72,6 +78,9 @@ export const useRelayStore = defineStore('relay', {
   }),
 
   getters: {
+    compactTimeline(): boolean {
+      return this.desktop && this.selectedSession?.runtimeMode === 'acp';
+    },
     selectedTurnReceipts(state): TurnReceipt[] {
       return Object.values(state.turnReceipts).filter(item => item.sessionId === state.selectedSessionId);
     },
@@ -82,9 +91,9 @@ export const useRelayStore = defineStore('relay', {
       return state.sessions.find((item) => item.id === state.selectedSessionId);
     },
     selectedEvents(state): SessionEventRecord[] {
-      return state.selectedSessionId
-        ? state.eventsBySession[state.selectedSessionId] ?? []
-        : [];
+      const events = state.historyWindow?.events ?? (state.selectedSessionId ? state.eventsBySession[state.selectedSessionId] : undefined) ?? [];
+      if (!state.pendingRequests.length) return events;
+      return mergeEvents(events, state.pendingRequests);
     },
     selectedSessionInteractive(state): boolean {
       const session = state.sessions.find((item) => item.id === state.selectedSessionId);
@@ -96,7 +105,8 @@ export const useRelayStore = defineStore('relay', {
   },
 
   actions: {
-    async initialize(): Promise<void> {
+    async initialize(desktop = false): Promise<void> {
+      this.desktop = desktop;
       this.stopped = false;
       window.addEventListener('focus', this.checkForegroundTurns);
       document.addEventListener('visibilitychange', this.checkForegroundTurns);
@@ -189,9 +199,24 @@ export const useRelayStore = defineStore('relay', {
       if (!this.selectedSessionId) return;
       const session = previous ?? this.selectedSession;
       if (session) this.sendSubscription('session.unsubscribe', session, {});
+      this.releaseTimeline();
       this.selectedSessionId = undefined;
       this.selectionVersion += 1;
       this.loadingHistory = false;
+    },
+
+    releaseTimeline(): void {
+      const id = this.selectedSessionId;
+      if (id && this.desktop && this.selectedSession?.runtimeMode === 'acp') {
+        delete this.eventsBySession[id];
+        delete this.lastSeqBySession[id];
+        pendingRealtimeEvents.delete(id);
+      }
+      this.historyWindow = undefined;
+      this.pendingRequests = [];
+      this.timelineBefore = null;
+      this.readingAway = false;
+      this.loadingOlderHistory = false;
     },
 
     async selectSession(sessionId: string): Promise<void> {
@@ -205,6 +230,7 @@ export const useRelayStore = defineStore('relay', {
       }
       const previous = this.selectedSession;
       if (previous) this.sendSubscription('session.unsubscribe', previous, {});
+      this.releaseTimeline();
 
       const hasInMemoryHistory = Object.prototype.hasOwnProperty.call(
         this.eventsBySession,
@@ -214,6 +240,14 @@ export const useRelayStore = defineStore('relay', {
       this.touchHistory(sessionId);
       this.evictInactiveHistories();
       const version = ++this.selectionVersion;
+      if (this.compactTimeline) {
+        this.eventsBySession[sessionId] = [];
+        this.lastSeqBySession[sessionId] = -1;
+        this.hasOlderBySession[sessionId] = false;
+        this.loadingHistory = false;
+        this.subscribeSelected();
+        return;
+      }
       if (hasInMemoryHistory) {
         this.loadingHistory = false;
         this.error = undefined;
@@ -253,9 +287,50 @@ export const useRelayStore = defineStore('relay', {
       }
     },
 
+    showLatest(): void {
+      this.readingAway = false;
+      this.historyWindow = undefined;
+      if (this.selectedSessionId) this.hasOlderBySession[this.selectedSessionId] = this.timelineBefore !== null;
+    },
+
+    async loadNewerHistory(): Promise<void> {
+      if (!this.historyWindow || this.loadingOlderHistory) return;
+      const cursors = this.historyWindow.cursors.slice(0, -1);
+      if (!cursors.length) this.showLatest();
+      else await this.loadTimelinePage(cursors);
+    },
+
+    async loadTimelinePage(cursors: number[]): Promise<void> {
+      const id = this.selectedSessionId;
+      const before = cursors.at(-1);
+      if (!id || before === undefined || this.loadingOlderHistory) return;
+      const version = this.selectionVersion;
+      const previous = this.historyWindow;
+      this.loadingOlderHistory = true;
+      try {
+        const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/timeline?beforeSeq=${before}`);
+        if (!response.ok) throw new Error(`历史消息请求失败 (${response.status})`);
+        const page = await response.json() as Pick<HistoryWindow, 'events' | 'beforeSeq'>;
+        if (version !== this.selectionVersion || this.historyWindow !== previous) return;
+        const newer = previous?.events ?? this.eventsBySession[id] ?? [];
+        const overlap = newer.filter(event => event.seq >= before).slice(0, MAX_ROWS - page.events.length);
+        this.historyWindow = { cursors, beforeSeq: page.beforeSeq, events: mergeEvents(page.events, overlap).slice(0, MAX_ROWS) };
+        this.hasOlderBySession[id] = page.beforeSeq !== null;
+      } catch (error: unknown) {
+        if (version === this.selectionVersion) this.error = describeError(error);
+      } finally {
+        if (version === this.selectionVersion) this.loadingOlderHistory = false;
+      }
+    },
+
     async loadOlderHistory(): Promise<void> {
       const sessionId = this.selectedSessionId;
       if (!sessionId || this.loadingOlderHistory || !this.hasOlderBySession[sessionId]) return;
+      if (this.compactTimeline) {
+        const before = this.historyWindow ? this.historyWindow.beforeSeq : this.timelineBefore;
+        if (before !== null) await this.loadTimelinePage([...(this.historyWindow?.cursors ?? []), before]);
+        return;
+      }
       const current = this.eventsBySession[sessionId] ?? [];
       const beforeSeq = current[0]?.seq;
       const available = MAX_HISTORY_EVENTS - current.length;
@@ -273,7 +348,7 @@ export const useRelayStore = defineStore('relay', {
         if (!response.ok) throw new Error(`更早历史请求失败 (${response.status})`);
         const page = (await response.json()) as SessionEventRecord[];
         if (sessionId !== this.selectedSessionId) return;
-        this.eventsBySession[sessionId] = mergeEvents(page, current);
+        this.eventsBySession[sessionId] = mergeEvents(page, this.eventsBySession[sessionId] ?? []).slice(-MAX_HISTORY_EVENTS);
         this.rememberConfiguration(sessionId, page);
         this.hasOlderBySession[sessionId] = page.length === limit
           && (page[0]?.seq ?? 0) > 0
@@ -368,7 +443,7 @@ export const useRelayStore = defineStore('relay', {
         events.at(-1)?.seq ?? -1,
         this.lastSeqBySession[session.id] ?? -1,
       );
-      this.sendSubscription('session.subscribe', session, { afterSeq: lastSeq });
+      this.sendSubscription('session.subscribe', session, { afterSeq: lastSeq, ...(this.compactTimeline ? { timeline: true } : {}) });
     },
 
     sendSubscription(
@@ -671,9 +746,21 @@ export const useRelayStore = defineStore('relay', {
         }
         if (envelope.type === 'session.subscribed') {
           const payload = envelope.payload as unknown as SessionSubscribedPayload;
+          if (payload.session.id !== this.selectedSessionId) return;
           this.replaceSession(payload.session);
           if (payload.configuration) this.rememberConfiguration(payload.session.id, [payload.configuration]);
           this.rememberConfiguration(payload.session.id, payload.events);
+          if (this.compactTimeline) {
+            if (payload.beforeSeq !== undefined) {
+              this.holdReadingPosition(payload.session.id);
+              this.timelineBefore = payload.beforeSeq;
+              this.eventsBySession[payload.session.id] = [];
+            }
+            this.pendingRequests = (payload.pending ?? []).sort((a, b) => a.seq - b.seq);
+            this.appendDesktopEvents(payload.session.id, payload.events);
+            this.lastSeqBySession[payload.session.id] = payload.latestSeq;
+            return;
+          }
           this.eventsBySession[payload.session.id] = mergeEvents(
             this.eventsBySession[payload.session.id] ?? [],
             payload.events.slice(-MAX_HISTORY_EVENTS),
@@ -714,6 +801,10 @@ export const useRelayStore = defineStore('relay', {
         pendingRealtimeEvents.set(sessionId, pending);
       }
       pending.set(event.seq, event);
+      if (this.compactTimeline && pending.size >= 128) {
+        this.flushRealtimeEvents();
+        return;
+      }
       if (realtimeFlushFrame !== undefined) return;
       realtimeFlushFrame = window.requestAnimationFrame(() => {
         realtimeFlushFrame = undefined;
@@ -733,6 +824,24 @@ export const useRelayStore = defineStore('relay', {
       }
     },
 
+    holdReadingPosition(id: string): void {
+      const events = this.eventsBySession[id];
+      if (this.readingAway && !this.historyWindow && events?.length) {
+        this.historyWindow = { cursors: [], beforeSeq: this.timelineBefore, events };
+      }
+    },
+
+    appendDesktopEvents(id: string, incoming: SessionEventRecord[]): void {
+      const events = appendTimeline(this.eventsBySession[id] ?? [], incoming);
+      if (events.length > MAX_ROWS) {
+        this.holdReadingPosition(id);
+        events.splice(0, events.length - MAX_ROWS);
+        this.timelineBefore = events[0]!.seq;
+      }
+      this.eventsBySession[id] = events;
+      if (!this.historyWindow) this.hasOlderBySession[id] = this.timelineBefore !== null;
+    },
+
     flushRealtimeEvents(): void {
       if (realtimeFlushFrame !== undefined) {
         window.cancelAnimationFrame(realtimeFlushFrame);
@@ -741,7 +850,15 @@ export const useRelayStore = defineStore('relay', {
       for (const [sessionId, pending] of pendingRealtimeEvents) {
         const incoming = [...pending.values()].sort((left, right) => left.seq - right.seq);
         if (!incoming.length) continue;
+        if (this.desktop && sessionId !== this.selectedSessionId) continue;
         this.rememberConfiguration(sessionId, incoming);
+        if (this.compactTimeline) {
+          const fresh = incoming.filter(event => event.seq > (this.lastSeqBySession[sessionId] ?? -1));
+          for (const event of fresh) this.pendingRequests = updatePending(this.pendingRequests, event);
+          this.appendDesktopEvents(sessionId, fresh);
+          if (fresh.length) this.lastSeqBySession[sessionId] = fresh.at(-1)!.seq;
+          continue;
+        }
         this.eventsBySession[sessionId] = mergeEvents(
           this.eventsBySession[sessionId] ?? [],
           incoming,

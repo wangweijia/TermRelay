@@ -13,7 +13,7 @@ import ToolUsagePanel from '../components/ToolUsagePanel.vue';
 import { useWorkspaceSession } from '../router/useWorkspaceSession';
 import type { SessionRecord } from '../types';
 
-const { relay, openSession } = useWorkspaceSession();
+const { relay, openSession } = useWorkspaceSession(true);
 const originFilter = ref<'local' | 'external'>('local');
 type SidebarTab = 'approvals' | 'todo';
 const sidebarTab = ref<SidebarTab>('approvals');
@@ -324,6 +324,12 @@ onBeforeUnmount(() => {
                 :configuration-updating="!!relay.pendingConfigurations[relay.selectedSession.id]"
                 :session-turn-active="relay.selectedSession.turnActive"
                 desktop
+                :reading-history="!!relay.historyWindow"
+                :pending-requests="relay.pendingRequests"
+                :latest-seq="relay.lastSeqBySession[relay.selectedSession.id]"
+                @load-newer="relay.loadNewerHistory"
+                @jump-latest="relay.showLatest"
+                @reading-away="relay.readingAway = $event"
                 :reply-turn-id="relay.selectedSession.replyTurnId"
                 :reply-to-turn="relay.replyToTurn"
                 :interactive="relay.selectedSessionInteractive"

@@ -43,6 +43,9 @@ struct AgentTranscript<Rows: View>: View {
                     // The latest page must be in the view hierarchy before targeting its bottom.
                     proxy.scrollTo(sessionID, anchor: .bottom)
                 }
+                .onChange(of: hasNewerPage) {
+                    if !hasNewerPage { proxy.scrollTo(sessionID, anchor: .bottom) }
+                }
                 Divider()
                 Button {
                     onJumpToEnd?()

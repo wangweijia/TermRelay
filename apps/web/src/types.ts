@@ -91,6 +91,8 @@ export interface SessionSubscribedPayload {
   events: SessionEventRecord[];
   latestSeq: number;
   configuration?: SessionEventRecord;
+  beforeSeq?: number | null;
+  pending?: SessionEventRecord[];
 }
 
 export interface SessionUpdatedPayload {

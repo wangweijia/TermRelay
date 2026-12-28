@@ -6,6 +6,7 @@ import { createServer } from 'vite';
 import { renderToString } from 'vue/server-renderer';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRenderer, h, nextTick, reactive, ssrContextKey } from 'vue';
+import { mountedRange } from '../src/timeline-window.ts';
 
 let vite;
 let useRelayStore;
@@ -176,6 +177,71 @@ test('desktop pauses near the bottom, preserves reading on resubscribe and resum
   } finally {
     window.matchMedia = originalMatchMedia;
     app.unmount();
+  }
+});
+
+test('desktop timeline holds a bounded reading window while incoming messages keep advancing', async () => {
+  const { relay, sent } = store();
+  relay.desktop = true;
+  const row = seq => ({ seq, type: 'tool.event', payload: {
+    kind: 'user.message', correlation: {}, data: { text: String(seq) },
+  } });
+  const rows = (from, count) => Array.from({ length: count }, (_, i) => row(from + i));
+  await relay.selectSession('session');
+  assert.deepEqual(sent.at(-1).payload, { afterSeq: -1, timeline: true });
+  relay.handleSocketMessage({ data: JSON.stringify({ data: { type: 'session.subscribed', protocolVersion: '2',
+    payload: { session: relay.sessions[0], events: rows(980, 20), beforeSeq: 980, latestSeq: 999 } } }) });
+  assert.equal(relay.selectedEvents.length, 20);
+  const previous = globalThis.fetch;
+  try {
+    globalThis.fetch = async url => {
+      assert.match(url, /timeline\?beforeSeq=980$/);
+      return { ok: true, json: async () => ({ events: rows(960, 20), beforeSeq: 960 }) };
+    };
+    await relay.loadOlderHistory();
+    relay.appendDesktopEvents('session', rows(1000, 5000));
+    assert.equal(relay.selectedEvents[0].seq, 960);
+    assert.equal(relay.selectedEvents.length, 40);
+    relay.showLatest();
+    assert.equal(relay.selectedEvents.at(-1).seq, 5999);
+    assert.equal(relay.selectedEvents.length, 40);
+    assert.equal(relay.timelineBefore, 5960);
+    relay.readingAway = true;
+    relay.appendDesktopEvents('session', [row(6000)]);
+    assert.equal(relay.selectedEvents[0].seq, 5960);
+    assert.equal(relay.eventsBySession.session.at(-1).seq, 6000);
+  } finally { globalThis.fetch = previous; }
+});
+
+test('large single-event details page both ways without splitting a Unicode character', async () => {
+  const { default: detail } = await vite.ssrLoadModule('/src/components/TimelineDetail.vue');
+  const child = { ...detail, render: () => null, ssrRender: undefined };
+  const app = renderer.createApp(child, { sessionId: 'session', from: 42, to: 42, field: 'text' });
+  app.provide(ssrContextKey, {});
+  app.mount({});
+  const state = app._instance.setupState;
+  const previous = globalThis.fetch;
+  const prefix = 'a'.repeat(65535);
+  try {
+    globalThis.fetch = async () => Response.json([{ seq: 42, payload: { data: { text: prefix + '🚀end' } } }]);
+    await state.expand();
+    assert.equal(state.content, prefix);
+    await state.expand();
+    assert.equal(state.content, '🚀end');
+    await state.expand(true);
+    assert.equal(state.content, prefix);
+  } finally {
+    app.unmount();
+    globalThis.fetch = previous;
+  }
+});
+
+test('virtual ranges have a hard mount ceiling including overscan', () => {
+  for (const startIndex of [0, 100, 9998]) {
+    const range = mountedRange({ startIndex, endIndex: Math.min(9999, startIndex + 80), count: 10000 });
+    assert.ok(range.length <= 32);
+    assert.ok(range.includes(startIndex));
+    assert.ok(range.at(-1) < 10000);
   }
 });
 
