@@ -45,7 +45,12 @@ import java.io.IOException
 import kotlinx.coroutines.launch
 
 @Composable
-fun SetupScreen(store: ConnectionSettingsStore, defaultName: String, onConnect: (ConnectionSettings) -> Unit = {}) {
+fun SetupScreen(
+    store: ConnectionSettingsStore,
+    defaultName: String,
+    onSettingsLoaded: (ConnectionSettings) -> Unit = {},
+    onConnect: (ConnectionSettings) -> Unit = {},
+) {
     var name by rememberSaveable { mutableStateOf(defaultName) }
     var address by rememberSaveable { mutableStateOf("") }
     var hasDraft by rememberSaveable { mutableStateOf(false) }
@@ -68,6 +73,7 @@ fun SetupScreen(store: ConnectionSettingsStore, defaultName: String, onConnect: 
                 name = settings.deviceName
                 address = settings.serverAddress
             }
+            onSettingsLoaded(settings)
         } catch (_: IOException) {
             loadFailed = true
         } finally {

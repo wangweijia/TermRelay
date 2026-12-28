@@ -5,13 +5,17 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.google.crypto.tink.subtle.Ed25519Sign
+import com.termrelay.android.core.network.Pairing
+import com.termrelay.android.core.network.json
 import java.io.IOException
+import java.net.URI
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
 
 class PeerCredentials(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("peer_identity", Context.MODE_PRIVATE)
@@ -32,7 +36,23 @@ class PeerCredentials(context: Context) {
 
     fun credential(address: String): String? = read("credential:$address")
 
-    fun saveCredential(address: String, credential: String) = write("credential:$address", credential)
+    fun saveCredential(address: String, credential: String) =
+        write("credential:$address", credential, removeKey = "pairing:$address")
+
+    internal fun hasPairing(address: String): Boolean = preferences.contains("pairing:$address")
+
+    internal fun pairing(address: String): Pairing? = read("pairing:$address")?.let {
+        val data = JSONObject(it)
+        Pairing(data.getString("id"), data.getString("code"), data.getString("userCode"),
+            URI(data.getString("verification")), data.getLong("expiresAt"), data.getInt("pollInterval"))
+    }
+
+    internal fun savePairing(address: String, pairing: Pairing) = write("pairing:$address", json(
+        "id" to pairing.id, "code" to pairing.code, "userCode" to pairing.userCode,
+        "verification" to pairing.verification.toString(), "expiresAt" to pairing.expiresAt, "pollInterval" to pairing.pollInterval,
+    ).toString())
+
+    internal fun clearPairing(address: String) = remove("pairing:$address")
 
     fun forgetCredential(address: String) {
         remove("credential:$address")
@@ -55,12 +75,14 @@ class PeerCredentials(context: Context) {
         return cipher.doFinal(decode(packed[1])).toString(Charsets.UTF_8)
     }
 
-    private fun write(name: String, value: String) {
+    private fun write(name: String, value: String, removeKey: String? = null) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(name.toByteArray())
         val packed = "${encode(cipher.iv)}:${encode(cipher.doFinal(value.toByteArray()))}"
-        if (!preferences.edit().putString(name, packed).commit()) throw IOException("Could not save device credential")
+        val edit = preferences.edit().putString(name, packed)
+        if (removeKey != null) edit.remove(removeKey)
+        if (!edit.commit()) throw IOException("Could not save device credential")
     }
 
     private fun key(): SecretKey {

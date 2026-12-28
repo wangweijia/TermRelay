@@ -10,7 +10,7 @@
 
 1. Server 需要包含 `AndroidDeviceIdentity1795046400000` 迁移与本版本 Web 构建。维护者备份数据库、停旧服务，按 [Server 发布流程](../../docs/SERVER_RELEASE.md)运行迁移并更新 Server/Web；现有公网入口和 Cloudflare 路径不变。首次验证请用隔离环境。
 2. 现有支持 Mac P2P 的 Mac 版本无需改码；在要控制的 Mac 上打开「设置 → 跨网连接」，保持连接同一 Server，并准备已打开的 ACP 会话。公网 Mac 与 Android 用同一个授权用户，局域网 Mac 遵循已有局域网发现边界。无 TURN 时，不保证所有手机网络都能连通。
-3. 手机点击「打开远程工作台 → 发起设备配对 → 打开浏览器授权」，核对配对码。返回后选择 Mac 工作区和已有 ACP 会话。若 Server 未升级，Android 不会降级申请执行端权限。
+3. 手机点击「打开远程工作台 → 发起设备配对 → 打开浏览器授权」，核对配对码。批准后返回 App，它会自动检查授权，也可点击「已批准，立即检查」。未过期的配对在 App 重开后可继续领取。看到「设备已授权」后，再选择 Mac 工作区和已有 ACP 会话。若 Server 未升级，Android 不会降级申请执行端权限。
 4. 回滚时停新版服务，再按发布文档撤回该迁移并恢复旧包。回滚会删除 Android 配对和凭据，以免它们在旧 Server 上被识别为执行端；既有 Mac 和掌机凭据不受影响。
 
 ## 开发环境
@@ -61,3 +61,5 @@ adb -s "$SERIAL" reverse --remove tcp:37881
 ```
 
 这个用例用回环端口交换签名信令；ADB 转发不承载 WebRTC 数据。运行前让手机和 Mac 接入可互通、未开启客户端隔离的网络。业务请求经真实 Android WebRTC ↔ Mac helper DataChannel，Mac 回应为确定性测试数据，不启动 Agent。它不替代正式 Server 公网配对或真实 Mac 工作台验收。
+
+调试版连接失败时，可用 `adb -s "$SERIAL" logcat -d -s TermRelayPeer:D` 区分信令握手、远端应答及 ICE 检查。日志只记录阶段、候选类型和连接计数，不打印 SDP、网络地址或凭据。

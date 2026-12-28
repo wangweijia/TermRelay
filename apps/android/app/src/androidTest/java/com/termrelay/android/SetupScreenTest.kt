@@ -9,8 +9,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import com.termrelay.android.core.model.ConnectionSettings
+import com.termrelay.android.core.network.Pairing
 import com.termrelay.android.core.storage.ConnectionSettingsStore
+import com.termrelay.android.core.storage.PeerCredentials
 import kotlinx.coroutines.runBlocking
+import java.net.URI
 import org.junit.Rule
 import org.junit.Test
 
@@ -37,11 +41,36 @@ class SetupScreenTest {
                 compose.onNodeWithText(save).performClick()
                 waitForText(saved)
             }
+
             ActivityScenario.launch(MainActivity::class.java).use {
                 waitForText(save)
                 compose.onNodeWithTag("server-address").assertTextContains(address)
             }
         } finally {
+            runBlocking { store.save(original) }
+        }
+    }
+
+    @Test
+    fun coldLaunchResumesPendingPairingWithoutGeneratingAnotherCode() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = ConnectionSettingsStore(context)
+        val storage = PeerCredentials(context)
+        val original = runBlocking { store.load(android.os.Build.MODEL) }
+        val address = "wss://127.0.0.1:1/ws/client-public"
+        val pairing = Pairing("fixture-id", "fixture-device-code", "TEST-1234",
+            URI("https://127.0.0.1:1/client/authorize"), System.currentTimeMillis() + 120_000L, 3)
+        try {
+            runBlocking { store.save(ConnectionSettings("Pairing fixture", address)) }
+            storage.savePairing(address, pairing)
+            repeat(2) {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    waitForText("配对码：TEST-1234 · 在浏览器确认同一个配对码")
+                    compose.onNodeWithText("已批准，立即检查").assertExists()
+                }
+            }
+        } finally {
+            storage.clearPairing(address)
             runBlocking { store.save(original) }
         }
     }

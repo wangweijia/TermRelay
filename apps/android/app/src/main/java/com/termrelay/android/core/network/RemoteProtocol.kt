@@ -1,5 +1,7 @@
 package com.termrelay.android.core.network
 
+import android.util.Log
+import com.termrelay.android.BuildConfig
 import java.io.IOException
 import java.net.URI
 import java.time.Instant
@@ -7,9 +9,11 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,9 +29,10 @@ internal fun json(vararg entries: Pair<String, Any>): JSONObject = JSONObject(ma
 internal fun uuid() = UUID.randomUUID().toString()
 
 internal data class Pairing(val id: String, val code: String, val userCode: String, val verification: URI,
-                            val expiresIn: Int, val pollInterval: Int)
+                            val expiresAt: Long, val pollInterval: Int)
 
 internal class RemoteFailure(message: String) : IOException(message)
+internal class PairingEnded(message: String) : IOException(message)
 internal class AuthorizationLost : IOException()
 
 internal class RemoteProtocol(private val address: String) {
@@ -48,7 +53,8 @@ internal class RemoteProtocol(private val address: String) {
             throw RemoteFailure("Server returned an invalid approval URL.")
         }
         return Pairing(response.getString("pairingId"), response.getString("deviceCode"), response.getString("userCode"),
-            verification, response.getInt("expiresIn").coerceIn(1, 600), response.getInt("pollInterval").coerceIn(1, 30))
+            verification, System.currentTimeMillis() + response.getInt("expiresIn").coerceIn(1, 600) * 1000L,
+            response.getInt("pollInterval").coerceIn(1, 30))
     }
 
     suspend fun exchange(pairing: Pairing): String? {
@@ -56,9 +62,10 @@ internal class RemoteProtocol(private val address: String) {
         return when (response.getString("status")) {
             "authorization_pending" -> null
             "issued" -> response.getString("credential")
-            "access_denied" -> throw RemoteFailure("Pairing was declined.")
-            "expired_token" -> throw RemoteFailure("Pairing expired.")
-            else -> throw RemoteFailure("Pairing is no longer valid. Start again.")
+            "access_denied" -> throw PairingEnded("设备配对未获批准，请重新发起。")
+            "expired_token" -> throw PairingEnded("配对请求已过期，请重新发起。")
+            "invalid_request" -> throw PairingEnded("配对已失效或已被领取，请重新发起。")
+            else -> throw RemoteFailure("服务端返回了未知的配对状态。")
         }
     }
 
@@ -103,18 +110,42 @@ internal class RemoteProtocol(private val address: String) {
 internal class SignalConnection(private val id: String) : WebSocketListener(), AutoCloseable {
     lateinit var socket: WebSocket
     val inbox = Channel<JSONObject>(16)
+    private val opened = CompletableDeferred<Unit>()
+
+    override fun onOpen(webSocket: WebSocket, response: Response) {
+        if (BuildConfig.DEBUG) Log.d("TermRelayPeer", "signaling open HTTP ${response.code}")
+        opened.complete(Unit)
+    }
+
+    suspend fun awaitOpen() {
+        withTimeoutOrNull(30_000) { opened.await() }
+            ?: throw RemoteFailure("连接信令服务器超时，尚未开始 P2P 直连。")
+    }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
         if (text.toByteArray().size > 128 * 1024) return fail(webSocket, RemoteFailure("Server frame exceeds limit."))
         val frame = try { JSONObject(text).getJSONObject("data") } catch (_: org.json.JSONException) {
             return fail(webSocket, RemoteFailure("Invalid server frame."))
         }
+        if (BuildConfig.DEBUG) {
+            val type = frame.optString("type").takeIf {
+                it in setOf("peer.authorizations", "peer.signal", "protocol.error", "client.authorization-revoked")
+            } ?: "other"
+            Log.d("TermRelayPeer", "signaling received=$type forDevice=${frame.optString("deviceId") == id}")
+        }
         if (frame.optString("type") == "client.authorization-revoked") return fail(webSocket, AuthorizationLost())
         if (inbox.trySend(frame).isFailure) fail(webSocket, RemoteFailure("Server messages could not be processed."))
     }
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        inbox.close(if (response?.code == 401) AuthorizationLost() else t)
+        if (BuildConfig.DEBUG) Log.d("TermRelayPeer", "signaling failure HTTP ${response?.code}, error=${t.javaClass.simpleName}")
+        val failure = when {
+            response?.code == 401 -> AuthorizationLost()
+            response != null -> RemoteFailure("信令连接被服务器拒绝（HTTP ${response.code}）。")
+            else -> t
+        }
+        opened.completeExceptionally(failure)
+        inbox.close(failure)
     }
 
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -126,6 +157,7 @@ internal class SignalConnection(private val id: String) : WebSocketListener(), A
         val message = json("type" to type, "protocolVersion" to "2", "messageId" to uuid(), "deviceId" to id,
             "sentAt" to Instant.now().toString(), "payload" to payload)
         if (!socket.send(json("event" to "message", "data" to message).toString())) throw RemoteFailure("Server connection closed.")
+        if (BuildConfig.DEBUG) Log.d("TermRelayPeer", "signaling queued=$type")
     }
 
     suspend fun expect(type: String, deadline: Boolean = true): JSONObject =
@@ -146,6 +178,7 @@ internal class SignalConnection(private val id: String) : WebSocketListener(), A
     }
 
     override fun close() {
+        opened.cancel()
         inbox.cancel()
         socket.cancel()
     }

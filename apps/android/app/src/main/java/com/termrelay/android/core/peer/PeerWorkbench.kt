@@ -1,6 +1,8 @@
 package com.termrelay.android.core.peer
 
 import android.content.Context
+import android.util.Log
+import com.termrelay.android.BuildConfig
 import com.google.crypto.tink.subtle.Ed25519Verify
 import com.termrelay.android.core.network.RemoteFailure
 import com.termrelay.android.core.network.SignalConnection
@@ -15,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -22,6 +25,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsReport
 import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -45,17 +49,20 @@ internal fun workspaces(snapshot: JSONObject, identity: PeerIdentity): List<Work
 
 internal class PeerWorkbench(context: Context) : AutoCloseable {
     private val factory = createFactory(context)
-    private val gathered = CompletableDeferred<Unit>()
+    private val gathered = CompletableDeferred<Boolean>()
+    private val firstCandidate = CompletableDeferred<Unit>()
+    private val mappedCandidate = CompletableDeferred<Unit>()
     private val opened = CompletableDeferred<Unit>()
     private val inbox = Channel<String>(8)
     private val peer = factory.createPeerConnection(
         PeerConnection.RTCConfiguration(listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())),
         object : PeerConnection.Observer {
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
-                if (state == PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
+                if (state == PeerConnection.IceGatheringState.COMPLETE) gathered.complete(firstCandidate.isCompleted)
             }
             override fun onSignalingChange(state: PeerConnection.SignalingState) {}
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+                if (BuildConfig.DEBUG) Log.d("TermRelayPeer", "ICE state=$state")
                 if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.CLOSED) {
                     val failure = RemoteFailure("P2P 直连失败。请检查两台设备之间的网络连通性。")
                     opened.completeExceptionally(failure)
@@ -63,7 +70,12 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
                 }
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-            override fun onIceCandidate(candidate: IceCandidate) {}
+            override fun onIceCandidate(candidate: IceCandidate) {
+                firstCandidate.complete(Unit)
+                if (" typ srflx " in candidate.sdp || candidate.sdp.endsWith(" typ srflx")) {
+                    mappedCandidate.complete(Unit)
+                }
+            }
             override fun onIceCandidatesRemoved(candidates: Array<IceCandidate>) {}
             override fun onAddStream(stream: MediaStream) {}
             override fun onRemoveStream(stream: MediaStream) {}
@@ -112,11 +124,20 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
                 override fun onCreateFailure(error: String) = continuation.resumeWithException(RemoteFailure("Could not create P2P offer."))
             }, MediaConstraints())
         }
-        connectStage("收集本机网络地址") {
+        val gatheredWithCandidate = connectStage("收集本机网络地址") {
             setDescription(offer, local = true)
             gathered.await()
         }
+        if (!gatheredWithCandidate) {
+            if (BuildConfig.DEBUG) Log.d("TermRelayPeer", "initial gathering completed without a local candidate")
+            // Android can report COMPLETE before its first network arrives. Give late STUN candidates a chance too.
+            if (withTimeoutOrNull(8_000) { firstCandidate.await() } != null) {
+                withTimeoutOrNull(6_000) { mappedCandidate.await() }
+            }
+        }
         val sdp = peer.localDescription.description
+        logCandidates("offer", sdp)
+        if (!sdp.hasIceCandidates()) throw RemoteFailure("Android 未收集到可用于 P2P 的本机网络地址，尚未向远端发起直连。")
         if (sdp.toByteArray().size > 32_768) throw RemoteFailure("P2P offer exceeds limit.")
         val issuedAt = System.currentTimeMillis()
         val answer = connectStage("等待远端响应") {
@@ -132,16 +153,56 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
         }
         Ed25519Verify(decode(workspace.key)).verify(decode(answer.getString("signature")),
             signatureBytes(workspace.route, id, "answer", time, remote))
-        connectStage("建立设备直连") {
-            setDescription(SessionDescription(SessionDescription.Type.ANSWER, remote), local = false)
-            opened.await()
-            send("ping:$id")
-            if (inbox.receive() != "pong:$id") throw RemoteFailure("P2P handshake could not be verified.")
+        logCandidates("verified answer", remote)
+        try {
+            connectStage("建立设备直连") {
+                setDescription(SessionDescription(SessionDescription.Type.ANSWER, remote), local = false)
+                opened.await()
+                send("ping:$id")
+                if (inbox.receive() != "pong:$id") throw RemoteFailure("P2P handshake could not be verified.")
+            }
+        } catch (reason: RemoteFailure) {
+            if (BuildConfig.DEBUG) logIceStats()
+            throw reason
         }
     }
 
+    private fun String.hasIceCandidates() = lineSequence().any { it.startsWith("a=candidate:") }
+
+    private fun logCandidates(stage: String, sdp: String) {
+        if (!BuildConfig.DEBUG) return
+        val counts = sdp.lineSequence().filter { it.startsWith("a=candidate:") }.map { line ->
+            val fields = line.trimEnd().split(' ')
+            val protocol = fields.getOrNull(2)?.lowercase()?.takeIf { it == "udp" || it == "tcp" } ?: "other"
+            val type = fields.getOrNull(7)?.takeIf { it in setOf("host", "srflx", "prflx", "relay") } ?: "other"
+            val address = fields.getOrNull(4).orEmpty()
+            val family = when {
+                address.endsWith(".local", ignoreCase = true) -> "mdns"
+                ':' in address -> "ipv6"
+                '.' in address -> "ipv4"
+                else -> "other"
+            }
+            "$type/$protocol/$family"
+        }.groupingBy { it }.eachCount()
+        Log.d("TermRelayPeer", "$stage candidate counts=$counts")
+    }
+
+    private suspend fun logIceStats() {
+        val report = withTimeoutOrNull(1_000) {
+            suspendCancellableCoroutine<RTCStatsReport> { continuation ->
+                peer.getStats { continuation.resume(it) }
+            }
+        } ?: return
+        val pairs = report.statsMap.values.filter { it.type == "candidate-pair" }
+        fun total(field: String) = pairs.sumOf { (it.members[field] as? Number)?.toLong() ?: 0L }
+        val succeeded = pairs.count { it.members["state"] == "succeeded" }
+        Log.d("TermRelayPeer", "ICE pairs=${pairs.size}, succeeded=$succeeded, " +
+            "requestsSent=${total("requestsSent")}, responsesReceived=${total("responsesReceived")}, " +
+            "requestsReceived=${total("requestsReceived")}")
+    }
+
     private suspend fun <T : Any> connectStage(stage: String, block: suspend () -> T): T =
-        kotlinx.coroutines.withTimeoutOrNull(20_000) { block() }
+        withTimeoutOrNull(20_000) { block() }
             ?: throw RemoteFailure("P2P：${stage}超时。请检查两台设备网络后重试。")
 
     suspend fun sessions(): List<RemoteSession> = read("sessions.list").list("sessions").map {

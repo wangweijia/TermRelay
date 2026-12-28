@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,9 +33,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.termrelay.android.core.model.ConnectionSettings
 import com.termrelay.android.core.network.AuthorizationLost
 import com.termrelay.android.core.network.Pairing
+import com.termrelay.android.core.network.PairingEnded
 import com.termrelay.android.core.network.RemoteFailure
 import com.termrelay.android.core.network.RemoteProtocol
 import com.termrelay.android.core.network.json
@@ -48,10 +53,11 @@ import com.termrelay.android.core.storage.PeerCredentials
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import java.io.IOException
 
@@ -65,6 +71,9 @@ internal fun RemoteScreen(settings: ConnectionSettings, onSettings: () -> Unit) 
     var credential by remember { mutableStateOf<String?>(null) }
     var authorization by remember { mutableStateOf<Pairing?>(null) }
     var pairAttempt by remember { mutableIntStateOf(0) }
+    val checkPairing = remember(address) { Channel<Unit>(Channel.CONFLATED) }
+    var pairingBusy by remember { mutableStateOf(false) }
+    var pollingPairing by remember { mutableStateOf(false) }
     var generation by remember { mutableIntStateOf(0) }
     var workspace by remember { mutableStateOf<Workspace?>(null) }
     var catalog by remember { mutableStateOf(emptyList<Workspace>()) }
@@ -91,6 +100,7 @@ internal fun RemoteScreen(settings: ConnectionSettings, onSettings: () -> Unit) 
     LaunchedEffect(address) {
         try {
             credential = withContext(Dispatchers.IO) { storage.credential(address) }
+            if (credential == null) authorization = withContext(Dispatchers.IO) { storage.pairing(address) }
         } catch (reason: Exception) {
             if (reason is CancellationException) throw reason
             report(reason)
@@ -99,32 +109,64 @@ internal fun RemoteScreen(settings: ConnectionSettings, onSettings: () -> Unit) 
         }
     }
 
-    LaunchedEffect(pairAttempt) {
-        if (pairAttempt == 0) return@LaunchedEffect
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, checkPairing) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && authorization != null) checkPairing.trySend(Unit)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(started, pairAttempt) {
+        if (!started || credential != null || (pairAttempt == 0 && authorization == null)) return@LaunchedEffect
         error = null
-        connecting = true
+        pairingBusy = true
+        pollingPairing = true
         try {
             val protocol = RemoteProtocol(address)
-            val identity = withContext(Dispatchers.IO) { storage.identity() }
-            val info = protocol.pair(identity.id, settings.deviceName, "0.1.0")
-            authorization = info
-            withTimeout(info.expiresIn * 1000L) {
-                var delivered: String? = null
-                while (delivered == null) {
-                    delay(info.pollInterval * 1000L)
-                    delivered = protocol.exchange(info)
+            val info = authorization ?: run {
+                val identity = withContext(Dispatchers.IO) { storage.identity() }
+                protocol.pair(identity.id, settings.deviceName, "0.1.0").also {
+                    withContext(Dispatchers.IO) { storage.savePairing(address, it) }
                 }
-                withContext(Dispatchers.IO) { storage.saveCredential(address, delivered) }
-                credential = delivered
             }
-        } catch (reason: TimeoutCancellationException) {
-            error = "配对请求已过期，请重新发起。"
+            authorization = info
+            while (true) {
+                if (System.currentTimeMillis() >= info.expiresAt) throw PairingEnded("配对请求已过期，请重新发起。")
+                val delivered = try {
+                    protocol.exchange(info).also { error = null }
+                } catch (reason: PairingEnded) {
+                    throw reason
+                } catch (reason: IOException) {
+                    error = if (reason is RemoteFailure) reason.message else "暂时无法查询授权，将继续检查。"
+                    null
+                }
+                if (delivered != null) {
+                    withContext(Dispatchers.IO) { storage.saveCredential(address, delivered) }
+                    authorization = null
+                    credential = delivered
+                    return@LaunchedEffect
+                }
+                pairingBusy = false
+                val remaining = info.expiresAt - System.currentTimeMillis()
+                withTimeoutOrNull(minOf(info.pollInterval * 1000L, remaining)) { checkPairing.receive() }
+                pairingBusy = true
+            }
+        } catch (reason: PairingEnded) {
+            authorization = null
+            error = reason.message
+            try {
+                withContext(Dispatchers.IO) { storage.clearPairing(address) }
+            } catch (failure: IOException) {
+                report(failure)
+            }
         } catch (reason: Exception) {
             if (reason is CancellationException) throw reason
             report(reason)
         } finally {
-            authorization = null
-            connecting = false
+            pairingBusy = false
+            pollingPairing = false
         }
     }
 
@@ -138,6 +180,7 @@ internal fun RemoteScreen(settings: ConnectionSettings, onSettings: () -> Unit) 
         try {
             val identity = withContext(Dispatchers.IO) { storage.identity() }
             RemoteProtocol(address).signal(identity.id, token).use { signal ->
+                signal.awaitOpen()
                 signal.send("peer.enroll", json("publicKey" to identity.publicKey, "hostingEnabled" to false, "workspaces" to JSONArray()))
                 catalog = workspaces(signal.expect("peer.authorizations"), identity)
                 if (destination == null) {
@@ -272,11 +315,17 @@ internal fun RemoteScreen(settings: ConnectionSettings, onSettings: () -> Unit) 
                 val info = authorization
                 if (info != null) {
                     Text("配对码：${info.userCode} · 在浏览器确认同一个配对码")
+                    Text(if (pairingBusy) "正在检查浏览器授权…" else "浏览器批准后请返回此页面。")
                     Button(onClick = {
                         try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.verification.toString()))) }
                         catch (_: ActivityNotFoundException) { error = "没有可打开设备授权页的浏览器。" }
                     }) { Text("打开浏览器授权") }
-                } else if (started && !connecting) {
+                    OutlinedButton(onClick = {
+                        if (pollingPairing) checkPairing.trySend(Unit) else pairAttempt++
+                    }, enabled = !pairingBusy) { Text("已批准，立即检查") }
+                } else if (pairingBusy) {
+                    CircularProgressIndicator()
+                } else if (started) {
                     Button(onClick = { pairAttempt++ }) { Text("发起设备配对") }
                 }
             } else if (session != null) {
@@ -309,6 +358,7 @@ internal fun RemoteScreen(settings: ConnectionSettings, onSettings: () -> Unit) 
                     }
                 }
             } else {
+                Text(if (connecting) "设备已授权，正在发现远端工作区…" else "设备已授权")
                 if (!connecting && error == null && catalog.isEmpty()) Text("未发现开启 P2P 的远端 Mac 工作区。")
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(catalog, key = { it.route }) { item ->

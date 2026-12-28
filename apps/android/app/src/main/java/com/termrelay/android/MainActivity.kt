@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.termrelay.android.core.model.ConnectionSettings
 import com.termrelay.android.core.storage.ConnectionSettingsStore
+import com.termrelay.android.core.storage.PeerCredentials
 import com.termrelay.android.feature.onboarding.SetupScreen
 import com.termrelay.android.feature.remote.RemoteScreen
 
@@ -24,13 +25,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val store = ConnectionSettingsStore(this)
+        val credentials = PeerCredentials(this)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 var server by rememberSaveable { mutableStateOf<String?>(null) }
                 var name by rememberSaveable { mutableStateOf(Build.MODEL) }
+                var resumeOnLaunch by rememberSaveable { mutableStateOf(true) }
                 val address = server
                 if (address == null) {
-                    SetupScreen(store = store, defaultName = Build.MODEL, onConnect = {
+                    SetupScreen(store = store, defaultName = Build.MODEL, onSettingsLoaded = {
+                        if (resumeOnLaunch && credentials.hasPairing(it.serverAddress)) {
+                            name = it.deviceName
+                            server = it.serverAddress
+                        }
+                        resumeOnLaunch = false
+                    }, onConnect = {
                         name = it.deviceName
                         server = it.serverAddress
                     })
