@@ -92,8 +92,7 @@ struct ContentView: View {
                     historyPendingDelete = archive
                 },
                 closePeerSession: { peerSessionPendingClose = $0 },
-                openLocalWindow: { openWindow(id: "workbench") },
-                createPeerSession: createPeerSession,
+                createSession: createSession,
                 openPeerWindow: { grant, session in
                     openWindow(value: WorkbenchWindowTarget(grantID: grant.id, sessionID: session.id))
                 }
