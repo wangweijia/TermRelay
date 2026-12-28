@@ -33,6 +33,7 @@ import { RemoteSessionStart1792540800000 } from './migrations/1792540800000-remo
 import { SessionStartEntity } from '../sessions/session-start.entity';
 import { ControllerCredentialEntity, ControllerPairingEntity } from '../client-auth/controller-auth.entity';
 import { ControllerAuth1793836800000 } from './migrations/1793836800000-controller-auth';
+import { AndroidDeviceIdentity1795046400000 } from './migrations/1795046400000-android-device-identity';
 
 export function databaseOptions(): MysqlConnectionOptions {
   return {
@@ -72,6 +73,7 @@ export function databaseOptions(): MysqlConnectionOptions {
       CardputerPeerAuthorization1794268800000,
       PeerGrantKindCollation1794873600000,
       RemovePeerApprovalView1794960000000,
+      AndroidDeviceIdentity1795046400000,
     ],
     entities: [
       DeviceEntity,

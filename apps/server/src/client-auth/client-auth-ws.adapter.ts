@@ -87,7 +87,7 @@ export class ClientAuthWsAdapter extends WsAdapter {
         return;
       }
       const authorization = await this.auth.validateCredential(header);
-      if (!authorization.ok) {
+      if (!authorization.ok || (!isPublic && authorization.platform === 'android')) {
         done(false, 401, 'Unauthorized');
         return;
       }

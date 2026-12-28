@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 
 interface PairingSummary {
+  platform?: 'android';
   deviceId: string;
   deviceName: string;
   appVersion: string;
@@ -62,8 +63,8 @@ onMounted(() => {
   <main class="authorize-page">
     <section class="authorize-panel" aria-labelledby="authorize-title">
       <div class="authorize-heading">
-        <small>MAC CLIENT</small>
-        <h1 id="authorize-title">授权这台 Mac</h1>
+        <small>TERMRELAY DEVICE</small>
+        <h1 id="authorize-title">授权远程设备</h1>
         <p>确认设备信息与 TermRelay App 中显示的请求一致。</p>
       </div>
 
@@ -82,12 +83,13 @@ onMounted(() => {
       </form>
 
       <div v-else class="device-summary">
-        <div class="device-mark" aria-hidden="true">M</div>
+        <div class="device-mark" aria-hidden="true">{{ pairing.platform === 'android' ? 'A' : 'M' }}</div>
         <div>
           <small>设备名称</small>
           <strong>{{ pairing.deviceName }}</strong>
         </div>
         <dl>
+          <div><dt>平台</dt><dd>{{ pairing.platform === 'android' ? 'Android · 控制端' : 'Mac' }}</dd></div>
           <div><dt>设备 ID</dt><dd>{{ pairing.deviceId }}</dd></div>
           <div><dt>App 版本</dt><dd>{{ pairing.appVersion }}</dd></div>
           <div><dt>配对码</dt><dd>{{ normalizedCode }}</dd></div>

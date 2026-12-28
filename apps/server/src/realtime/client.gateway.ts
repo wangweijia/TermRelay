@@ -93,11 +93,30 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return;
     }
 
-    this.registry.connect(client);
+    const identity = this.authorizations?.get(client);
+    if (identity?.platform !== 'android') {
+      this.registry.connect(client);
+      return;
+    }
+    if (identity.expiresAt) {
+      const expiresAt = identity.expiresAt.getTime();
+      let expiry: NodeJS.Timeout;
+      const expire = () => {
+        const remaining = expiresAt - Date.now();
+        if (remaining <= 0) client.close(4003, 'authorization expired');
+        else expiry = setTimeout(expire, Math.min(remaining, 2_147_483_647));
+      };
+      expire();
+      client.once('close', () => clearTimeout(expiry));
+    }
   }
 
   handleDisconnect(client: WebSocket): void {
     if (this.controllers?.get(client)) return;
+    if (this.authorizations?.get(client)?.platform === 'android') {
+      this.authorizations.detach(client);
+      return;
+    }
     const deviceId = this.registry.getDeviceId(client);
     if (deviceId && this.registry.getClient(deviceId) === client) {
       void this.shortcuts?.disconnected(deviceId);
@@ -135,6 +154,38 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return;
     }
 
+    const identity = this.authorizations?.get(client);
+    if (identity?.platform === 'android') {
+      const { envelope, type } = result.message;
+      if (identity.expiresAt && identity.expiresAt <= new Date()) {
+        client.close(4003, 'authorization expired');
+        return;
+      }
+      if (envelope.deviceId !== identity.deviceId || envelope.sessionId !== undefined ||
+        envelope.commandId !== undefined || envelope.seq !== undefined || !this.peerAccess) {
+        this.rejectUnregistered(client, envelope.messageId);
+        return;
+      }
+      try {
+        if (type === 'peer.enroll') {
+          await this.peerAccess.enroll(client, identity, identity.deviceName ?? 'Android', result.message.envelope.payload, envelope.messageId);
+        } else if (type === 'peer.grants.get') {
+          await this.peerAccess.refreshMacGrants(client, identity, envelope.messageId);
+        } else if (type === 'peer.signal') {
+          await this.peerAccess.relaySignal(client, identity, result.message.envelope.payload);
+        } else {
+          this.rejectUnregistered(client, envelope.messageId);
+        }
+      } catch (error: unknown) {
+        if (error instanceof HttpException && error.getStatus() < 500) {
+          this.sendProtocolError(client, 'conflict', error.message, envelope.messageId);
+        } else {
+          this.logger.warn('Android peer discovery or signaling is unavailable.');
+          this.sendProtocolError(client, 'internal_error', 'Peer connection service unavailable.', envelope.messageId);
+        }
+      }
+      return;
+    }
     if (result.message.type === 'device.register') {
       const { envelope } = result.message;
       const authorizedDeviceId = this.authorizations?.get(client)?.deviceId;

@@ -1,0 +1,63 @@
+# TermRelay Android
+
+原生 Kotlin + Jetpack Compose 远程工作台。本机不执行智能体或终端。当前提供 **公网 P2P ACP 预览版**：浏览器设备配对、发现开启 P2P 的 Mac、浏览工作区和已有会话、查看近期 ACP 对话、发送新任务、在工具支持时回复当前任务、中断任务、核对原操作回执。
+
+未保存地址时自动填入 `wss://termrelay.wqyhomes.com/ws/client-public`。地址仍可编辑，已有配置不会被覆盖。
+
+完整范围和验收标准见 [Android 开发与验收规格](../../docs/ANDROID_APP_DESIGN.md)。局域网匿名接入、会话创建、聊天完整时间线与翻页、待办、审批与问答、配置、附件、Shell、Git、快捷任务、通知及跨网自动恢复尚未交付；此版本不代表 A01–A15 全部通过。浏览器未授权前不会发现设备；不需要再勾选 Android 可见工作区。
+
+## 部署前置
+
+1. Server 需要包含 `AndroidDeviceIdentity1795046400000` 迁移与本版本 Web 构建。维护者备份数据库、停旧服务，按 [Server 发布流程](../../docs/SERVER_RELEASE.md)运行迁移并更新 Server/Web；现有公网入口和 Cloudflare 路径不变。首次验证请用隔离环境。
+2. 现有支持 Mac P2P 的 Mac 版本无需改码；在要控制的 Mac 上打开「设置 → 跨网连接」，保持连接同一 Server，并准备已打开的 ACP 会话。公网 Mac 与 Android 用同一个授权用户，局域网 Mac 遵循已有局域网发现边界。无 TURN 时，不保证所有手机网络都能连通。
+3. 手机点击「打开远程工作台 → 发起设备配对 → 打开浏览器授权」，核对配对码。返回后选择 Mac 工作区和已有 ACP 会话。若 Server 未升级，Android 不会降级申请执行端权限。
+4. 回滚时停新版服务，再按发布文档撤回该迁移并恢复旧包。回滚会删除 Android 配对和凭据，以免它们在旧 Server 上被识别为执行端；既有 Mac 和掌机凭据不受影响。
+
+## 开发环境
+
+- JDK 17（设置 `JAVA_HOME`）、Android SDK Platform 35、Build Tools 35.0.0 和 Android Platform Tools。
+- 设置 `ANDROID_HOME` 指向 SDK，或在本目录的 `local.properties` 设置 `sdk.dir`。macOS 上使用 Android Studio 默认 SDK 时，可设 `export ANDROID_HOME="$HOME/Library/Android/sdk"`。
+- Gradle 8.11.1 由本目录的 Wrapper 固定，不需要全局 Gradle。应用最低支持 Android 10（API 29）。
+- 根命令使用项目要求的 Node.js 和 pnpm；Android Studio 也可直接打开本目录。
+
+通过 Homebrew 安装 `openjdk@17` 时，可用 `export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"` 指定 JDK，无需替换系统 Java。
+
+从仓库根执行：
+
+```sh
+pnpm android:build
+pnpm android:test
+pnpm android:lint
+```
+
+应用 ID 为 `com.termrelay.android`。调试 APK 位于 `apps/android/app/build/outputs/apk/debug/app-debug.apk`，不用于正式发布；正式签名和发布脚本留待发布阶段。
+
+## 真机验证
+
+```sh
+adb devices
+SERIAL=your-device-serial
+adb -s "$SERIAL" install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
+adb -s "$SERIAL" shell am start -W -n com.termrelay.android/.MainActivity
+```
+
+将 `SERIAL` 设为目标设备序列号。验证空地址显示错误；填入 `wss://relay.example.com/ws/client-public` 保存，然后强制停止并重新启动，地址应保持不变。此地址仅用于验证配置保存，不是可用服务。验证结束后恢复原有配置（若有），不要在共享设备执行 `pm clear`。
+
+也可在专用测试机上运行 `ANDROID_SERIAL="$SERIAL" apps/android/gradlew -p apps/android :app:connectedDebugAndroidTest`。测试通过 Compose 验证错误反馈、保存和重新打开页面。测试本身恢复原有配置，但 Gradle 的装卸包流程可能清除旧数据，结束后如需继续手测请重新安装调试包。
+
+## 原生通道互操作测试
+
+用已经构建好的 Mac `termrelay-peer` helper（可见 [Mac 发布脚本](../../scripts/build-mac-release.sh)），在两个终端分别运行：
+
+```sh
+node scripts/probe-android-peer.mjs apps/mac/.build/peer-transport-arm64/termrelay-peer 37881
+```
+
+```sh
+adb -s "$SERIAL" reverse tcp:37881 tcp:37881
+ANDROID_SERIAL="$SERIAL" apps/android/gradlew -p apps/android :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.peerFixturePort=37881
+adb -s "$SERIAL" reverse --remove tcp:37881
+```
+
+这个用例用回环端口交换签名信令；ADB 转发不承载 WebRTC 数据。运行前让手机和 Mac 接入可互通、未开启客户端隔离的网络。业务请求经真实 Android WebRTC ↔ Mac helper DataChannel，Mac 回应为确定性测试数据，不启动 Agent。它不替代正式 Server 公网配对或真实 Mac 工作台验收。

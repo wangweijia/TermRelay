@@ -17,6 +17,15 @@ export class ClientPairingsController {
   create(@Body() input: unknown, @Req() request: FastifyRequest) {
     const body = object(input);
     if (body.role !== undefined && body.role !== 'device' && body.role !== 'controller') throw new BadRequestException('invalid role');
+    if (body.platform !== undefined) {
+      if (body.platform !== 'android' || body.role !== 'controller') throw new BadRequestException('invalid platform or role');
+      const pairing = parseCreatePairing(body);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(pairing.deviceId)) {
+        throw new BadRequestException('invalid Android device identity');
+      }
+      this.controllerLimit(request, 'create', 10);
+      return this.auth.createPairing({ ...pairing, platform: 'android' });
+    }
     if (body.role === 'controller') {
       this.controllerLimit(request, 'create', 10);
       return this.controllers.create({

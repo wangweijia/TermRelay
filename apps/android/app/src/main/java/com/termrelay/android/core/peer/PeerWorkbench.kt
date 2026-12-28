@@ -1,0 +1,238 @@
+package com.termrelay.android.core.peer
+
+import android.content.Context
+import com.google.crypto.tink.subtle.Ed25519Verify
+import com.termrelay.android.core.network.RemoteFailure
+import com.termrelay.android.core.network.SignalConnection
+import com.termrelay.android.core.network.json
+import com.termrelay.android.core.network.uuid
+import com.termrelay.android.core.storage.PeerIdentity
+import com.termrelay.android.core.storage.decode
+import java.nio.ByteBuffer
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.webrtc.DataChannel
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+
+internal data class Workspace(val route: String, val name: String, val device: String, val key: String)
+internal data class RemoteSession(val id: String, val name: String, val mode: String)
+internal data class ChatMessage(val id: String, val role: String, val text: String)
+internal data class Conversation(val ready: Boolean, val turn: String?, val steering: Boolean, val messages: List<ChatMessage>)
+
+internal fun JSONObject.list(key: String) = getJSONArray(key).let { entries ->
+    List(entries.length()) { entries.getJSONObject(it) }
+}
+
+internal fun workspaces(snapshot: JSONObject, identity: PeerIdentity): List<Workspace> =
+    snapshot.list("grants").mapNotNull { item ->
+        val controller = item.getJSONObject("controller")
+        val host = item.getJSONObject("host")
+        if (controller.optString("id") != identity.id || controller.optString("publicKey") != identity.publicKey) null
+        else Workspace(item.getString("id"), item.getString("workspaceName"), host.getString("name"), host.getString("publicKey"))
+    }
+
+internal class PeerWorkbench(context: Context) : AutoCloseable {
+    private val factory = createFactory(context)
+    private val gathered = CompletableDeferred<Unit>()
+    private val opened = CompletableDeferred<Unit>()
+    private val inbox = Channel<String>(8)
+    private val peer = factory.createPeerConnection(
+        PeerConnection.RTCConfiguration(listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())),
+        object : PeerConnection.Observer {
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
+                if (state == PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
+            }
+            override fun onSignalingChange(state: PeerConnection.SignalingState) {}
+            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+                if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.CLOSED) {
+                    val failure = RemoteFailure("P2P 直连失败。请检查两台设备之间的网络连通性。")
+                    opened.completeExceptionally(failure)
+                    inbox.close(failure)
+                }
+            }
+            override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+            override fun onIceCandidate(candidate: IceCandidate) {}
+            override fun onIceCandidatesRemoved(candidates: Array<IceCandidate>) {}
+            override fun onAddStream(stream: MediaStream) {}
+            override fun onRemoveStream(stream: MediaStream) {}
+            override fun onDataChannel(channel: DataChannel) { channel.close() }
+            override fun onRenegotiationNeeded() {}
+            override fun onAddTrack(receiver: RtpReceiver, streams: Array<MediaStream>) {}
+        },
+    ) ?: run {
+        factory.dispose()
+        throw RemoteFailure("Could not initialize WebRTC.")
+    }
+    private val data = peer.createDataChannel("termrelay-peer-v1", DataChannel.Init())
+
+    init {
+        data.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {}
+            override fun onStateChange() {
+                when (data.state()) {
+                    DataChannel.State.OPEN -> opened.complete(Unit)
+                    DataChannel.State.CLOSED -> inbox.close(RemoteFailure("P2P channel closed."))
+                    else -> Unit
+                }
+            }
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                if (buffer.binary || buffer.data.remaining() > 64 * 1024) {
+                    inbox.close(RemoteFailure("Invalid P2P frame."))
+                    return
+                }
+                val bytes = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
+                if (inbox.trySend(bytes.toString(Charsets.UTF_8)).isFailure) inbox.close(RemoteFailure("P2P inbox exceeded limit."))
+            }
+        })
+    }
+
+    suspend fun connect(signal: SignalConnection, identity: PeerIdentity, workspace: Workspace) =
+        connect(identity, workspace) { offer ->
+            signal.send("peer.signal", offer)
+            signal.expect("peer.signal")
+        }
+
+    suspend fun connect(identity: PeerIdentity, workspace: Workspace, exchange: suspend (JSONObject) -> JSONObject) {
+        val id = uuid()
+        val offer = suspendCancellableCoroutine<SessionDescription> { continuation ->
+            peer.createOffer(object : DescriptionObserver() {
+                override fun onCreateSuccess(description: SessionDescription) = continuation.resume(description)
+                override fun onCreateFailure(error: String) = continuation.resumeWithException(RemoteFailure("Could not create P2P offer."))
+            }, MediaConstraints())
+        }
+        connectStage("收集本机网络地址") {
+            setDescription(offer, local = true)
+            gathered.await()
+        }
+        val sdp = peer.localDescription.description
+        if (sdp.toByteArray().size > 32_768) throw RemoteFailure("P2P offer exceeds limit.")
+        val issuedAt = System.currentTimeMillis()
+        val answer = connectStage("等待远端响应") {
+            exchange(json("grantId" to workspace.route, "connectionId" to id, "kind" to "offer",
+                "issuedAt" to issuedAt, "sdp" to sdp, "signature" to identity.sign(signatureBytes(workspace.route, id, "offer", issuedAt, sdp))))
+        }
+        val time = answer.getLong("issuedAt")
+        val remote = answer.getString("sdp")
+        val age = System.currentTimeMillis() - time
+        if (answer.optString("grantId") != workspace.route || answer.optString("connectionId") != id ||
+            answer.optString("kind") != "answer" || age !in -60_000..60_000 || remote.toByteArray().size > 32_768) {
+            throw RemoteFailure("P2P reply does not match the requested connection.")
+        }
+        Ed25519Verify(decode(workspace.key)).verify(decode(answer.getString("signature")),
+            signatureBytes(workspace.route, id, "answer", time, remote))
+        connectStage("建立设备直连") {
+            setDescription(SessionDescription(SessionDescription.Type.ANSWER, remote), local = false)
+            opened.await()
+            send("ping:$id")
+            if (inbox.receive() != "pong:$id") throw RemoteFailure("P2P handshake could not be verified.")
+        }
+    }
+
+    private suspend fun <T : Any> connectStage(stage: String, block: suspend () -> T): T =
+        kotlinx.coroutines.withTimeoutOrNull(20_000) { block() }
+            ?: throw RemoteFailure("P2P：${stage}超时。请检查两台设备网络后重试。")
+
+    suspend fun sessions(): List<RemoteSession> = read("sessions.list").list("sessions").map {
+        RemoteSession(it.getString("id"), it.getString("name"), it.optString("runtimeMode"))
+    }
+
+    suspend fun conversation(id: String): Conversation {
+        val snapshot = read("session.read", id).getJSONObject("conversation")
+        if (!snapshot.getString("sessionId").equals(id, ignoreCase = true)) throw RemoteFailure("Unexpected session snapshot.")
+        return Conversation(snapshot.getBoolean("ready"), snapshot.optString("activeTurnId").takeIf { !snapshot.isNull("activeTurnId") },
+            snapshot.optBoolean("supportsSteering"), snapshot.list("messages").takeLast(20).map {
+            ChatMessage(it.getString("id"), it.getString("role"), it.getString("text"))
+        })
+    }
+
+    suspend fun command(type: String, sessionId: String, id: String, text: String? = null, turn: String? = null): String = withTimeout(15_000) {
+        val body = json("type" to type, "sessionId" to sessionId, "commandId" to id)
+        if (turn != null) body.put("turnId", turn)
+        if (text != null) {
+            if (text.toByteArray().size > 48 * 1024) throw RemoteFailure("Message exceeds the remote prompt limit.")
+            body.put("text", text)
+        }
+        val encoded = body.toString()
+        if (encoded.toByteArray().size > 52 * 1024) throw RemoteFailure("P2P request exceeds limit.")
+        send(encoded)
+        while (true) {
+            val reply = JSONObject(inbox.receive())
+            if (reply.optString("type") == "turn.ack" && reply.optString("sessionId").equals(sessionId, ignoreCase = true)
+                && reply.optString("commandId").equals(id, ignoreCase = true)) return@withTimeout reply.getString("status")
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("Unreachable")
+    }
+
+    private suspend fun read(type: String, sessionId: String? = null): JSONObject = withTimeout(12_000) {
+        val id = uuid()
+        val body = json("type" to type, "requestId" to id)
+        if (sessionId != null) body.put("sessionId", sessionId)
+        send(body.toString())
+        while (true) {
+            val response = JSONObject(inbox.receive())
+            if (response.optString("type") != "peer.read.result" || !response.optString("requestId").equals(id, ignoreCase = true)) continue
+            if (!response.isNull("error")) throw RemoteFailure(response.getString("error"))
+            return@withTimeout response
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("Unreachable")
+    }
+
+    private suspend fun setDescription(description: SessionDescription, local: Boolean) =
+        suspendCancellableCoroutine<Unit> { continuation ->
+            val observer = object : DescriptionObserver() {
+                override fun onSetSuccess() = continuation.resume(Unit)
+                override fun onSetFailure(error: String) = continuation.resumeWithException(RemoteFailure("WebRTC rejected the session description."))
+            }
+            if (local) peer.setLocalDescription(observer, description) else peer.setRemoteDescription(observer, description)
+        }
+
+    private fun send(text: String) {
+        val bytes = text.toByteArray()
+        if (bytes.size > 52 * 1024) throw RemoteFailure("P2P request exceeds limit.")
+        if (!data.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))) throw RemoteFailure("P2P request could not be sent.")
+    }
+
+    override fun close() {
+        inbox.cancel()
+        data.unregisterObserver()
+        data.dispose()
+        peer.dispose()
+        factory.dispose()
+    }
+
+    private abstract class DescriptionObserver : SdpObserver {
+        override fun onCreateSuccess(description: SessionDescription) {}
+        override fun onSetSuccess() {}
+        override fun onCreateFailure(error: String) {}
+        override fun onSetFailure(error: String) {}
+    }
+
+    private companion object {
+        var initialized = false
+        @Synchronized fun createFactory(context: Context): PeerConnectionFactory {
+            if (!initialized) {
+                PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .createInitializationOptions())
+                initialized = true
+            }
+            return PeerConnectionFactory.builder().createPeerConnectionFactory()
+        }
+    }
+}
+
+internal fun signatureBytes(grant: String, id: String, kind: String, time: Long, sdp: String): ByteArray =
+    listOf("termrelay-peer-signal-v1", grant, id, kind, time.toString(), sdp).joinToString("\n").toByteArray()

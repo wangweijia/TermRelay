@@ -78,6 +78,21 @@ test('validates binding and rejects revoked credentials', async () => {
   );
 });
 
+test('Android browser pairing preserves controller-only platform through credential validation', async () => {
+  const service = makeService(new MemoryClientAuthStore(), new Date('2026-09-21T12:00:00.000Z'));
+  const pairing = await service.createPairing({ deviceId: 'android-a', deviceName: 'Pixel', appVersion: '1', platform: 'android' });
+  assert.equal(pairing.platform, 'android');
+  assert.equal((await service.findPairing(pairing.userCode))?.platform, 'android');
+  assert.deepEqual(await service.exchangePairing(pairing.pairingId, pairing.deviceCode), { status: 'authorization_pending' });
+  await service.approvePairing(pairing.userCode, 'user@example.com');
+  const issued = await service.exchangePairing(pairing.pairingId, pairing.deviceCode);
+  assert.equal(issued.status, 'issued');
+  if (issued.status !== 'issued') throw new Error('Android credential not issued');
+  const authorization = await service.validateCredential(`Bearer ${issued.credential}`);
+  assert.equal(authorization.ok && authorization.platform, 'android');
+  assert.equal(authorization.ok && authorization.deviceName, 'Pixel');
+});
+
 function makeService(store: MemoryClientAuthStore, now: Date): ClientAuthService {
   return new ClientAuthService(
     store,
@@ -140,6 +155,10 @@ class MemoryClientAuthStore implements ClientAuthStore {
     if (pairing.status === 'denied') return 'denied';
     if (pairing.status === 'consumed') return 'consumed';
     credential.deviceId = pairing.deviceId;
+    if (pairing.platform === 'android') {
+      credential.platform = pairing.platform;
+      credential.deviceName = pairing.deviceName;
+    }
     credential.approvedBy = pairing.approvedBy!;
     this.credentials.push(credential);
     pairing.status = 'consumed';

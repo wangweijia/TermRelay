@@ -47,6 +47,7 @@ function accessUser(email: string | undefined): string {
 }
 
 interface PairingSummary {
+  platform?: 'android';
   deviceId: string;
   deviceName: string;
   appVersion: string;
@@ -60,6 +61,7 @@ function summarize(pairing: ClientPairingRecord): PairingSummary {
     deviceId: pairing.deviceId,
     deviceName: pairing.deviceName,
     appVersion: pairing.appVersion,
+    ...(pairing.platform === 'android' ? { platform: pairing.platform } : {}),
     status: pairing.status,
     createdAt: pairing.createdAt.toISOString(),
     expiresAt: pairing.expiresAt.toISOString(),

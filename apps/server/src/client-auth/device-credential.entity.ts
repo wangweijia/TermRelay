@@ -8,6 +8,12 @@ export class DeviceCredentialEntity {
   @Column({ name: 'device_id', type: 'varchar', length: 128 })
   deviceId!: string;
 
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  platform?: 'android';
+
+  @Column({ name: 'device_name', type: 'varchar', length: 128, nullable: true })
+  deviceName?: string;
+
   @Column({ name: 'secret_hash', type: 'char', length: 64 })
   secretHash!: string;
 

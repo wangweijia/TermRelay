@@ -72,6 +72,10 @@ export class ClientAuthRepository implements ClientAuthStore {
       if (pairing.status !== 'approved') return pairing.status;
 
       credential.deviceId = pairing.deviceId;
+      if (pairing.platform === 'android') {
+        credential.platform = pairing.platform;
+        credential.deviceName = pairing.deviceName;
+      }
       credential.approvedBy = pairing.approvedBy!;
       await manager.getRepository(DeviceCredentialEntity).insert(credential);
       pairing.status = 'consumed';

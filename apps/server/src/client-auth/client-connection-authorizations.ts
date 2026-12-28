@@ -5,6 +5,8 @@ export interface ClientConnectionAuthorization {
   credentialId: string;
   deviceId: string;
   expiresAt: Date | null;
+  platform?: 'android';
+  deviceName?: string;
 }
 
 @Injectable()

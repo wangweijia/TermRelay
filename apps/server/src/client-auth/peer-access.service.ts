@@ -9,7 +9,7 @@ import type { ControllerAuthorization } from './controller-auth.service';
 import { ClientAuthRateLimiter } from './client-auth-rate-limiter';
 import type { ClientConnectionAuthorization } from './client-connection-authorizations';
 
-type PeerKind = 'mac' | 'cardputer';
+type PeerKind = 'mac' | 'cardputer' | 'android';
 type PeerIdentity = ClientConnectionAuthorization | ControllerAuthorization;
 interface Endpoint {
   socket: WebSocket;
@@ -49,7 +49,10 @@ export class PeerAccessService {
     payload: PeerEnrollPayload, messageId: string): Promise<void> {
     validateEnrollment(payload);
     const record = await this.publicEndpoint(identity.credentialId, 'mac');
-    this.register({ socket, id: identity.deviceId, name, kind: 'mac', owner: record.owner,
+    if (identity.platform === 'android' && (payload.hostingEnabled || payload.workspaces.length)) {
+      throw new BadRequestException('A controller cannot publish workspaces.');
+    }
+    this.register({ socket, id: identity.deviceId, name, kind: identity.platform ?? 'mac', owner: record.owner,
       publicKey: payload.publicKey, workspaces: payload.hostingEnabled ? payload.workspaces : [] }, messageId);
   }
 
@@ -114,7 +117,7 @@ export class PeerAccessService {
 
   private isLive(endpoint: Endpoint): boolean {
     return endpoint.socket.readyState === endpoint.socket.OPEN
-      && (endpoint.kind === 'cardputer' || this.devices.isRegisteredClient(endpoint.socket, endpoint.id));
+      && (endpoint.kind !== 'mac' || this.devices.isRegisteredClient(endpoint.socket, endpoint.id));
   }
 
   private requireEndpoint(socket: WebSocket, id: string): Endpoint {
@@ -186,7 +189,7 @@ export class PeerAccessService {
     const { socket } = endpoint;
     if (socket.readyState !== socket.OPEN || socket.bufferedAmount > 1_000_000) return false;
     const frame = { protocolVersion: '2', type, deviceId: endpoint.id, payload, messageId: randomUUID(), sentAt: new Date().toISOString() };
-    socket.send(JSON.stringify(endpoint.kind === 'mac' ? { event: 'message', data: frame } : frame));
+    socket.send(JSON.stringify(endpoint.kind === 'cardputer' ? frame : { event: 'message', data: frame }));
     return true;
   }
 }
@@ -207,6 +210,7 @@ function canDiscover(controller: Endpoint, host: Endpoint): boolean {
   if (controller.kind === 'cardputer') {
     return (host.owner === null || host.owner === controller.owner) && controller.deviceIds?.includes(host.id) === true;
   }
+  if (controller.kind === 'android') return host.owner === null || host.owner === controller.owner;
   return true;
 }
 

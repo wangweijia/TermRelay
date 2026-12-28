@@ -105,7 +105,7 @@ Mac 查看 Copilot 历史时每次读取最多 20 条消息，项目调用历史
 
 - [服务端部署](docs/SERVER_RELEASE.md) · [公网访问配置](docs/CLOUDFLARE_ACCESS.md) · [Mac 公网配对](docs/CLOUDFLARE_MAC_CLIENT_AUTH.md)
 - [Linux 安装与使用](apps/linux/README.md)
-- [Android 原生远程工作台：开发与验收规格](docs/ANDROID_APP_DESIGN.md)（设计阶段）
+- [Android 开发与真机调试](apps/android/README.md) · [Android 开发与验收规格](docs/ANDROID_APP_DESIGN.md)（公网 P2P ACP 预览）
 - [Cardputer Zero 开发与调试](apps/cardputerzero/README.md)：本机执行 `pnpm cardputerzero:build`，掌机运行验证。
 - [让其他程序调用电脑上的 AI 助手](docs/AI_SERVICE_SETUP.md)
 - [开发环境](docs/ENVIRONMENTS.md) · [项目架构](docs/ARCHITECTURE.md)

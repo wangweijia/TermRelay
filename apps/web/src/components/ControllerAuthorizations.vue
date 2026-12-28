@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
+defineProps<{ publicCount: number; publicLoading: boolean }>();
+const emit = defineEmits<{ refreshPublic: [] }>();
 
 interface Pairing { id: string; installationId: string; deviceName: string; appVersion: string; createdAt: string }
 interface Credential { id: string; installationId: string; deviceName: string; deviceIds: string[]; approvedBy: string; lastUsedAt: string | null; revokedAt: string | null; expiresAt: null }
@@ -65,20 +67,21 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearIn
 
 <template>
   <section class="controller-access" aria-labelledby="controller-title">
-    <header><h2 id="controller-title">掌机授权 <small>{{ active.length }}</small></h2><button type="button" title="刷新掌机授权" aria-label="刷新掌机授权" :disabled="loading || busy" @click="refresh">↻</button></header>
+    <header><h2 id="controller-title">设备管理</h2><button type="button" aria-label="刷新设备" :disabled="loading || busy || publicLoading" @click="emit('refreshPublic'); refresh()">刷新</button></header>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <p v-if="loading && !pending.length && !active.length" role="status">读取中…</p>
     <h3>待授权 <small>{{ pending.length }}</small></h3>
-    <p v-if="!pending.length">暂无待授权掌机</p>
+    <p v-if="!pending.length && !loading && !error">暂无待处理的掌机配对。Mac 和 Android 在配对码页面确认。</p>
     <article v-for="item in pending" :key="item.id">
       <div class="identity"><strong>{{ item.deviceName }}</strong><small>版本 {{ item.appVersion }} · {{ new Date(item.createdAt).toLocaleString() }}</small><code>{{ item.installationId }}</code></div>
       <fieldset :disabled="busy || loading"><legend>允许访问的设备</legend><p v-if="!devices.length">暂无设备</p><label v-for="device in devices" :key="device.id"><input v-model="selected[item.id]" type="checkbox" :value="device.id"><span>{{ device.name }} <small>{{ device.status }}</small><code>{{ device.id }}</code></span></label></fieldset>
       <footer><button type="button" :disabled="busy || loading" @click="decide(item, 'deny')">拒绝</button><button type="button" class="approve" :disabled="busy || loading || !selected[item.id]?.length" @click="decide(item, 'approve')">授权</button></footer>
     </article>
-    <h3>已授权掌机 <small>{{ active.length }}</small></h3>
-    <p v-if="!active.length">暂无已授权掌机</p>
+    <h3>已授权设备 <small>{{ active.length + publicCount }}</small></h3>
+    <slot />
+    <p v-if="!active.length && !publicCount && !publicLoading && !loading && !error">暂无已授权设备。</p>
     <article v-for="item in active" :key="item.id">
-      <div class="identity"><strong>{{ item.deviceName }}</strong><small>永久有效 · {{ item.approvedBy }}</small><small>最近连接：{{ item.lastUsedAt ? new Date(item.lastUsedAt).toLocaleString() : '尚未连接' }}</small><code>{{ item.installationId }}</code></div>
+      <div class="identity"><strong>{{ item.deviceName }}</strong><small>掌机 · 永久有效 · {{ item.approvedBy }}</small><small>最近连接：{{ item.lastUsedAt ? new Date(item.lastUsedAt).toLocaleString() : '尚未连接' }}</small><code>{{ item.installationId }}</code></div>
       <ul><li v-for="id in item.deviceIds" :key="id">{{ devices.find(device => device.id === id)?.name ?? id }}</li></ul>
       <footer><button type="button" class="danger" :disabled="busy || loading" @click="revoke(item)">删除授权</button></footer>
     </article>
@@ -86,7 +89,7 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearIn
 </template>
 
 <style scoped>
-.controller-access { grid-column: 1 / -1; min-width: 0; border-top: 1px solid #344251; padding: 22px 0; color: #c4cfda; }
+.controller-access { min-width: 0; color: #c4cfda; }
 header, footer { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 h2 { font-size: 15px; margin: 0; } h3 { font-size: 13px; margin: 22px 0 12px; }
 small, p { color: #91a0ae; font-size: 12px; } small { font-weight: normal; }

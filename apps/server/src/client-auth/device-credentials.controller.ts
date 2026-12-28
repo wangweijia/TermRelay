@@ -3,6 +3,8 @@ import type { DeviceCredentialRecord } from './client-auth.service';
 import { DeviceCredentialsService } from './device-credentials.service';
 
 interface CredentialSummary {
+  platform?: 'android';
+  deviceName?: string;
   id: string;
   deviceId: string;
   approvedBy: string;
@@ -35,6 +37,7 @@ function summarize(credential: DeviceCredentialRecord): CredentialSummary {
   return {
     id: credential.id,
     deviceId: credential.deviceId,
+    ...(credential.platform === 'android' ? { platform: credential.platform, deviceName: credential.deviceName } : {}),
     approvedBy: credential.approvedBy,
     createdAt: credential.createdAt.toISOString(),
     expiresAt: credential.expiresAt?.toISOString() ?? null,

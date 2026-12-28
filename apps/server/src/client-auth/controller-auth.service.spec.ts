@@ -109,7 +109,8 @@ test('cancelled, denied, expired and wrong-secret pairings cannot issue credenti
   }
 });
 
-async function serverFixture(macAuthorization?: { credentialId: string; deviceId: string }) {
+async function serverFixture(macAuthorization?: { credentialId: string; deviceId: string },
+  androidAuthorization?: { credentialId: string; deviceId: string; owner: string }) {
   const { service, store } = fixture();
   @Module({
     controllers: [ClientPairingsController, ControllerManagementController],
@@ -118,13 +119,18 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
       { provide: ClientAuthService, useValue: {
         createPairing: async () => ({ deviceCode: 'legacy-private', userCode: 'ABCD-EFGH', verificationURL: 'https://example.com/client/authorize' }),
         exchangePairing: async () => ({ status: 'authorization_pending' }),
-        validateCredential: async (header: string) => header === 'Bearer test-mac' && macAuthorization
-          ? { ok: true, ...macAuthorization, expiresAt: null }
-          : { ok: false, reason: 'invalid' },
+        validateCredential: async (header: string) => {
+          if (header === 'Bearer test-mac' && macAuthorization) return { ok: true, ...macAuthorization, expiresAt: null };
+          if (header === 'Bearer test-android' && androidAuthorization) {
+            return { ok: true, ...androidAuthorization, expiresAt: null, platform: 'android', deviceName: 'Android' };
+          }
+          return { ok: false, reason: 'invalid' };
+        },
       } },
       ClientAuthRateLimiter, ClientConnectionAuthorizations, DeviceConnectionRegistry, ProtocolValidator,
       { provide: DataSource, useValue: { query: async (_sql: string, [id]: [string]) => {
         if (id === macAuthorization?.credentialId) return [{ owner: 'mac-owner' }];
+        if (id === androidAuthorization?.credentialId) return [{ owner: androidAuthorization!.owner }];
         const credential = await store.findCredential(id);
         return credential ? [{ owner: credential.approvedBy, name: credential.deviceName }] : [];
       } } },
@@ -151,6 +157,52 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
   };
   return { app, origin, request, service, store, registry: app.get(DeviceConnectionRegistry) };
 }
+
+test('public Android sockets may discover and signal to a host but cannot register or publish workspaces', { timeout: 10_000 }, async () => {
+  const android = { deviceId: randomUUID(), credentialId: randomUUID(), owner: 'mac-owner' };
+  const mac = { deviceId: randomUUID(), credentialId: randomUUID() };
+  const { app, origin, registry } = await serverFixture(mac, android);
+  const url = origin.replace('http:', 'ws:');
+  const sockets: WebSocket[] = [];
+  function connect(credential: string, deviceId: string, path = '/ws/client-public') {
+    const socket = new WebSocket(url + path, { headers: { Authorization: `Bearer ${credential}` } });
+    sockets.push(socket);
+    const receive = async () => JSON.parse(String((await once(socket, 'message'))[0])).data;
+    const send = (type: string, payload: object) => socket.send(JSON.stringify({ event: 'message', data: {
+      type, payload, deviceId, protocolVersion: '2', messageId: randomUUID(), sentAt: new Date().toISOString(),
+    } }));
+    return { socket, send, receive, async exchange(type: string, payload: object) { const result = receive(); send(type, payload); return result; } };
+  }
+  const workspace = { id: 'workspace-' + randomUUID(), name: 'Project' };
+  const registration = { name: 'Mac', appVersion: '1', platform: 'macOS', tools: ['codex'] };
+  const keys = generateKeyPairSync('ed25519');
+  const key = keys.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+  try {
+    const host = connect('test-mac', mac.deviceId);
+    await once(host.socket, 'open');
+    assert.equal((await host.exchange('device.register', registration)).type, 'device.registered');
+    assert.equal((await host.exchange('peer.enroll', { publicKey: key, hostingEnabled: true, workspaces: [workspace] })).type, 'peer.authorizations');
+    const privateAndroid = connect('test-android', android.deviceId, '/ws/client');
+    assert.match(String((await once(privateAndroid.socket, 'error'))[0]), /401/);
+    const client = connect('test-android', android.deviceId);
+    await once(client.socket, 'open');
+    const hostUpdate = host.receive();
+    assert.equal((await client.exchange('peer.enroll', { publicKey: key, hostingEnabled: true, workspaces: [workspace] })).type, 'protocol.error');
+    const [grant] = (await client.exchange('peer.enroll', { publicKey: key, workspaces: [] })).payload.grants;
+    assert.equal(grant.host.id, mac.deviceId);
+    assert.equal(grant.controller.id, android.deviceId);
+    await hostUpdate;
+    const offer = { grantId: grant.id, connectionId: randomUUID(), kind: 'offer' as const, issuedAt: Date.now(), sdp: 'v=0' };
+    const forwarded = host.receive();
+    client.send('peer.signal', { ...offer, signature: sign(null, signalBytes(offer), keys.privateKey).toString('base64') });
+    assert.equal((await forwarded).payload.connectionId, offer.connectionId);
+    assert.equal((await client.exchange('device.register', registration)).type, 'protocol.error');
+    assert.deepEqual(registry.listDevices().map(device => device.deviceId), [mac.deviceId]);
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await app.close();
+  }
+});
 
 test('the private WebSocket rejects credentialless peer enrollment through a proxy', { timeout: 10_000 }, async () => {
   const deviceId = randomUUID();

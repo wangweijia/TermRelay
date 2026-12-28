@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">TermRelay</string>
+    <string name="onboarding_title">配置远程工作台</string>
+    <string name="onboarding_description">用手机接管你的开发环境。智能体和终端始终运行在远端设备上。</string>
+    <string name="connection_settings">连接配置</string>
+    <string name="device_name">设备名称</string>
+    <string name="server_address">服务器地址</string>
+    <string name="save_settings">保存配置</string>
+    <string name="settings_saved">配置已保存在本机。</string>
+    <string name="validation_name">请输入设备名称。</string>
+    <string name="validation_address">请输入有效的 ws:// 或 wss:// 地址，地址不能含有凭据或片段。</string>
+    <string name="settings_load_error">无法读取已保存的配置。</string>
+    <string name="settings_save_error">保存配置失败，请重试。</string>
+    <string name="retry">重试</string>
+    <string name="open_workbench">打开远程工作台</string>
+    <string name="connection_scope">此预览版支持公网 WSS 配对和远程 ACP 会话。</string>
+</resources>

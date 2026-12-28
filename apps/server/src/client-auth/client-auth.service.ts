@@ -13,6 +13,7 @@ export interface ClientPairingRecord {
   deviceId: string;
   deviceName: string;
   appVersion: string;
+  platform?: 'android';
   deviceCodeHash: string;
   userCodeHash: string;
   status: ClientPairingStatus;
@@ -26,6 +27,8 @@ export interface ClientPairingRecord {
 export interface DeviceCredentialRecord {
   id: string;
   deviceId: string;
+  platform?: 'android';
+  deviceName?: string;
   secretHash: string;
   approvedBy: string;
   createdAt: Date;
@@ -52,6 +55,7 @@ export interface ClientAuthStore {
 }
 
 export interface CreatedClientPairing {
+  platform?: 'android';
   pairingId: string;
   deviceCode: string;
   userCode: string;
@@ -65,7 +69,7 @@ export type PairingExchangeResult =
   | { status: 'authorization_pending' | 'access_denied' | 'expired_token' | 'invalid_request' };
 
 export type CredentialValidationResult =
-  | { ok: true; credentialId: string; deviceId: string; expiresAt: Date | null }
+  | { ok: true; credentialId: string; deviceId: string; expiresAt: Date | null; platform?: 'android'; deviceName?: string }
   | { ok: false; reason: 'missing' | 'malformed' | 'unknown' | 'revoked' | 'expired' | 'mismatch' };
 
 export interface ClientAuthOptions {
@@ -103,6 +107,7 @@ export class ClientAuthService {
     deviceId: string;
     deviceName: string;
     appVersion: string;
+    platform?: 'android';
   }): Promise<CreatedClientPairing> {
     const createdAt = this.now();
     const pairingId = randomUUID();
@@ -113,6 +118,7 @@ export class ClientAuthService {
       deviceId: input.deviceId,
       deviceName: input.deviceName,
       appVersion: input.appVersion,
+      ...(input.platform ? { platform: input.platform } : {}),
       deviceCodeHash: digest(deviceCode),
       userCodeHash: digest(normalizeUserCode(userCode)),
       status: 'pending',
@@ -131,6 +137,7 @@ export class ClientAuthService {
       verificationURL: verificationURL.toString(),
       expiresIn: Math.floor(this.pairingLifetimeMs / 1_000),
       pollInterval: this.pollIntervalSeconds,
+      ...(input.platform ? { platform: input.platform } : {}),
     };
   }
 
@@ -207,6 +214,7 @@ export class ClientAuthService {
       credentialId: record.id,
       deviceId: record.deviceId,
       expiresAt: record.expiresAt,
+      ...(record.platform === 'android' ? { platform: record.platform, deviceName: record.deviceName } : {}),
     };
   }
 

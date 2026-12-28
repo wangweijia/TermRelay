@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">TermRelay</string>
+    <string name="onboarding_title">Set up your controller</string>
+    <string name="onboarding_description">Connect to your development workspace from your phone. Agents and terminals run on the remote device.</string>
+    <string name="connection_settings">Connection settings</string>
+    <string name="device_name">Device name</string>
+    <string name="server_address">Server address</string>
+    <string name="save_settings">Save settings</string>
+    <string name="settings_saved">Settings saved on this device.</string>
+    <string name="validation_name">Enter a device name.</string>
+    <string name="validation_address">Enter a valid ws:// or wss:// address without credentials or a fragment.</string>
+    <string name="settings_load_error">Could not load the saved settings.</string>
+    <string name="settings_save_error">Could not save your settings. Try again.</string>
+    <string name="retry">Retry</string>
+    <string name="open_workbench">Open remote workbench</string>
+    <string name="connection_scope">This preview supports public WSS pairing and remote ACP conversations.</string>
+</resources>

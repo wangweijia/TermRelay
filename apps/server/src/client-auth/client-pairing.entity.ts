@@ -15,6 +15,9 @@ export class ClientPairingEntity {
   @Column({ name: 'app_version', type: 'varchar', length: 64 })
   appVersion!: string;
 
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  platform?: 'android';
+
   @Column({ name: 'device_code_hash', type: 'char', length: 64 })
   deviceCodeHash!: string;
 

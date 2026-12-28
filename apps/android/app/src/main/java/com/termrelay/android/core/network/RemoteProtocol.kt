@@ -1,0 +1,152 @@
+package com.termrelay.android.core.network
+
+import java.io.IOException
+import java.net.URI
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+
+internal fun json(vararg entries: Pair<String, Any>): JSONObject = JSONObject(mapOf(*entries))
+internal fun uuid() = UUID.randomUUID().toString()
+
+internal data class Pairing(val id: String, val code: String, val userCode: String, val verification: URI,
+                            val expiresIn: Int, val pollInterval: Int)
+
+internal class RemoteFailure(message: String) : IOException(message)
+internal class AuthorizationLost : IOException()
+
+internal class RemoteProtocol(private val address: String) {
+    private val base = URI(address)
+
+    init {
+        if (!base.scheme.equals("wss", ignoreCase = true)) throw RemoteFailure("HTTPS/WSS is required for public pairing.")
+    }
+
+    suspend fun pair(id: String, name: String, version: String): Pairing {
+        val response = post("/api/client-pairings", json("role" to "controller", "platform" to "android",
+            "deviceId" to id, "deviceName" to name, "appVersion" to version))
+        if (response.optString("platform") != "android") throw RemoteFailure("Server does not support Android controllers.")
+        val verification = URI(response.getString("verificationURL"))
+        if (verification.scheme != "https" || verification.userInfo != null ||
+            !base.host.equals(verification.host, ignoreCase = true) ||
+            effectivePort(verification) != effectivePort(base)) {
+            throw RemoteFailure("Server returned an invalid approval URL.")
+        }
+        return Pairing(response.getString("pairingId"), response.getString("deviceCode"), response.getString("userCode"),
+            verification, response.getInt("expiresIn").coerceIn(1, 600), response.getInt("pollInterval").coerceIn(1, 30))
+    }
+
+    suspend fun exchange(pairing: Pairing): String? {
+        val response = post("/api/client-pairings/token", json("pairingId" to pairing.id, "deviceCode" to pairing.code))
+        return when (response.getString("status")) {
+            "authorization_pending" -> null
+            "issued" -> response.getString("credential")
+            "access_denied" -> throw RemoteFailure("Pairing was declined.")
+            "expired_token" -> throw RemoteFailure("Pairing expired.")
+            else -> throw RemoteFailure("Pairing is no longer valid. Start again.")
+        }
+    }
+
+    fun signal(id: String, credential: String): SignalConnection {
+        val connection = SignalConnection(id)
+        connection.socket = client.newWebSocket(
+            Request.Builder().url(address).header("Authorization", "Bearer $credential").build(), connection,
+        )
+        return connection
+    }
+
+    private suspend fun post(path: String, body: JSONObject): JSONObject = suspendCancellableCoroutine { continuation ->
+        val url = URI("https", null, base.host, base.port, path, null, null).toASCIIString()
+        val call = client.newCall(Request.Builder().url(url).header("Cache-Control", "no-store")
+            .post(body.toString().toRequestBody(mediaType)).build())
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw RemoteFailure("Server rejected pairing (HTTP ${it.code}).")
+                        val source = it.body?.source() ?: throw RemoteFailure("The server returned no pairing response.")
+                        if (source.request(16_385L)) throw RemoteFailure("The pairing response is too large.")
+                        JSONObject(source.readUtf8())
+                    }
+                }
+                continuation.resumeWith(result)
+            }
+        })
+    }
+
+    private companion object {
+        fun effectivePort(uri: URI): Int = if (uri.port == -1) 443 else uri.port
+
+        val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+            .pingInterval(20, TimeUnit.SECONDS).build()
+        val mediaType = "application/json".toMediaType()
+    }
+}
+
+internal class SignalConnection(private val id: String) : WebSocketListener(), AutoCloseable {
+    lateinit var socket: WebSocket
+    val inbox = Channel<JSONObject>(16)
+
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        if (text.toByteArray().size > 128 * 1024) return fail(webSocket, RemoteFailure("Server frame exceeds limit."))
+        val frame = try { JSONObject(text).getJSONObject("data") } catch (_: org.json.JSONException) {
+            return fail(webSocket, RemoteFailure("Invalid server frame."))
+        }
+        if (frame.optString("type") == "client.authorization-revoked") return fail(webSocket, AuthorizationLost())
+        if (inbox.trySend(frame).isFailure) fail(webSocket, RemoteFailure("Server messages could not be processed."))
+    }
+
+    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        inbox.close(if (response?.code == 401) AuthorizationLost() else t)
+    }
+
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        inbox.close(if (code == 4003) AuthorizationLost() else RemoteFailure("Server connection closed ($code)."))
+        webSocket.close(code, null)
+    }
+
+    fun send(type: String, payload: JSONObject) {
+        val message = json("type" to type, "protocolVersion" to "2", "messageId" to uuid(), "deviceId" to id,
+            "sentAt" to Instant.now().toString(), "payload" to payload)
+        if (!socket.send(json("event" to "message", "data" to message).toString())) throw RemoteFailure("Server connection closed.")
+    }
+
+    suspend fun expect(type: String, deadline: Boolean = true): JSONObject =
+        if (deadline) withTimeout(12_000) { receive(type) } else receive(type)
+
+    private suspend fun receive(type: String): JSONObject {
+        while (true) {
+            val frame = inbox.receive()
+            val actual = frame.getString("type")
+            if (actual == "protocol.error") throw RemoteFailure(frame.getJSONObject("payload").getString("message"))
+            if (actual == type && frame.optString("deviceId") == id) return frame.getJSONObject("payload")
+        }
+    }
+
+    private fun fail(webSocket: WebSocket, reason: Throwable) {
+        inbox.close(reason)
+        webSocket.cancel()
+    }
+
+    override fun close() {
+        inbox.cancel()
+        socket.cancel()
+    }
+}

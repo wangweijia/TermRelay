@@ -14,6 +14,8 @@ export interface AITarget {
 }
 
 export interface ClientCredentialSummary {
+  platform?: 'android';
+  deviceName?: string;
   id: string;
   deviceId: string;
   approvedBy: string;

@@ -45,18 +45,18 @@ async function refreshCredentials() {
     credentials.value = await request<ClientCredentialSummary[]>('/api/client-credentials');
     now.value = Date.now();
   } catch (reason) {
-    credentialsError.value = reason instanceof Error ? reason.message : '读取 Mac 授权失败';
+    credentialsError.value = reason instanceof Error ? reason.message : '读取设备授权失败';
   } finally { credentialsLoading.value = false; }
 }
 async function revokeCredential(credential: ClientCredentialSummary) {
-  if (revokingCredentialId.value || !window.confirm('撤销此 Mac 授权？设备的公网连接将断开，需要重新配对才能连接。')) return;
+  if (revokingCredentialId.value || !window.confirm('撤销此设备授权？设备的公网连接将断开，需要重新配对才能连接。')) return;
   revokingCredentialId.value = credential.id;
   credentialsError.value = '';
   try {
     const updated = await request<ClientCredentialSummary>(`/api/client-credentials/${encodeURIComponent(credential.id)}/revoke`, {});
     credentials.value = credentials.value.map(item => item.id === updated.id ? updated : item);
   } catch (reason) {
-    credentialsError.value = reason instanceof Error ? reason.message : '撤销 Mac 授权失败';
+    credentialsError.value = reason instanceof Error ? reason.message : '撤销设备授权失败';
   } finally { revokingCredentialId.value = undefined; }
 }
 async function refreshNotifications() {
@@ -212,14 +212,15 @@ onBeforeUnmount(() => {
       </article>
     </section>
     <section class="settings-card settings-access">
-      <div class="settings-heading"><div><h2>Mac 授权 <span class="settings-count">{{ visibleCredentials.length }}</span></h2><p>管理允许公网连接的 Mac。</p></div><button :disabled="credentialsLoading || !!revokingCredentialId" @click="refreshCredentials">{{ credentialsLoading ? '读取中…' : '刷新' }}</button></div>
+      <ControllerAuthorizations :public-count="visibleCredentials.length" :public-loading="credentialsLoading"
+        @refresh-public="refreshCredentials">
       <p v-if="credentialsError" class="settings-error" role="alert">{{ credentialsError }}</p>
       <p v-else-if="credentialsLoading && !credentials.length" class="settings-empty" role="status">正在读取授权…</p>
-      <p v-else-if="!visibleCredentials.length" class="settings-empty">暂无有效公网授权。局域网直连不需要配对。</p>
       <article v-for="credential in visibleCredentials" :key="credential.id" class="settings-key">
-        <div><strong>{{ targets.find(target => target.deviceId === credential.deviceId)?.name || credential.deviceId }}</strong><small>{{ credential.approvedBy }} · 最近连接：{{ displayDate(credential.lastUsedAt) }}</small><small v-if="credential.expiresAt">到期：{{ displayDate(credential.expiresAt) }}</small><details><summary>设备 ID</summary><code>{{ credential.deviceId }}</code></details></div>
+        <div><strong>{{ credential.deviceName || targets.find(target => target.deviceId === credential.deviceId)?.name || credential.deviceId }}</strong><small>{{ credential.platform === 'android' ? 'Android · 控制端' : 'Mac / Linux' }} · {{ credential.approvedBy }} · 最近连接：{{ displayDate(credential.lastUsedAt) }}</small><small v-if="credential.expiresAt">到期：{{ displayDate(credential.expiresAt) }}</small><details><summary>设备 ID</summary><code>{{ credential.deviceId }}</code></details></div>
         <button class="danger" :disabled="credentialsLoading || !!revokingCredentialId" @click="revokeCredential(credential)">{{ revokingCredentialId === credential.id ? '撤销中…' : '撤销' }}</button>
       </article>
+      </ControllerAuthorizations>
     </section>
     <section class="settings-card settings-notifications">
       <div class="settings-heading"><div><h2>审批通知</h2><p>需要人工审批时推送到手机。</p></div><button :disabled="notificationsLoading || notificationBusy" @click="refreshNotifications">{{ notificationsLoading ? '读取中…' : '刷新' }}</button></div>
@@ -227,7 +228,6 @@ onBeforeUnmount(() => {
       <p v-if="notificationsLoading && !notifications" class="settings-empty" role="status">正在读取通知配置…</p>
       <div v-if="notifications" class="notification-setting"><div><strong>{{ !notifications.configured ? '服务未配置' : notifications.enabled ? '已开启' : '已关闭' }}</strong><small v-if="!notifications.configured">请在 Server 环境中配置 Bark 服务。</small></div><button role="switch" :aria-checked="notifications.enabled" aria-label="审批通知" :disabled="notificationsLoading || notificationBusy || (!notifications.configured && !notifications.enabled)" @click="toggleNotifications">{{ notificationBusy ? '保存中…' : notifications.enabled ? '关闭通知' : '开启通知' }}</button></div>
     </section>
-    <ControllerAuthorizations />
     </div>
   </main>
 </template>
