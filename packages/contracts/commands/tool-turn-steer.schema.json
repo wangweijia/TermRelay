@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/tool-turn-steer.schema.json",
+  "title": "tool.turn.steer payload",
+  "type": "object",
+  "required": ["turnId", "text"],
+  "properties": {
+    "turnId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "text": { "type": "string", "pattern": "\\S", "maxLength": 65536 }
+  },
+  "additionalProperties": false
+}

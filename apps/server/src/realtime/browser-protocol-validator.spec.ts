@@ -35,6 +35,7 @@ test('accepts structured turn and approval commands with command context', () =>
   const validator = new BrowserProtocolValidator();
   for (const [type, payload] of [
     ['tool.turn.start', { text: 'Inspect the failing tests' }],
+    ['tool.turn.steer', { turnId: 'turn-1', text: 'Only change tests' }],
     ['tool.todo.update', { action: 'add', text: 'Inspect the failing tests' }],
     ['tool.todo.update', { action: 'remove', id: randomUUID() }],
     ['tool.config.set', { id: 'model', value: 'gpt-5.4' }],
@@ -55,6 +56,14 @@ test('rejects unadvertised configuration keys and values before routing', () => 
     assert.equal(validator.validate({ ...envelope('tool.config.set', payload), commandId: randomUUID() }).ok, false);
   }
   assert.equal(validator.validate(envelope('tool.config.set', { id: 'model', value: 'gpt-5.4' })).ok, false);
+});
+
+test('steering requires nonblank text, an exact turn and no attachments', () => {
+  const validator = new BrowserProtocolValidator();
+  for (const payload of [{ text: 'reply' }, { turnId: 'a', text: '  ' },
+    { turnId: 'a', text: 'reply', attachments: [randomUUID()] }]) {
+    assert.equal(validator.validate({ ...envelope('tool.turn.steer', payload), commandId: randomUUID() }).ok, false);
+  }
 });
 
 test('rejects missing sessions, invalid payloads, and unknown messages', () => {

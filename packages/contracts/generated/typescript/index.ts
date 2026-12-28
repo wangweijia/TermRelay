@@ -611,6 +611,9 @@ export const toolEventSchema = {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 256
+              },
+              "supportsSteering": {
+                "type": "boolean"
               }
             },
             "additionalProperties": false
@@ -1858,6 +1861,7 @@ export interface WorkspaceGitResultPayload {
   snapshot?: WorkspaceGitSnapshot; diff?: string;
 }
 
+export interface ToolTurnSteerPayload { turnId: string; text: string; }
 export type ToolTodoUpdatePayload =
   | { action: 'add'; text: string }
   | { action: 'remove'; id: string };
@@ -1903,6 +1907,30 @@ export interface FilePreviewResultPayload {
   name?: string;
   content?: string;
 }
+
+export const toolTurnSteerSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/tool-turn-steer.schema.json",
+  "title": "tool.turn.steer payload",
+  "type": "object",
+  "required": [
+    "turnId",
+    "text"
+  ],
+  "properties": {
+    "turnId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 65536
+    }
+  },
+  "additionalProperties": false
+} as const;
 
 export const toolTodoUpdateSchema = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",

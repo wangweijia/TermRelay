@@ -437,7 +437,7 @@ final class PeerWorkbench: ObservableObject {
             switch acknowledgement.status {
             case "completed":
                 let key = DraftKey(grantID: pending.grantID, sessionID: request.sessionId)
-                if ["turn.start", "todo.add"].contains(request.type), request.text == drafts.text[key] { drafts.text[key] = nil }
+                if ["turn.start", "turn.steer", "todo.add"].contains(request.type), request.text == drafts.text[key] { drafts.text[key] = nil }
                 if let ids = request.attachmentIDs {
                     attachmentDrafts[key]?.removeAll { ids.contains($0.id) }
                     Task { [attachmentCacheID] in

@@ -76,7 +76,8 @@ export class CommandRelayService implements OnModuleDestroy {
         detail: `Session is ${session.status} and cannot accept commands.`,
       };
     }
-    if (session.origin === 'external' && ['tool.turn.start', 'tool.config.set', 'tool.todo.update'].includes(envelope.type)) {
+    const turnInput = envelope.type === 'tool.turn.start' || envelope.type === 'tool.turn.steer';
+    if (session.origin === 'external' && (turnInput || ['tool.config.set', 'tool.todo.update'].includes(envelope.type))) {
       return {ok:false,code:'conflict',detail:'External turns and configuration are controlled by the project AI API.'};
     }
     if (envelope.type === 'tool.todo.update' && !session.todo) {
@@ -111,7 +112,7 @@ export class CommandRelayService implements OnModuleDestroy {
     }
 
     const addingTodo = envelope.type === 'tool.todo.update' && (envelope.payload as { action: string }).action === 'add';
-    if (envelope.type === 'tool.turn.start' || addingTodo) {
+    if (turnInput || addingTodo) {
       try {
         if (!(await this.sessions.markUserMessageIntent(envelope.deviceId, sessionId))) {
           return {
@@ -126,7 +127,7 @@ export class CommandRelayService implements OnModuleDestroy {
       }
     }
 
-    if (envelope.type === 'tool.turn.start' || envelope.type === 'tool.todo.update' || policy?.persist) {
+    if (turnInput || envelope.type === 'tool.todo.update' || policy?.persist) {
       try {
         if (!(await this.turns.reserve(envelope))) return { ok: false, code: 'conflict', detail: 'Command ID was already submitted.' };
       } catch {

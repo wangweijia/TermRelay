@@ -336,6 +336,17 @@ final class RemoteClientTests: XCTestCase {
         XCTAssertNil(result)
     }
 
+    func testOnlySteerableTurnsAdvertiseReplies() {
+        var event = ToolEvent(sessionID: UUID(), sequence: 1, occurredAt: Date(),
+                              correlation: AgentCorrelation(turnID: "a", itemID: nil, approvalID: nil),
+                              payload: .turnStarted(turnID: "a"))
+        XCTAssertNil(RelayToolEvent(event).data["supportsSteering"])
+        event.supportsSteering = true
+        guard case .bool(true) = RelayToolEvent(event).data["supportsSteering"] else {
+            return XCTFail("Missing reply capability")
+        }
+    }
+
     func testDecodesStructuredTurnAndApprovalCommands() async {
         let client = RemoteClient(
             deviceID: UUID(),
@@ -362,6 +373,17 @@ final class RemoteClientTests: XCTestCase {
             return XCTFail("Expected structured turn command")
         }
         XCTAssertEqual(text, "fix the tests")
+
+        let reply = await client.decodeCommand(envelope(
+            type: "tool.turn.steer", payload: .object(["turnId": .string("a"), "text": .string("only tests")])
+        ))
+        guard case .steerTurn(_, sessionID, "only tests", "a") = reply else {
+            return XCTFail("Expected reply bound to the current turn")
+        }
+        let unbound = await client.decodeCommand(envelope(
+            type: "tool.turn.steer", payload: .object(["text": .string("only tests")])
+        ))
+        XCTAssertNil(unbound)
 
         let approval = await client.decodeCommand(envelope(
             type: "tool.approval.resolve",

@@ -104,15 +104,17 @@ test('accepted turn boundaries return the session activity at their committed se
   const store = new MemorySessions([session('working', 'acp')]);
   const context = { occurredAt: new Date().toISOString(), correlation: { turnId: 'turn' } };
   const started = await store.repository.appendToolEvent('device-a', 'working', 1, {
-    ...context, kind: 'turn.started', data: { turnId: 'turn' },
+    ...context, kind: 'turn.started', data: { turnId: 'turn', supportsSteering: true },
   });
   assert.equal(started.status === 'accepted' && started.session?.turnActive, true);
+  assert.equal(started.status === 'accepted' && started.session?.replyTurnId, 'turn');
   assert.equal(started.status === 'accepted' && started.session?.stateVersion, 1);
 
   const finished = await store.repository.appendToolEvent('device-a', 'working', 2, {
     ...context, kind: 'turn.completed', data: { turnId: 'turn', status: 'interrupted' },
   });
   assert.equal(finished.status === 'accepted' && finished.session?.turnActive, false);
+  assert.equal(finished.status === 'accepted' && finished.session?.replyTurnId, undefined);
   assert.equal(finished.status === 'accepted' && finished.session?.stateVersion, 2);
 });
 

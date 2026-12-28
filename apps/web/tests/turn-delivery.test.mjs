@@ -117,6 +117,68 @@ function composer(relay) {
   return { app, state: app._instance.subTree.component.setupState, props };
 }
 
+test('desktop replies bind to the advertised turn, never fall back to todo and keep rejected drafts', async () => {
+  const { relay, sent } = store();
+  const todo = { revision: 1, pending: [] };
+  Object.assign(relay.sessions[0], { todo, stateVersion: 1, turnActive: true, replyTurnId: 'current' });
+  const { app, state, props } = composer(relay);
+  try {
+    Object.assign(props, { todo, sessionTurnActive: true, replyTurnId: 'current',
+      replyToTurn: (...args) => {
+        const receipt = relay.replyToTurn(...args);
+        props.turnReceipts = relay.selectedTurnReceipts;
+        return receipt;
+      } });
+    state.prompt = 'only tests';
+    await nextTick();
+    assert.equal(state.canReply, false);
+    props.desktop = true;
+    await nextTick();
+    state.draftAttachments = [{ metadata: { id: 'file' }, state: 'ready' }];
+    state.reply();
+    assert.equal(sent.length, 0);
+    state.draftAttachments = [];
+    state.reply();
+    state.reply();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].type, 'tool.turn.steer');
+    assert.deepEqual(sent[0].payload, { turnId: 'current', text: 'only tests' });
+    relay.handleSocketMessage({ data: JSON.stringify({ data: { ...sent[0], type: 'command.ack',
+      payload: { commandId: sent[0].commandId, status: 'rejected', errorCode: 'turn_unavailable' } } }) });
+    await nextTick();
+    assert.equal(state.prompt, 'only tests');
+    relay.replaceSession({ ...relay.sessions[0], stateVersion: 2, replyTurnId: 'next' });
+    state.reply();
+    assert.equal(sent.length, 1);
+    state.submitTurn();
+    assert.equal(sent[1].type, 'tool.todo.update');
+  } finally { app.unmount(); }
+});
+
+test('desktop pauses near the bottom, preserves reading on resubscribe and resumes only at the end', async () => {
+  const { app, state, props } = composer(store().relay);
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = () => ({ matches: false });
+  try {
+    props.desktop = true;
+    await nextTick();
+    state.timelineElement = { scrollTop: 570, clientHeight: 400, scrollHeight: 1000 };
+    state.handleTimelineScroll();
+    props.scrollRevision = 1;
+    props.events = [{ type: 'tool.event', seq: 1, payload: { kind: 'turn.started', correlation: {}, data: { turnId: 'a' } } }];
+    await nextTick();
+    await nextTick();
+    assert.equal(state.timelineElement.scrollTop, 570);
+    assert.equal(state.hasNewOutput, true);
+    await state.scrollToLatest(true);
+    assert.equal(state.timelinePinnedToBottom, true);
+    assert.equal(state.hasNewOutput, false);
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    app.unmount();
+  }
+});
+
 test('an obsolete pause snapshot does not occupy an idle composer', async () => {
   const { relay, sent } = store();
   const todo = { revision: 1, pending: [], pauseReason: 'interrupted' };

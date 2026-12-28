@@ -323,6 +323,9 @@ onBeforeUnmount(() => {
                 :configuration="relay.configurationBySession[relay.selectedSession.id]"
                 :configuration-updating="!!relay.pendingConfigurations[relay.selectedSession.id]"
                 :session-turn-active="relay.selectedSession.turnActive"
+                desktop
+                :reply-turn-id="relay.selectedSession.replyTurnId"
+                :reply-to-turn="relay.replyToTurn"
                 :interactive="relay.selectedSessionInteractive"
                 :external="relay.selectedSession.origin === 'external'"
                 :scroll-revision="relay.scrollToLatestRevision"

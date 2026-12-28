@@ -1,4 +1,15 @@
+import type { ToolApprovalResolvePayload } from '@termrelay/contracts';
+
+export type ApprovalDecision = ToolApprovalResolvePayload['decision'];
 export type ApprovalOutcome = 'approved' | 'denied' | 'cancelled' | 'processed';
+
+export const decisionLabels: Record<ApprovalDecision, string> = {
+  allowOnce: '允许一次',
+  allowSession: '本会话允许',
+  allowPolicy: '允许并应用规则',
+  deny: '拒绝',
+  cancel: '取消',
+};
 
 export function approvalPresentation(decision: unknown): { outcome: ApprovalOutcome; label: string; icon: string } {
   switch (decision) {

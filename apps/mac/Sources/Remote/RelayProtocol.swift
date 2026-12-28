@@ -219,6 +219,7 @@ enum RemoteTerminalCommand: Sendable {
     case interrupt(commandId: UUID, sessionId: UUID)
     case stop(commandId: UUID, sessionId: UUID)
     case startTurn(commandId: UUID, sessionId: UUID, text: String, attachments: [String] = [])
+    case steerTurn(commandId: UUID, sessionId: UUID, text: String, turnId: String)
     case updateTodo(commandId: UUID, sessionId: UUID, update: TodoUpdate)
     case setConfiguration(commandId: UUID, sessionId: UUID, id: String, value: String)
     case interruptTurn(commandId: UUID, sessionId: UUID)
@@ -228,7 +229,7 @@ enum RemoteTerminalCommand: Sendable {
     var commandId: UUID {
         switch self {
         case .input(let id, _, _), .resize(let id, _, _, _),
-             .interrupt(let id, _), .stop(let id, _),
+             .interrupt(let id, _), .stop(let id, _), .steerTurn(let id, _, _, _),
              .startTurn(let id, _, _, _), .updateTodo(let id, _, _), .setConfiguration(let id, _, _, _), .interruptTurn(let id, _),
              .resolveApproval(let id, _, _, _, _),
              .resolveUserInput(let id, _, _, _, _): id
@@ -238,7 +239,7 @@ enum RemoteTerminalCommand: Sendable {
     var sessionId: UUID {
         switch self {
         case .input(_, let id, _), .resize(_, let id, _, _),
-             .interrupt(_, let id), .stop(_, let id),
+             .interrupt(_, let id), .stop(_, let id), .steerTurn(_, let id, _, _),
              .startTurn(_, let id, _, _), .updateTodo(_, let id, _), .setConfiguration(_, let id, _, _), .interruptTurn(_, let id),
              .resolveApproval(_, let id, _, _, _),
              .resolveUserInput(_, let id, _, _, _): id

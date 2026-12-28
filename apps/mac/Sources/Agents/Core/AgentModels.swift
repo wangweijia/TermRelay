@@ -226,6 +226,7 @@ struct ToolEvent: Sendable, Equatable {
     let occurredAt: Date
     let correlation: AgentCorrelation
     let payload: ToolEventPayload
+    var supportsSteering = false
 }
 
 enum StructuredSessionState: String, Codable, Sendable {

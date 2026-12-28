@@ -10,6 +10,7 @@ export interface SessionRecord {
   status: 'starting' | 'running' | 'stopping' | 'finished' | 'failed';
   stateVersion: number;
   turnActive?: boolean;
+  replyTurnId?: string;
   autoApproveEnabled: boolean;
   autoApprovePolicy?: number;
   todo?: SessionTodoPayload;

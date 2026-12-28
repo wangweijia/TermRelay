@@ -18,8 +18,9 @@ final class PeerWorkbenchTransportTests: XCTestCase {
         }
         let activity = Array(commands.prefix(10)) + [question] + Array(commands.dropFirst(10))
         let timeline = [prompt, .reasoning(id: "first", text: "Reading the prompt"), reasoning] + activity + [answer]
-        let conversation = PeerConversation(sessionId: UUID(), ready: false, activeTurnId: "turn",
+        var conversation = PeerConversation(sessionId: UUID(), ready: false, activeTurnId: "turn",
                                             timeline: timeline, options: [], includesTimeline: true)
+        conversation.supportsSteering = true
         let snapshot = try XCTUnwrap(conversation.timeline)
         XCTAssertEqual(snapshot.count, 32)
         XCTAssertEqual(snapshot.first, reasoning)
@@ -32,6 +33,8 @@ final class PeerWorkbenchTransportTests: XCTestCase {
         let data = try response.encodeDirectRead(using: encoder)
         XCTAssertLessThanOrEqual(data.count, 64 * 1_024)
         let decoded = try JSONDecoder().decode(PeerReadResponse.self, from: data)
+        XCTAssertEqual(decoded.conversation?.supportsSteering, true)
+        XCTAssertEqual(decoded.conversation?.activeTurnId, "turn")
         let received = try XCTUnwrap(decoded.conversation?.timeline)
         XCTAssertLessThan(received.count, snapshot.count)
         XCTAssertEqual(received.first, reasoning)

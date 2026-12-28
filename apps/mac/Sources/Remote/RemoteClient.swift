@@ -878,6 +878,12 @@ actor RemoteClient {
             return .resize(commandId: commandId, sessionId: sessionId, columns: columns, rows: rows)
         case "session.interrupt": return .interrupt(commandId: commandId, sessionId: sessionId)
         case "session.stop": return .stop(commandId: commandId, sessionId: sessionId)
+        case "tool.turn.steer":
+            guard payload.count == 2, let turnID = payload["turnId"]?.string,
+                  (1...256).contains(turnID.unicodeScalars.count),
+                  let text = payload["text"]?.string, text.unicodeScalars.count <= 65_536,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return .steerTurn(commandId: commandId, sessionId: sessionId, text: text, turnId: turnID)
         case "tool.turn.start":
             guard let text = payload["text"]?.string, text.count <= 65536 else { return nil }
             let attachments = payload["attachments"]?.array?.compactMap(\.string) ?? []
@@ -1258,7 +1264,10 @@ extension RelayToolEvent {
             kind = "warning"
             data = ["code": .string("provider_session_started"), "message": .string(reference.opaqueID)]
         case .turnStarted(let turnID):
-            kind = "turn.started"; data = ["turnId": .string(turnID)]
+            kind = "turn.started"
+            data = event.supportsSteering
+                ? ["turnId": .string(turnID), "supportsSteering": .bool(true)]
+                : ["turnId": .string(turnID)]
     case .userMessage(let messageID, let text, _, let attachments):
             kind = "user.message"
             data = ["messageId": .string(messageID), "text": .string(text)]

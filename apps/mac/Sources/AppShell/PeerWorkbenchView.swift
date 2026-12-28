@@ -201,7 +201,8 @@ struct PeerWorkbenchView: View {
 
     private func conversationView(_ conversation: PeerConversation) -> some View {
         VStack(spacing: 0) {
-            AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running) {
+            AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running,
+                            latestItemID: conversation.timeline?.last?.id ?? conversation.messages.last?.id) {
                 if let timeline = conversation.timeline {
                     ForEach(timeline) { item in
                         AgentTimelineRow(item: item, sessionID: conversation.sessionId, allowsFileLinks: false,
@@ -345,6 +346,15 @@ struct PeerWorkbenchView: View {
                                          commandId: UUID(), value: String(value)))
                         }
                         .disabled(!workbench.canOperate)
+                    }
+                    if conversation.supportsSteering == true, conversation.running, let turnID = conversation.activeTurnId {
+                        let reply = PeerCommandRequest(type: "turn.steer", sessionId: conversation.sessionId,
+                                                       commandId: UUID(), text: workbench.draft, turnId: turnID)
+                        Button { submit(reply) } label: {
+                            Label("回复当前任务", systemImage: "arrowshape.turn.up.left")
+                        }
+                        .disabled(!canSend || !workbench.draftAttachments.isEmpty || !reply.promptFits)
+                        .help("将纯文本直接发给正在运行的任务，不加入待办")
                     }
                 }
                 .controlSize(.small)

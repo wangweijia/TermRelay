@@ -158,6 +158,7 @@ struct PeerConversation: Codable, Sendable {
     let sessionId: UUID
     let ready: Bool
     let activeTurnId: String?
+    var supportsSteering: Bool?
     var state: String? = nil
     private(set) var messages: [Message]
     var todo: SessionTodo?

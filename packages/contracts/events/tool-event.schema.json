@@ -115,7 +115,10 @@
           "data": {
             "type": "object",
             "required": ["turnId"],
-            "properties": { "turnId": { "type": "string", "minLength": 1, "maxLength": 256 } },
+            "properties": {
+              "turnId": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "supportsSteering": { "type": "boolean" }
+            },
             "additionalProperties": false
           }
         }

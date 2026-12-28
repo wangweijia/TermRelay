@@ -170,6 +170,24 @@ class FakeSocket {
   }
 }
 
+test('turn replies retain their target and cannot be replayed after the relay restarts', async () => {
+  const { TurnCommandRepository } = await import('./turn-command.repository');
+  const records = new TurnCommandRepository();
+  const mac = new FakeSocket();
+  const browser = new FakeSocket().asWebSocket();
+  const registry = new FakeRegistry(mac) as unknown as DeviceConnectionRegistry;
+  const sessions = new FakeSessions('acp') as unknown as SessionsService;
+  const command = envelope('tool.turn.steer', randomUUID(), { turnId: 'current', text: 'Only tests' });
+  for (const expected of [true, false]) {
+    const service = new CommandRelayService(registry, sessions, undefined, records);
+    try {
+      assert.equal((await service.route(browser, command)).ok, expected);
+    } finally { service.onModuleDestroy(); }
+  }
+  assert.equal(mac.messages.length, 1);
+  assert.deepEqual(mac.messages[0]?.data.payload, command.payload);
+});
+
 test('late ACK is queryable after timeout and relay restart; the command is never forwarded twice', async context => {
   const { TurnCommandRepository } = await import('./turn-command.repository');
   const { TurnCommandController } = await import('./turn-command.controller');

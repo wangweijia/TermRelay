@@ -323,7 +323,7 @@ actor MacPeerConnection {
                 }
                 response = frame
             } else if let request = try? JSONDecoder().decode(PeerCommandRequest.self, from: data),
-                      ["turn.start", "turn.status", "turn.interrupt", "config.set", "approval.resolve",
+                      ["turn.start", "turn.steer", "turn.status", "turn.interrupt", "config.set", "approval.resolve",
                        "session.create", "session.stop", "session.close", "todo.add", "todo.remove", "terminal.probe",
                        "userInput.resolve", "approval.policy"].contains(request.type) {
                 response = try JSONEncoder().encode(await handle(request, connectionID: id, grantID: grantID, execute: execute))
@@ -407,7 +407,7 @@ actor MacPeerConnection {
                 "peer_invalid_command", "peer_session_unavailable", "todo_waiting", "todo_unavailable", "todo_invalid",
                 "todo_full", "todo_missing", "attachment_busy", "attachment_failed", "image_input_unsupported",
                 "unavailable", "limit", "invalid_subdirectory", "create_folder_failed", "startup_failed",
-                "agent_not_ready", "agent_config_busy", "agent_config_failed",
+                "agent_not_ready", "agent_config_busy", "agent_config_failed", "turn_unavailable",
             ]
             let status = result.succeeded ? "completed"
                 : rejectionCodes.contains(result.errorCode ?? "") ? "rejected" : "unknown"

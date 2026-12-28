@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { NotificationSettings, PendingApprovalRecord } from '../types';
+import { decisionLabels, type ApprovalDecision as Decision } from '../approval-presentation';
 
-type Decision = 'allowOnce' | 'allowSession' | 'allowPolicy' | 'deny' | 'cancel';
 const props = defineProps<{
   approvals: PendingApprovalRecord[];
   settings: NotificationSettings;
@@ -17,7 +17,6 @@ function text(item: PendingApprovalRecord, key: string): string { return typeof 
 function decisions(item: PendingApprovalRecord): Decision[] {
   return Array.isArray(item.request.availableDecisions) ? item.request.availableDecisions as Decision[] : ['allowOnce', 'deny'];
 }
-function label(value: Decision): string { return ({ allowOnce: '允许一次', allowSession: '本会话允许', allowPolicy: '允许并应用规则', deny: '拒绝', cancel: '取消' })[value]; }
 function isResolving(item: PendingApprovalRecord): boolean { return !!props.resolving[item.approvalId]; }
 function handleResolve(item: PendingApprovalRecord, decision: Decision): void {
   if (isResolving(item)) return;
@@ -43,7 +42,7 @@ function handleResolve(item: PendingApprovalRecord, decision: Decision): void {
           <span class="inbox-spinner" /> 正在处理…
         </div>
         <div v-else class="inbox-actions">
-          <button v-for="decision in decisions(item)" :key="decision" type="button" :class="{ approve: decision === 'allowOnce' }" :disabled="!isInteractive(item.sessionId)" @click="handleResolve(item, decision)">{{ label(decision) }}</button>
+          <button v-for="decision in decisions(item)" :key="decision" type="button" :class="{ approve: decision === 'allowOnce' }" :disabled="!isInteractive(item.sessionId)" @click="handleResolve(item, decision)">{{ decisionLabels[decision] }}</button>
         </div>
       </article>
       <div v-if="!approvals.length" key="empty" class="inbox-empty">当前没有待审批任务</div>

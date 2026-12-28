@@ -3,6 +3,7 @@ import { applyTurnAck, applyTurnProtocolError, expireTurnWaits, restoreTurnRecei
 import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
 import { visiblePendingApprovals } from '../approval-inbox';
+import type { ApprovalDecision } from '../approval-presentation';
 import { createUuid } from '../uuid';
 import {
   deleteSessionCache,
@@ -402,7 +403,7 @@ export const useRelayStore = defineStore('relay', {
 
     sendCommandForSession(
       sessionId: string,
-      type: 'terminal.input' | 'terminal.resize' | 'session.interrupt' | 'session.stop' | 'tool.turn.start' | 'tool.todo.update' | 'tool.config.set' | 'tool.turn.interrupt' | 'tool.approval.resolve' | 'tool.user-input.resolve',
+      type: 'terminal.input' | 'terminal.resize' | 'session.interrupt' | 'session.stop' | 'tool.turn.start' | 'tool.turn.steer' | 'tool.todo.update' | 'tool.config.set' | 'tool.turn.interrupt' | 'tool.approval.resolve' | 'tool.user-input.resolve',
       payload: Record<string, unknown>,
     ): string | undefined {
       const session = this.sessions.find((item) => item.id === sessionId);
@@ -427,7 +428,7 @@ export const useRelayStore = defineStore('relay', {
         sentAt: new Date().toISOString(),
         payload,
       };
-      if (type === 'tool.turn.start' || (type === 'tool.todo.update' && payload.action === 'add')) {
+      if (type === 'tool.turn.start' || type === 'tool.turn.steer' || (type === 'tool.todo.update' && payload.action === 'add')) {
         const records = Object.values(this.turnReceipts);
         if (records.length >= MAX_TURN_RECEIPTS) {
           const disposable = records.find(item => item.state === 'confirmed' || item.state === 'not_sent');
@@ -481,6 +482,25 @@ export const useRelayStore = defineStore('relay', {
       const id = useTodo && session.todo && !attachments.length
         ? this.sendCommandForSession(session.id, 'tool.todo.update', { action: 'add', text: trimmed })
         : this.sendCommandForSession(session.id, 'tool.turn.start', { text: trimmed, ...(attachments.length ? { attachments } : {}) });
+      return id ? this.turnReceipts[id] : undefined;
+    },
+
+    replyToTurn(sessionId: string, turnId: string, text: string): TurnReceipt | undefined {
+      const session = this.selectedSession;
+      if (!session || session.id !== sessionId || session.origin === 'external' ||
+          !session.turnActive || !turnId || session.replyTurnId !== turnId) {
+        this.error = '当前任务已结束或暂时无法接收回复。';
+        return undefined;
+      }
+      if (!text.trim() || [...text].length > 65536) {
+        this.error = '回复不能为空或超过 65536 个字符。';
+        return undefined;
+      }
+      if (this.selectedTurnReceipts.some(item => item.state === 'waiting')) {
+        this.error = '请等待上一条消息的发送确认。';
+        return undefined;
+      }
+      const id = this.sendCommandForSession(sessionId, 'tool.turn.steer', { turnId, text });
       return id ? this.turnReceipts[id] : undefined;
     },
 
@@ -543,7 +563,7 @@ export const useRelayStore = defineStore('relay', {
       this.sendCommand('tool.turn.interrupt', {});
     },
 
-    resolveApproval(approvalId: string, turnId: string, decision: 'allowOnce' | 'allowSession' | 'allowPolicy' | 'deny' | 'cancel'): void {
+    resolveApproval(approvalId: string, turnId: string, decision: ApprovalDecision): void {
       this.sendCommand('tool.approval.resolve', { approvalId, turnId, decision });
     },
 
@@ -569,7 +589,7 @@ export const useRelayStore = defineStore('relay', {
       }
     },
 
-    resolveApprovalFromInbox(sessionId: string, approvalId: string, turnId: string, decision: 'allowOnce' | 'allowSession' | 'allowPolicy' | 'deny' | 'cancel'): void {
+    resolveApprovalFromInbox(sessionId: string, approvalId: string, turnId: string, decision: ApprovalDecision): void {
       if (this.resolvingApprovals[approvalId]) return;
       this.resolvingApprovals[approvalId] = true;
       const commandId = this.sendCommandForSession(sessionId, 'tool.approval.resolve', { approvalId, turnId, decision });
@@ -918,6 +938,8 @@ function mergeSessionSnapshot(incoming: SessionRecord, existing?: SessionRecord)
     turnActive: incoming.stateVersion >= existing.stateVersion
       ? incoming.turnActive ?? existing.turnActive
       : existing.turnActive,
+    replyTurnId: incoming.stateVersion >= existing.stateVersion && incoming.turnActive !== undefined
+      ? incoming.replyTurnId : existing.replyTurnId,
     todo: todo && (!incoming.todo || todo.revision > incoming.todo.revision) ? todo : incoming.todo,
   };
 }

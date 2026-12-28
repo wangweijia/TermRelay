@@ -4,9 +4,13 @@ struct AgentTranscript<Rows: View>: View {
     let sessionID: UUID
     var directory: URL? = nil
     let isRunning: Bool
+    var latestItemID: String?
+    var hasNewerPage = false
     var onJumpToEnd: (() -> Void)? = nil
     @ViewBuilder let rows: Rows
     @State private var jumpRequest = 0
+    @State private var atEnd = true
+    @State private var hasNewOutput = false
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -15,12 +19,26 @@ struct AgentTranscript<Rows: View>: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         rows
                         if isRunning { AgentTurnLoadingBubble() }
-                        Color.clear.frame(height: 18).id(sessionID)
+                        Color.clear.frame(height: 18)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding([.horizontal, .top], 18)
+                    .id(sessionID)
+                    .onGeometryChange(for: Bool.self) { content in
+                        guard let visible = content.bounds(of: .scrollView) else { return false }
+                        return content.size.height <= visible.maxY + 1
+                    } action: { visible in
+                        atEnd = visible
+                        if visible && !hasNewerPage { hasNewOutput = false }
+                    }
                 }
                 .environment(\.agentLinkDirectory, directory)
+                .onAppear {
+                    if latestItemID != nil { proxy.scrollTo(sessionID, anchor: .bottom) }
+                }
+                .onChange(of: latestItemID) {
+                    if !atEnd || hasNewerPage { hasNewOutput = true }
+                }
                 .onChange(of: jumpRequest) {
                     // The latest page must be in the view hierarchy before targeting its bottom.
                     proxy.scrollTo(sessionID, anchor: .bottom)
@@ -28,12 +46,15 @@ struct AgentTranscript<Rows: View>: View {
                 Divider()
                 Button {
                     onJumpToEnd?()
+                    hasNewOutput = false
                     jumpRequest += 1
                 } label: {
-                    Label("跳到末尾", systemImage: "arrow.down.to.line")
+                    Label(hasNewOutput ? "有新消息" : "跳到末尾", systemImage: "arrow.down.to.line")
                 }
                 .font(.caption)
                 .controlSize(.small)
+                .disabled(atEnd && !hasNewerPage)
+                .opacity(atEnd && !hasNewerPage ? 0 : 1)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 5)

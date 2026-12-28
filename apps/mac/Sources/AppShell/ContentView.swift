@@ -495,8 +495,6 @@ private struct ApprovalToastCenter: View {
 
 private struct CopilotHistoryView: View {
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var peerWorkbench: PeerWorkbench
-    @State private var showsRemote = false
     let archive: CopilotHistorySession
     var isProject = false
     let resume: () async -> Bool
@@ -638,6 +636,7 @@ struct LocalAgentTranscript: View {
         let laterQuestions = history[end...].filter(\.isPendingQuestion)
         AgentTranscript(
             sessionID: session.id, directory: session.directory, isRunning: isRunning && end == history.count,
+            latestItemID: history.last?.id, hasNewerPage: end < history.count,
             onJumpToEnd: { readingStart = history.suffix(pageSize).first?.id }
         ) {
             if start > 0 {
@@ -1341,8 +1340,6 @@ struct AgentUserInputCard: View {
 
 private struct ActiveSessionView: View {
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var peerWorkbench: PeerWorkbench
-    @State private var showsRemote = false
     @ObservedObject var session: LocalTerminalSession
     let displayName: String
     let isGitOpen: Bool

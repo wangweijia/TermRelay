@@ -109,11 +109,12 @@ final class LocalStructuredAgentSession: ObservableObject, Identifiable {
             self.coordinator = coordinator
             let stream = coordinator.events
             eventTask = Task { [weak self] in
-                for await event in stream {
+                for await var event in stream {
                     guard !Task.isCancelled, let self else { return }
                     if case .approvalRequested(let request) = event.payload,
                        await self.handleAutomaticApproval(request) { continue }
                     guard !Task.isCancelled else { return }
+                    if case .turnStarted = event.payload { event.supportsSteering = self.supportsSteering }
                     self.events.append(event)
                     if self.events.count > Self.eventTrimThreshold {
                         self.events.removeFirst(self.events.count - Self.maximumRetainedEvents)

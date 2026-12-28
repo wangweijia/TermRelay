@@ -52,6 +52,7 @@ const shortcutSchemas = [
   ['shortcutRunInputAckSchema', 'shortcut-run-input-ack'],
 ];
 const filePreviewSchemas = [
+  ['toolTurnSteerSchema', 'commands/tool-turn-steer'],
   ['toolTodoUpdateSchema', 'commands/tool-todo-update'],
   ['sessionTodoSchema', 'events/session-todo'],
   ['controllerConversationSchema', 'commands/controller-conversation'],
@@ -125,6 +126,7 @@ export interface WorkspaceGitResultPayload {
   snapshot?: WorkspaceGitSnapshot; diff?: string;
 }
 
+export interface ToolTurnSteerPayload { turnId: string; text: string; }
 export type ToolTodoUpdatePayload =
   | { action: 'add'; text: string }
   | { action: 'remove'; id: string };

@@ -5,14 +5,13 @@ import { computed, nextTick, onDeactivated, onMounted, onBeforeUnmount, reactive
 import type { SessionEventRecord, ToolEventPayload } from '../types';
 import { localPreviewPath } from '../agent-markdown';
 import AgentMessageText from './AgentMessageText.vue';
-import { approvalPresentation } from '../approval-presentation';
+import { approvalPresentation, decisionLabels, type ApprovalDecision as Decision } from '../approval-presentation';
 import FilePreview from './FilePreview.vue';
 import ChatAttachmentCard from './ChatAttachmentCard.vue';
 import SessionTodo from './SessionTodo.vue';
 import { attachmentAccept, attachmentMetadata, transferAttachment, uploadAttachment } from '../attachments';
 import type { AttachmentMetadata, SessionTodoPayload, ToolTodoUpdatePayload } from '@termrelay/contracts';
 
-type Decision = 'allowOnce' | 'allowSession' | 'allowPolicy' | 'deny' | 'cancel';
 type TimelineItem = { id: string; kind: string; data: Record<string, unknown>; text?: string; resolved?: boolean; decision?: unknown; sourceId?: string; turnId?: string; isStreaming?: boolean };
 type ConfigOption = { id: string; name: string; currentValue: string; choices: { value: string; name: string }[] };
 type SendShortcut = 'commandEnter' | 'controlEnter' | 'optionEnter' | 'shiftEnter';
@@ -35,6 +34,9 @@ const props = withDefaults(defineProps<{
   configuration?: SessionEventRecord;
   configurationUpdating?: boolean;
   sessionTurnActive?: boolean;
+  desktop?: boolean;
+  replyTurnId?: string;
+  replyToTurn?: (sessionId: string, turnId: string, text: string) => TurnReceipt | undefined;
   interactive: boolean;
   sendTurn: (text: string, attachments?: string[], useTodo?: boolean) => TurnReceipt | undefined;
   turnReceipts?: TurnReceipt[];
@@ -192,6 +194,8 @@ let processedEventCount = 0;
 let processedLastSeq: number | undefined;
 let loadingOlderRequested = false;
 let previousTimelineScrollTop = 0;
+const timelinePinnedToBottom = ref(true);
+const hasNewOutput = ref(false);
 
 const virtualizer = useVirtualizer(computed(() => {
   const items = timeline.value;
@@ -202,8 +206,8 @@ const virtualizer = useVirtualizer(computed(() => {
     estimateSize: () => 112,
     overscan: 10,
     anchorTo: 'end',
-    followOnAppend: true,
-    scrollEndThreshold: 80,
+    followOnAppend: !props.desktop,
+    scrollEndThreshold: props.desktop ? (timelinePinnedToBottom.value ? 1 : -1) : 80,
   };
 }));
 
@@ -386,21 +390,32 @@ function itemLabel(kind: string): string {
   if (kind === 'plan.updated') return '执行计划';
   return kind;
 }
-function decisionLabel(value: Decision): string { return ({ allowOnce: '允许一次', allowSession: '本会话允许', allowPolicy: '允许并应用规则', deny: '拒绝', cancel: '取消' })[value]; }
-const queueOccupied = computed(() => turnActive.value || !!(
+const queueOccupied = computed(() => turnActive.value || (props.desktop && props.sessionTurnActive) || !!(
   props.todo?.running || props.todo?.pending.length));
 const canSubmit = computed(() => props.interactive && !sending.value && !uploading.value
   && !props.configurationUpdating
   && (!queueOccupied.value || (!!props.todo && !draftAttachments.value.length))
   && draftAttachments.value.every(item => item.state === 'ready')
   && (!!prompt.value.trim() || !!draftAttachments.value.length));
+const replyTarget = computed(() => props.desktop && props.replyToTurn && props.sessionTurnActive
+  && !props.external && !awaitingHuman.value ? props.replyTurnId : undefined);
+const canReply = computed(() => !!replyTarget.value && props.interactive && !sending.value
+  && !props.configurationUpdating && !draftAttachments.value.length && !!prompt.value.trim());
 function submitTurn(): void {
-  if (!canSubmit.value) return;
+  if (canSubmit.value) submitMessage();
+}
+function reply(): void {
+  const turnId = replyTarget.value;
+  if (canReply.value && turnId) submitMessage(turnId);
+}
+function submitMessage(turnId?: string): void {
   const value = prompt.value.trim();
   if (props.turnReceipts.some(item => item.state === 'unknown') &&
     !window.confirm('此会话有发送结果尚未确认的消息，设备可能已开始执行。仍要发送一条新消息吗？')) return;
   attachmentError.value = '';
-  const receipt = props.sendTurn(value, draftAttachments.value.map(item => item.metadata.id));
+  const receipt = turnId
+    ? props.replyToTurn?.(props.sessionId, turnId, value)
+    : props.sendTurn(value, draftAttachments.value.map(item => item.metadata.id));
   if (receipt) {
     submission.value = { commandId: receipt.commandId, revision: draftRevision };
     for (const item of draftAttachments.value) submittedAttachmentIds.add(item.metadata.id);
@@ -440,7 +455,6 @@ function handlePromptKeydown(event: KeyboardEvent): void {
   event.preventDefault();
   if (props.interactive && (prompt.value.trim() || draftAttachments.value.length)) void submitTurn();
 }
-let timelinePinnedToBottom = true;
 function requestOlderHistory(): void {
   if (!props.hasOlder || props.loadingOlder || loadingOlderRequested) return;
   loadingOlderRequested = true;
@@ -454,7 +468,8 @@ function handleTimelineScroll(): void {
   const historyThreshold = window.matchMedia('(pointer: coarse)').matches
     ? HISTORY_TRIGGER_TOUCH_PX
     : HISTORY_TRIGGER_MOUSE_PX;
-  timelinePinnedToBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= 80;
+  timelinePinnedToBottom.value = element.scrollHeight - currentScrollTop - element.clientHeight <= (props.desktop ? 1 : 80);
+  if (timelinePinnedToBottom.value) hasNewOutput.value = false;
   if (
     scrollingUp
     && currentScrollTop <= historyThreshold
@@ -467,18 +482,37 @@ function handleTimelineScroll(): void {
   previousTimelineScrollTop = currentScrollTop;
 }
 async function scrollToLatest(force: boolean): Promise<void> {
-  if (!force && !timelinePinnedToBottom) return;
   await nextTick();
+  if (!force && !timelinePinnedToBottom.value) return;
   const element = timelineElement.value;
   if (!element) return;
   element.scrollTop = element.scrollHeight;
   previousTimelineScrollTop = element.scrollTop;
-  timelinePinnedToBottom = true;
+  timelinePinnedToBottom.value = true;
+  hasNewOutput.value = false;
 }
-onMounted(() => void scrollToLatest(true));
+const virtualList = ref<HTMLElement>();
+let timelineResize: ResizeObserver | undefined;
+onMounted(() => {
+  void scrollToLatest(true);
+  if (!props.desktop || !timelineElement.value) return;
+  timelineResize = new ResizeObserver(() => void scrollToLatest(false));
+  timelineResize.observe(timelineElement.value);
+  if (virtualList.value) timelineResize.observe(virtualList.value);
+});
+watch(virtualList, (list, previous) => {
+  if (previous) timelineResize?.unobserve(previous);
+  if (list) timelineResize?.observe(list);
+});
+onBeforeUnmount(() => timelineResize?.disconnect());
 watch([() => props.events.length, () => props.events.at(-1)?.seq], syncTimeline, { immediate: true });
-watch(() => props.scrollRevision, () => void scrollToLatest(true));
-watch(() => props.events.at(-1)?.seq, () => void scrollToLatest(false));
+watch(() => props.scrollRevision, () => void scrollToLatest(!props.desktop));
+watch(() => props.events.at(-1)?.seq, (seq, previous) => {
+  if (props.desktop && !timelinePinnedToBottom.value && seq !== undefined && seq > (previous ?? 0)) {
+    hasNewOutput.value = true;
+  }
+  void scrollToLatest(false);
+});
 watch(showTurnLoading, () => void scrollToLatest(false));
 watch(turnCompleted, () => void scrollToLatest(false));
 watch(() => props.loadingOlder, (loading, wasLoading) => {
@@ -562,6 +596,7 @@ function submitAnswers(item: TimelineItem): void {
       </div>
       <div
         v-if="timeline.length"
+        ref="virtualList"
         class="agent-virtual-list"
         :style="{ height: `${virtualizer.getTotalSize()}px` }"
       >
@@ -593,7 +628,7 @@ function submitAnswers(item: TimelineItem): void {
             <span>{{ approvalPresentation(item.decision).label }}</span>
           </div>
           <div v-else class="approval-actions">
-            <button v-for="decision in strings(item.data, 'availableDecisions') as Decision[]" :key="decision" type="button" :class="{ approve: decision === 'allowOnce' }" :disabled="!interactive" @click="emit('resolveApproval', text(item.data, 'approvalId'), text(item.data, 'turnId'), decision)">{{ decisionLabel(decision) }}</button>
+            <button v-for="decision in strings(item.data, 'availableDecisions') as Decision[]" :key="decision" type="button" :class="{ approve: decision === 'allowOnce' }" :disabled="!interactive" @click="emit('resolveApproval', text(item.data, 'approvalId'), text(item.data, 'turnId'), decision)">{{ decisionLabels[decision] }}</button>
           </div>
         </div>
         <div v-else-if="item.kind === 'user-input.requested'" class="approval-card user-input-card">
@@ -629,6 +664,9 @@ function submitAnswers(item: TimelineItem): void {
         <span class="turn-completed-icon" aria-hidden="true">✓</span>
         <span>任务已完成</span>
       </div>
+    </div>
+    <div v-if="desktop && !timelinePinnedToBottom" class="timeline-jump">
+      <button type="button" @click="scrollToLatest(true)">↓ {{ hasNewOutput ? '有新消息' : '跳到末尾' }}</button>
     </div>
     <p v-if="external">项目调用：新一轮由项目 API 提交，审批由 Mac 自动处理。
       <button type="button" :disabled="!interactive || !turnActive" @click="emit('interrupt')">中断当前任务</button>
@@ -702,6 +740,7 @@ function submitAnswers(item: TimelineItem): void {
         <div class="composer-buttons">
           <button v-if="hasUnconfirmedTurn" type="button" @click="checkTurnStatus?.()">核实发送结果</button>
           <button type="button" class="interrupt-turn" title="取消本次发送后正在执行的任务；不会关闭会话，也不能从中断处继续" :disabled="!interactive || !turnActive" @click="emit('interrupt')">中断当前任务</button>
+          <button v-if="replyTarget" type="button" :disabled="!canReply" title="将纯文本直接发给正在运行的任务，不加入待办" @click="reply">回复当前任务</button>
           <button type="submit" class="approve" :disabled="!canSubmit">{{ todo && queueOccupied ? '加入待办' : '发送并执行' }}</button>
         </div>
       </div>

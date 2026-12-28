@@ -632,6 +632,7 @@ final class AppModel: ObservableObject {
                                                      timeline: structured.timeline, options: structured.configurationOptions,
                                                      includesTimeline: request.supportsTimeline == true)
             response.conversation?.state = structured.state.rawValue
+            response.conversation?.supportsSteering = structured.replyTurnID != nil
             response.conversation?.autoApprovalPolicy = structured.autoApprovePolicy
             func excerpt(_ item: SessionTodo.Item) -> SessionTodo.Item {
                 .init(id: item.id, text: item.text.count > 500 ? String(item.text.prefix(500)) + "…" : item.text)
@@ -761,6 +762,11 @@ final class AppModel: ObservableObject {
                   attachments.count <= 8,
                   text.utf8.count <= PeerCommandRequest.promptByteLimit else { return invalid }
             return await handleRemoteCommand(.startTurn(commandId: commandID, sessionId: sessionID, text: text, attachments: attachments))
+        case "turn.steer":
+            guard let turnID = request.turnId, !turnID.isEmpty, let text = request.text,
+                  request.attachmentIDs == nil, request.promptFits,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return invalid }
+            return await session.replyToTurn(text, turnID: turnID)
         case "turn.interrupt":
             guard let turnID = request.turnId, !turnID.isEmpty else { return invalid }
             return await session.interrupt(expectedTurnID: turnID)
@@ -1547,6 +1553,11 @@ final class AppModel: ObservableObject {
             let result = session.updateTodo(update, commandID: commandID)
             if result.succeeded { await remoteClient?.publishTodo(sessionID: sessionID, todo: session.todo) }
             return result
+        case .steerTurn(_, let sessionID, let text, let turnID):
+            guard let session = structuredSessions[sessionID] else {
+                return .rejected("unknown_session", "The requested structured session is not active.")
+            }
+            return await session.replyToTurn(text, turnID: turnID)
         case .startTurn(let commandID, let sessionID, let text, let attachments):
             guard let session = structuredSessions[sessionID] else {
                 return .rejected("unknown_session", "The requested structured session is not active.")
@@ -1596,7 +1607,7 @@ final class AppModel: ObservableObject {
         case .stop:
             session.terminate()
             updateActiveSessionCount()
-        case .startTurn, .updateTodo, .setConfiguration, .interruptTurn, .resolveApproval, .resolveUserInput:
+        case .startTurn, .steerTurn, .updateTodo, .setConfiguration, .interruptTurn, .resolveApproval, .resolveUserInput:
             break
         }
         return .completed

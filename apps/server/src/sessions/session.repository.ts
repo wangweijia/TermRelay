@@ -22,6 +22,7 @@ export interface SessionRecord {
   status: SessionStatus;
   stateVersion: number;
   turnActive?: boolean;
+  replyTurnId?: string;
   autoApproveEnabled: boolean;
   autoApprovePolicy?: number;
   todo?: SessionTodoPayload;
@@ -231,10 +232,15 @@ export class SessionRepository {
       );
       const turnActive = kind === 'turn.started' ? true
         : kind === 'turn.completed' || kind === 'error' ? false : undefined;
+      const data = (payload as ToolEventPayload).data;
       return {
         status: 'accepted',
         ...(turnActive === undefined ? {} : {
-          session: { ...toSessionRecord(session), stateVersion: seq, updatedAt: createdAt.toISOString(), turnActive },
+          session: {
+            ...toSessionRecord(session), stateVersion: seq, updatedAt: createdAt.toISOString(), turnActive,
+            ...(turnActive && data.supportsSteering === true && typeof data.turnId === 'string'
+              ? { replyTurnId: data.turnId } : {}),
+          },
         }),
         event: {
           seq,
@@ -251,22 +257,30 @@ export class SessionRepository {
     const kind = "JSON_UNQUOTE(JSON_EXTRACT(event.payload, '$.kind'))";
     const { entities, raw } = await this.repository.createQueryBuilder('session')
       .addSelect(subquery => subquery
-        .select(kind)
+        // Preserve the active turn even when its start is outside the browser's history window.
+        .select(`CASE WHEN ${kind} <> 'turn.started' THEN NULL
+          WHEN JSON_EXTRACT(event.payload, '$.data.supportsSteering') = true
+            THEN JSON_UNQUOTE(JSON_EXTRACT(event.payload, '$.data.turnId'))
+          ELSE '' END`)
         .from(SessionEventEntity, 'event')
         .where('event.sessionId = session.id')
         .andWhere("session.runtimeMode = 'acp' AND session.status = 'running'")
         .andWhere("event.type = 'tool.event'")
         .andWhere(`${kind} IN ('turn.started', 'turn.completed', 'error')`)
         .orderBy('event.seq', 'DESC')
-        .limit(1), 'latest_turn_event')
+        .limit(1), 'active_turn')
       .where('session.deletedAt IS NULL')
       .orderBy('session.updatedAt', 'DESC')
-      .getRawAndEntities<{ session_id: string; latest_turn_event: string | null }>();
-    const latestTurnEvents = new Map(raw.map(row => [row.session_id, row.latest_turn_event]));
-    return entities.map(session => ({
-      ...toSessionRecord(session),
-      ...(session.runtimeMode === 'acp' ? { turnActive: latestTurnEvents.get(session.id) === 'turn.started' } : {}),
-    }));
+      .getRawAndEntities<{ session_id: string; active_turn: string | null }>();
+    const activeTurns = new Map(raw.map(row => [row.session_id, row.active_turn]));
+    return entities.map(session => {
+      const turn = activeTurns.get(session.id);
+      return {
+        ...toSessionRecord(session),
+        ...(session.runtimeMode === 'acp' ? { turnActive: turn != null } : {}),
+        ...(turn ? { replyTurnId: turn } : {}),
+      };
+    });
   }
 
   async listCopilotHistoryForDevice(

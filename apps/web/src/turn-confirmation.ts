@@ -20,7 +20,7 @@ export function applyTurnAck(record: TurnReceipt, deviceId: string, sessionId: s
   if (ack.status === 'completed') record.state = 'confirmed';
   // Device errors may follow an ambiguous provider RPC; never promise safe retry.
   else if (ack.status === 'failed' || ack.status === 'rejected') {
-    record.state = ['todo_full', 'todo_invalid', 'todo_unavailable', 'todo_waiting'].includes(ack.errorCode ?? '')
+    record.state = ['todo_full', 'todo_invalid', 'todo_unavailable', 'todo_waiting', 'turn_unavailable'].includes(ack.errorCode ?? '')
       ? 'not_sent' : 'unknown';
   }
 }
