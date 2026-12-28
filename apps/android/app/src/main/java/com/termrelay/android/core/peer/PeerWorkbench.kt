@@ -14,10 +14,12 @@ import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -31,9 +33,42 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 
 internal data class Workspace(val route: String, val name: String, val device: String, val key: String)
-internal data class RemoteSession(val id: String, val name: String, val mode: String)
-internal data class ChatMessage(val id: String, val role: String, val text: String)
-internal data class Conversation(val ready: Boolean, val turn: String?, val steering: Boolean, val messages: List<ChatMessage>)
+internal data class RemoteSession(val id: String, val name: String, val mode: String, val tool: String = "", val state: String = "")
+internal data class SessionCatalog(val sessions: List<RemoteSession>, val launchTools: List<String>)
+internal data class ChatMessage(val id: String, val role: String, val text: String, val title: String = "")
+internal data class PeerApproval(val id: String, val turn: String, val title: String, val detail: String?, val allowOnce: Boolean, val deny: Boolean)
+internal data class PeerChoice(val label: String, val description: String)
+internal data class PeerQuestion(val id: String, val title: String, val prompt: String, val options: List<PeerChoice>, val allowsOther: Boolean, val secret: Boolean)
+internal data class PeerQuestions(val id: String, val turn: String, val questions: List<PeerQuestion>)
+internal data class PeerTodo(val id: String, val text: String)
+internal data class PeerLaunch(val toolKey: String, val name: String, val subdirectory: String, val newFolder: String) {
+    val valid: Boolean get() = toolKey.isNotBlank() && !toolKey.equals("shell", true) && name.length <= 128 &&
+        (subdirectory.isEmpty() || validRelativeDirectory(subdirectory)) &&
+        (newFolder.isEmpty() || newFolder.length <= 255 && '/' !in newFolder && validRelativeDirectory(newFolder))
+}
+
+private fun validRelativeDirectory(path: String): Boolean =
+    path.length <= 1_024 && path.split('/').all { it.isNotBlank() && it != "." && it != ".." } &&
+        path.none { it == '\\' || it.isISOControl() }
+
+internal data class PeerReceipt(val status: String, val message: String?)
+internal data class Conversation(
+    val ready: Boolean,
+    val turn: String?,
+    val steering: Boolean,
+    val messages: List<ChatMessage>,
+    val olderCursor: String?,
+    val readingHistory: Boolean,
+    val excerpt: Boolean,
+    val needsAttention: Boolean,
+    val approvals: List<PeerApproval> = emptyList(),
+    val questions: List<PeerQuestions> = emptyList(),
+    val todos: List<PeerTodo> = emptyList(),
+    val runningTodo: PeerTodo? = null,
+    val supportsTodo: Boolean = false,
+)
+
+internal const val CONVERSATION_PAGE_SIZE = 20
 
 internal fun JSONObject.list(key: String) = getJSONArray(key).let { entries ->
     List(entries.length()) { entries.getJSONObject(it) }
@@ -205,42 +240,56 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
         withTimeoutOrNull(20_000) { block() }
             ?: throw RemoteFailure("P2P：${stage}超时。请检查两台设备网络后重试。")
 
-    suspend fun sessions(): List<RemoteSession> = read("sessions.list").list("sessions").map {
-        RemoteSession(it.getString("id"), it.getString("name"), it.optString("runtimeMode"))
-    }
+    suspend fun sessions(): List<RemoteSession> = sessionCatalog().sessions
 
-    suspend fun conversation(id: String): Conversation {
-        val snapshot = read("session.read", id).getJSONObject("conversation")
-        if (!snapshot.getString("sessionId").equals(id, ignoreCase = true)) throw RemoteFailure("Unexpected session snapshot.")
-        return Conversation(snapshot.getBoolean("ready"), snapshot.optString("activeTurnId").takeIf { !snapshot.isNull("activeTurnId") },
-            snapshot.optBoolean("supportsSteering"), snapshot.list("messages").takeLast(20).map {
-            ChatMessage(it.getString("id"), it.getString("role"), it.getString("text"))
-        })
-    }
-
-    suspend fun command(type: String, sessionId: String, id: String, text: String? = null, turn: String? = null): String = withTimeout(15_000) {
-        val body = json("type" to type, "sessionId" to sessionId, "commandId" to id)
-        if (turn != null) body.put("turnId", turn)
-        if (text != null) {
-            if (text.toByteArray().size > 48 * 1024) throw RemoteFailure("Message exceeds the remote prompt limit.")
-            body.put("text", text)
+    suspend fun sessionCatalog(): SessionCatalog {
+        val result = read("sessions.list")
+        val sessions = result.list("sessions").map {
+            RemoteSession(it.getString("id"), it.getString("name"), it.optString("runtimeMode"), it.optString("toolKey"), it.optString("state"))
         }
-        val encoded = body.toString()
-        if (encoded.toByteArray().size > 52 * 1024) throw RemoteFailure("P2P request exceeds limit.")
+        val tools = result.optJSONObject("workspaceFeatures")?.optJSONArray("launchTools")
+        val toolKeys = if (tools == null) emptyList() else List(tools.length(), tools::getString)
+        return SessionCatalog(sessions, toolKeys.filterNot { it.equals("shell", true) }.distinct())
+    }
+
+    suspend fun conversation(id: String, before: String? = null): Conversation = withContext(Dispatchers.Default) {
+        val snapshot = read("session.read", id) {
+            put("supportsTimeline", true)
+            if (before != null) put("beforeItemID", before)
+        }.getJSONObject("conversation")
+        decodeConversation(id, snapshot)
+    }
+
+    suspend fun command(type: String, sessionId: String, id: String, text: String? = null, turn: String? = null): String =
+        sendCommand(type, sessionId, id, text, turn).status
+
+    suspend fun sendCommand(
+        type: String, sessionId: String, id: String, text: String? = null, turn: String? = null,
+        launch: PeerLaunch? = null, value: String? = null, approval: PeerApproval? = null, decision: String? = null,
+        questions: PeerQuestions? = null, answers: Map<String, String> = emptyMap(), timeout: Long = 15_000L,
+    ): PeerReceipt = sendCommandFrame(sessionId, id,
+        encodePeerCommand(type, sessionId, id, text, turn, launch, value, approval, decision, questions, answers), timeout)
+
+    suspend fun sendCommandFrame(sessionId: String, id: String, encoded: String, timeout: Long = 15_000L): PeerReceipt = withTimeout(timeout) {
         send(encoded)
         while (true) {
             val reply = JSONObject(inbox.receive())
             if (reply.optString("type") == "turn.ack" && reply.optString("sessionId").equals(sessionId, ignoreCase = true)
-                && reply.optString("commandId").equals(id, ignoreCase = true)) return@withTimeout reply.getString("status")
+                && reply.optString("commandId").equals(id, ignoreCase = true)) return@withTimeout PeerReceipt(
+                reply.getString("status"), reply.optString("message").takeIf { it.isNotBlank() && !reply.isNull("message") },
+            )
         }
         @Suppress("UNREACHABLE_CODE")
         error("Unreachable")
     }
 
-    private suspend fun read(type: String, sessionId: String? = null): JSONObject = withTimeout(12_000) {
+    private suspend fun read(
+        type: String, sessionId: String? = null, payload: JSONObject.() -> Unit = {},
+    ): JSONObject = withTimeout(12_000) {
         val id = uuid()
         val body = json("type" to type, "requestId" to id)
         if (sessionId != null) body.put("sessionId", sessionId)
+        body.payload()
         send(body.toString())
         while (true) {
             val response = JSONObject(inbox.receive())

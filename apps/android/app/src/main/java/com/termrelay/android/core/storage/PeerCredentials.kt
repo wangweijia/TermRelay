@@ -40,6 +40,7 @@ class PeerCredentials(context: Context) {
         write("credential:$address", credential, removeKey = "pairing:$address")
 
     internal fun hasPairing(address: String): Boolean = preferences.contains("pairing:$address")
+    internal fun hasCredential(address: String): Boolean = preferences.contains("credential:$address")
 
     internal fun pairing(address: String): Pairing? = read("pairing:$address")?.let {
         val data = JSONObject(it)
@@ -61,6 +62,16 @@ class PeerCredentials(context: Context) {
     fun pending(scope: String): String? = read("pending:$scope")
     fun savePending(scope: String, id: String) = write("pending:$scope", id)
     fun clearPending(scope: String) = remove("pending:$scope")
+
+    internal fun pendingLaunch(scope: String): PendingLaunch? = read("launch:$scope")?.let {
+        val data = JSONObject(it)
+        PendingLaunch(data.getString("sessionId"), data.getString("commandId"))
+    }
+
+    internal fun savePendingLaunch(scope: String, pending: PendingLaunch) = write("launch:$scope",
+        json("sessionId" to pending.sessionId, "commandId" to pending.commandId).toString())
+
+    internal fun clearPendingLaunch(scope: String) = remove("launch:$scope")
 
     private fun remove(name: String) {
         if (!preferences.edit().remove(name).commit()) throw IOException("Could not remove peer state")
@@ -100,6 +111,8 @@ class PeerCredentials(context: Context) {
         const val KEY_ALIAS = "termrelay-peer-v1"
     }
 }
+
+internal data class PendingLaunch(val sessionId: String, val commandId: String)
 
 class PeerIdentity(val id: String, val publicKey: String, private val signer: Ed25519Sign) {
     fun sign(bytes: ByteArray): String = encode(signer.sign(bytes))

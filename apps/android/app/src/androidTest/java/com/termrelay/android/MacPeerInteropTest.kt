@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
@@ -41,7 +42,11 @@ class MacPeerInteropTest {
                     }
                     val session = peer.sessions().single()
                     assertEquals("Mac fixture", session.name)
-                    assertEquals("Ready on Mac helper", peer.conversation(session.id).messages.single().text)
+                    val latest = peer.conversation(session.id)
+                    assertEquals("Ready on Mac helper", latest.messages.single().text)
+                    val older = peer.conversation(session.id, checkNotNull(latest.olderCursor))
+                    assertTrue(older.readingHistory)
+                    assertEquals("Older fixture message", older.messages.single().text)
                     val command = uuid()
                     assertEquals("completed", peer.command("turn.start", session.id, command, "synthetic task"))
                     assertEquals("completed", peer.command("turn.status", session.id, command))

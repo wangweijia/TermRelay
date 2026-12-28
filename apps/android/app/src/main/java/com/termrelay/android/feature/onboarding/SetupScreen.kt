@@ -48,7 +48,9 @@ import kotlinx.coroutines.launch
 fun SetupScreen(
     store: ConnectionSettingsStore,
     defaultName: String,
+    embedded: Boolean = false,
     onSettingsLoaded: (ConnectionSettings) -> Unit = {},
+    onSaved: (ConnectionSettings) -> Unit = {},
     onConnect: (ConnectionSettings) -> Unit = {},
 ) {
     var name by rememberSaveable { mutableStateOf(defaultName) }
@@ -83,17 +85,19 @@ fun SetupScreen(
 
     Surface(Modifier.fillMaxSize()) {
         Box(
-            Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()),
+            Modifier.then(if (embedded) Modifier else Modifier.safeDrawingPadding().imePadding()).verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.TopCenter,
         ) {
             Column(
-                Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(24.dp),
+                Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(if (embedded) 4.dp else 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(">_  ${stringResource(R.string.app_name)}", color = MaterialTheme.colorScheme.primary,
-                    fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleLarge)
-                Text(stringResource(R.string.onboarding_title), style = MaterialTheme.typography.headlineMedium)
-                Text(stringResource(R.string.onboarding_description), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!embedded) {
+                    Text(">_  ${stringResource(R.string.app_name)}", color = MaterialTheme.colorScheme.primary,
+                        fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.onboarding_title), style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.onboarding_description), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 when {
                     loading -> CircularProgressIndicator()
                     loadFailed -> {
@@ -137,6 +141,7 @@ fun SetupScreen(
                                                 address = settings.serverAddress
                                                 hasDraft = false
                                                 feedback = R.string.settings_saved
+                                                onSaved(settings)
                                             } catch (_: IOException) {
                                                 feedback = R.string.settings_save_error
                                             } finally {
@@ -148,7 +153,7 @@ fun SetupScreen(
                                 enabled = !saving,
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(stringResource(R.string.save_settings)) }
-                            Button(
+                            if (!embedded) Button(
                                 onClick = { onConnect(ConnectionSettings(name.trim(), address.trim())) },
                                 enabled = !saving && !hasDraft && name.isNotBlank() && isServerAddress(address),
                                 modifier = Modifier.fillMaxWidth(),

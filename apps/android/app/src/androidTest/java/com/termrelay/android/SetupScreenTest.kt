@@ -1,6 +1,7 @@
 package com.termrelay.android
 
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -32,6 +33,7 @@ class SetupScreenTest {
         val address = "wss://relay.example.com/ws/client-public"
 
         try {
+            runBlocking { store.save(ConnectionSettings("Settings fixture", "wss://setup.example.com/ws/client-public")) }
             ActivityScenario.launch(MainActivity::class.java).use {
                 waitForText(save)
                 compose.onNodeWithTag("server-address").performTextReplacement("not a server address")
@@ -71,6 +73,34 @@ class SetupScreenTest {
             }
         } finally {
             storage.clearPairing(address)
+            runBlocking { store.save(original) }
+        }
+    }
+
+    @Test
+    fun settingsIsABottomTabAndKeepsItsDraftAcrossTabSwitches() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = ConnectionSettingsStore(context)
+        val original = runBlocking { store.load(android.os.Build.MODEL) }
+        val fixture = "wss://settings-tabs.example.com/ws/client-public"
+        val draft = "wss://draft.example.com/ws/client-public"
+        try {
+            runBlocking { store.save(ConnectionSettings("Settings fixture", fixture)) }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                val open = context.getString(R.string.open_workbench)
+                waitForText(open)
+                compose.onNodeWithText(open).performClick()
+                waitForText("设置")
+                compose.onNodeWithTag("workbench-settings").performClick().assertIsSelected()
+                waitForText(context.getString(R.string.save_settings))
+                compose.onNodeWithTag("server-address").performTextReplacement(draft)
+                compose.onNodeWithTag("workbench-devices").performClick().assertIsSelected()
+                compose.onNodeWithTag("server-address").assertDoesNotExist()
+                compose.onNodeWithTag("workbench-settings").performClick().assertIsSelected()
+                compose.onNodeWithTag("server-address").assertTextContains(draft)
+                compose.onNodeWithText(open).assertDoesNotExist()
+            }
+        } finally {
             runBlocking { store.save(original) }
         }
     }

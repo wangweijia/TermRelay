@@ -80,12 +80,16 @@ const server = createServer(socket => {
         const reply = (data) => send('M', JSON.stringify({ type: 'peer.read.result', requestId: request.requestId, ...data }));
         const ack = () => send('M', JSON.stringify({ type: 'turn.ack', commandId: request.commandId, sessionId, status: 'completed' }));
         if (request.type === 'sessions.list') reply({ sessions: [{ id: sessionId, name: 'Mac fixture', runtimeMode: 'acp' }] });
-        else if (request.type === 'session.read' && request.sessionId === sessionId) {
+        else if (request.type === 'session.read' && request.sessionId === sessionId && request.supportsTimeline === true
+            && (request.beforeItemID === undefined || request.beforeItemID === 'message:m1')) {
           reply({ conversation: { sessionId, ready: !ran || interrupted, ...(ran && !interrupted ? {
             activeTurnId: activeTurn, supportsSteering: true,
-          } : {}), messages: [{
-            id: 'm1', role: 'assistant', text: ran ? 'Task received' : 'Ready on Mac helper',
-          }] } });
+          } : {}), ...(request.beforeItemID ? { readingHistory: true } : { olderCursor: 'message:m1' }),
+          timeline: [{ message: { _0: {
+            id: request.beforeItemID ? 'm0' : 'm1',
+            role: 'assistant',
+            text: request.beforeItemID ? 'Older fixture message' : ran ? 'Task received' : 'Ready on Mac helper',
+          } } }] } });
         } else if (request.type === 'turn.start' && request.sessionId === sessionId && request.text === 'synthetic task' && !ran) {
           ran = true;
           lastCommand = request.commandId;
