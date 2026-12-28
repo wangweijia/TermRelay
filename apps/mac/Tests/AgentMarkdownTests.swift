@@ -45,6 +45,39 @@ final class AgentMarkdownTests: XCTestCase {
         }
     }
 
+    func testFencedReplyKeepsProseSeparateAndPreservesLiteralCode() {
+        let reply = "说明 `note`\r\n\r\n  ````text\r\n  中文第一行\r\n\r\n  ```\r\n   **原文**\r\n  ````\r\n\r\n后续说明"
+        XCTAssertEqual(AgentMarkdownSection.split(reply), [
+            .text("说明 `note`\n"),
+            .code("中文第一行\n\n```\n **原文**"),
+            .text("\n后续说明")
+        ])
+    }
+
+    @MainActor
+    func testFormattedReplyKeepsLongCodeLinesInASeparateScrollableBlock() throws {
+        let line = String(repeating: "这是一行可复制的文案。", count: 40)
+        let code = "\(line)\n\n**保留原文**"
+        let host = NSHostingView(rootView: AgentFormattedReply(text: "设置为 `note`。\n\n```text\n\(code)\n```\n\n后续说明")
+            .frame(width: 360))
+        host.setFrameSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+
+        func textViews(in view: NSView) -> [AgentSelectableTextView] {
+            if let text = view as? AgentSelectableTextView { return [text] }
+            return view.subviews.flatMap { textViews(in: $0) }
+        }
+        let views = textViews(in: host)
+        let block = try XCTUnwrap(views.first { $0.string == code })
+        let intro = try XCTUnwrap(views.first { $0.string == "设置为 note。" })
+        XCTAssertTrue(views.contains { $0.string == "后续说明" })
+        XCTAssertNotNil(intro.textStorage?.attribute(.backgroundColor, at: (intro.string as NSString).range(of: "note").location,
+                                                     effectiveRange: nil))
+        XCTAssertGreaterThan(block.frame.width, host.frame.width)
+        XCTAssertLessThan(block.frame.height, block.contentSize(for: host.frame.width).height)
+        XCTAssertTrue(block.isSelectable)
+    }
+
     @MainActor
     func testFileLinksRenderAsClickableLinks() async throws {
         for target in [

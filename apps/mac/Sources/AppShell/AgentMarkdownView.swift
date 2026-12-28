@@ -67,6 +67,55 @@ enum AgentLink {
     }
 }
 
+enum AgentMarkdownSection: Equatable {
+    case text(String)
+    case code(String)
+
+    static func split(_ text: String) -> [Self] {
+        guard text.contains("```") || text.contains("~~~") else { return [.text(text)] }
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var sections: [Self] = []
+        var start = 0
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            let indent = line.prefix { $0 == " " }.count
+            let opening = line.dropFirst(indent)
+            guard indent <= 3, let marker = opening.first, marker == "`" || marker == "~" else {
+                index += 1
+                continue
+            }
+            let length = opening.prefix { $0 == marker }.count
+            guard length >= 3, marker != "`" || !opening.dropFirst(length).contains("`") else {
+                index += 1
+                continue
+            }
+            if start < index {
+                sections.append(.text(lines[start..<index].joined(separator: "\n")))
+            }
+
+            index += 1
+            var code: [String] = []
+            while index < lines.count {
+                let line = lines[index]
+                let spaces = line.prefix { $0 == " " }.count
+                let candidate = line.dropFirst(spaces)
+                let closingLength = candidate.prefix { $0 == marker }.count
+                index += 1
+                if spaces <= 3, closingLength >= length, candidate.dropFirst(closingLength).allSatisfy(\.isWhitespace) {
+                    break
+                }
+                code.append(String(line.dropFirst(min(indent, spaces))))
+            }
+            sections.append(.code(code.joined(separator: "\n")))
+            start = index
+        }
+        if sections.isEmpty { return [.text(text)] }
+        if start < lines.count { sections.append(.text(lines[start...].joined(separator: "\n"))) }
+        return sections
+    }
+}
+
 private enum MarkdownBlock {
     case paragraph(String)
     case heading(Int, String)
@@ -77,11 +126,18 @@ private enum MarkdownBlock {
     case rule
 
     static func parse(_ text: String) -> [MarkdownBlock] {
+        AgentMarkdownSection.split(text).flatMap { section -> [MarkdownBlock] in
+            switch section {
+            case .text(let value): parseText(value)
+            case .code(let value): [.code(value)]
+            }
+        }
+    }
+
+    private static func parseText(_ text: String) -> [MarkdownBlock] {
         let lines = text.components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
-        var code: [String] = []
-        var fence: Character?
 
         func flushParagraph() {
             if !paragraph.isEmpty {
@@ -95,21 +151,7 @@ private enum MarkdownBlock {
             let line = lines[index]
             index += 1
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let marker = fence {
-                if trimmed.hasPrefix(String(repeating: marker, count: 3)) {
-                    blocks.append(.code(code.joined(separator: "\n")))
-                    code.removeAll()
-                    fence = nil
-                } else {
-                    code.append(line)
-                }
-                continue
-            }
-            if let marker = trimmed.first, (marker == "`" || marker == "~"),
-               trimmed.hasPrefix(String(repeating: marker, count: 3)) {
-                flushParagraph()
-                fence = marker
-            } else if line.contains("|"), index < lines.count,
+            if line.contains("|"), index < lines.count,
                       lines[index].range(
                         of: #"^ {0,3}\|? *:?-{3,}:? *(\| *:?-{3,}:? *)+\|?$"#,
                         options: .regularExpression
@@ -147,7 +189,6 @@ private enum MarkdownBlock {
                 paragraph.append(line)
             }
         }
-        if fence != nil { blocks.append(.code(code.joined(separator: "\n"))) }
         flushParagraph()
         return blocks
     }
@@ -161,13 +202,13 @@ private enum MarkdownBlock {
 }
 
 enum AgentTextStyle {
-    case body, reasoning, command, output
+    case body, reasoning, command, output, codeBlock
 
     var font: NSFont {
         switch self {
         case .body: .systemFont(ofSize: NSFont.systemFontSize)
         case .reasoning: .systemFont(ofSize: 12)
-        case .command: .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        case .command, .codeBlock: .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         case .output: .monospacedSystemFont(ofSize: 11, weight: .regular)
         }
     }
@@ -250,7 +291,7 @@ enum AgentRichText {
                 }
                 var attributes: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: style.color]
                 if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                if intent.contains(.code) { attributes[.backgroundColor] = NSColor.textBackgroundColor }
+                if intent.contains(.code) { attributes[.backgroundColor] = NSColor.quaternaryLabelColor }
                 if let link = run.link { attributes[.link] = link }
                 result.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
             }
@@ -329,7 +370,8 @@ struct AgentMarkdownView: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AgentSelectableTextView, context: Context) -> CGSize? {
-        nsView.contentSize(for: proposal.width ?? 400)
+        if style == .codeBlock { return nsView.contentSize(for: .greatestFiniteMagnitude) }
+        return nsView.contentSize(for: proposal.width ?? 400)
     }
 }
 
@@ -500,8 +542,9 @@ final class AgentSelectableTextView: NSTextView, NSTextViewDelegate {
         let glyphs = measurementLayout.glyphRange(for: measurementContainer)
         let characters = measurementLayout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let overflows = NSMaxRange(characters) < (textStorage?.length ?? 0)
-        let height = overflows ? maximumHeight : min(maximumHeight, ceil(measurementLayout.usedRect(for: measurementContainer).height))
-        let size = CGSize(width: width, height: height)
+        let used = measurementLayout.usedRect(for: measurementContainer)
+        let height = overflows ? maximumHeight : min(maximumHeight, ceil(used.height))
+        let size = CGSize(width: width == .greatestFiniteMagnitude ? ceil(used.width) : width, height: height)
         if cachedMeasurements.count == 4 { cachedMeasurements.removeFirst() }
         cachedMeasurements.append((width, maximumHeight, size))
         return size

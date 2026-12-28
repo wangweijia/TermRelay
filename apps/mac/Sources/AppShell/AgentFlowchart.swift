@@ -204,13 +204,47 @@ struct AgentFormattedReply: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(sections.indices, id: \.self) { index in
                     switch sections[index] {
-                    case .text(let content): AgentMarkdownView(text: content, allowsFileLinks: allowsFileLinks)
+                    case .text(let content): formattedText(content)
                     case .chart(let chart): AgentFlowchartView(chart: chart)
                     }
                 }
             }
+        } else if markdown, diagrams {
+            formattedText(text)
         } else {
             AgentMarkdownView(text: text, markdown: markdown, allowsFileLinks: allowsFileLinks)
+        }
+    }
+
+    @ViewBuilder private func formattedText(_ content: String) -> some View {
+        let sections = AgentMarkdownSection.split(content)
+        if sections.contains(where: { if case .code = $0 { true } else { false } }) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(sections.indices, id: \.self) { index in
+                    switch sections[index] {
+                    case .text(let prose):
+                        if !prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            AgentMarkdownView(text: prose.trimmingCharacters(in: .newlines), allowsFileLinks: allowsFileLinks)
+                        }
+                    case .code(let code):
+                        ScrollView(.horizontal) {
+                            AgentMarkdownView(text: code, markdown: false, style: .codeBlock)
+                                .padding(10)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary).allowsHitTesting(false) }
+                    }
+                }
+            }
+            .contextMenu {
+                Button("复制完整回复") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+            }
+        } else {
+            AgentMarkdownView(text: content, allowsFileLinks: allowsFileLinks)
         }
     }
 }

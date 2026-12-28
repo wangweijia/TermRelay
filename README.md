@@ -11,6 +11,7 @@
 - 远程使用终端，输入命令、查看输出。
 - 与 Codex、GitHub Copilot CLI、DeepSeek DSH 对话。
 - Mac 和 Web 的 AI 回复可渲染 `flowchart TD` / `graph TB` 流程图。支持裸文本或 `mermaid` 代码块、矩形节点、链式箭头和连线标签；其他 Mermaid 图形保留为源码。
+- Mac 和 Web 都将 AI 回复中的围栏代码块与正文分开显示：保留原始换行，长行可横向滚动。
 - AI 需要补充信息时，在「Agent 需要你的回答」卡片选择或填写答案，点「提交回答」继续当前任务。「全部审批」不会代答。Mac 本地、Mac P2P 和桌面网页可在 Codex 运行时用「回复当前任务」补充纯文本；「加入待办」和发送快捷键仍用于排队新任务。回复只发给指定轮次，过期不会自动排队。桌面网页需先升级 Server 再升级 Mac，P2P 需升级两端。手机版保留原有操作。
 - 在 Mac 的「设置 → 用量」或 Web／手机的「配置 → 工具用量」查看 Codex 和 GitHub Copilot 账号的剩余额度及重置时间（不是累计 token 数）。Web 查询需更新 Mac App 和 Server，并保持 Mac 在线；无需在 Mac 上另行授权。
 - 在 Mac 和 Web / 手机的聊天中添加图片、PDF、TXT、Markdown 文件；详见[聊天附件](docs/CHAT_ATTACHMENTS.md)。

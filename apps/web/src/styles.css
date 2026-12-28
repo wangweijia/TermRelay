@@ -737,6 +737,7 @@ p { color: #9aa8b7; line-height: 1.6; margin: 0; }
   overflow: hidden;
 }
 .session-body { container-type: inline-size; }
+.session-content { isolation: isolate; }
 button.session-git-button[aria-expanded="true"] {
   border-color: #3b7659;
   color: #8ed9b9;
