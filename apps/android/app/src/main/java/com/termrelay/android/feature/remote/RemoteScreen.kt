@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -116,6 +124,7 @@ internal fun RemoteScreen(
     var showActions by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<RemoteSession?>(null) }
     var conversation by remember { mutableStateOf<Conversation?>(null) }
+    var syncProblem by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf<Conversation?>(null) }
     val drafts = remember(address) { mutableStateMapOf<String, String>() }
     val attachments = remember(address) { mutableStateMapOf<String, List<PeerAttachment>>() }
@@ -270,7 +279,6 @@ internal fun RemoteScreen(
             }
         } catch (reason: Exception) {
             if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
-            conversation = null
             report(reason)
         } finally {
             connecting = false
@@ -292,7 +300,7 @@ internal fun RemoteScreen(
             scope.launch {
                 try {
                     if (operating) {
-                        error = "远端正在读取状态，请重新选择附件。"
+                        error = "上一项操作尚未结束，请稍后重新选择附件。"
                         return@launch
                     }
                     operating = true
@@ -311,35 +319,51 @@ internal fun RemoteScreen(
         }
     }
     LaunchedEffect(session) {
+        conversation = null
         history = null
         showActions = false
         imagePreview = null
         timeline.scrollToItem(0)
     }
     LaunchedEffect(session, direct) {
-        conversation = null
+        syncProblem = false
         receipt = null
         if (session?.mode != "acp" || direct == null || receiptScope == null) return@LaunchedEffect
+        conversation = null
         try {
             receipt = withContext(Dispatchers.IO) { storage.pending(receiptScope) }
-            while (true) {
-                if (!operating && workspaceTool == null && pickerTarget == null) {
-                    operating = true
-                    try {
-                        val next = direct.conversation(session.id)
-                        taskNotifications.observe(session.id, conversation, next)
-                        conversation = next
-                    } finally { operating = false }
-                }
-                delay(1_500)
-            }
         } catch (reason: Exception) {
-            if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
-            conversation = null
+            if (reason is CancellationException) throw reason
             report(reason)
+            return@LaunchedEffect
+        }
+
+        var failures = 0
+        while (true) {
+            if (!operating && workspaceTool == null && pickerTarget == null) {
+                try {
+                    val next = direct.conversation(session.id)
+                    if (direct === peer && session == selected) {
+                        failures = 0
+                        syncProblem = false
+                        if (!operating) {
+                            taskNotifications.observe(session.id, conversation, next)
+                            conversation = next
+                        }
+                    }
+                } catch (reason: Exception) {
+                    if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
+                    failures++
+                    if (direct === peer && session == selected && (conversation == null || failures >= 2)) {
+                        syncProblem = true
+                    }
+                }
+            }
+            delay(1_500)
         }
     }
-    fun openHistory(cursor: String?) {
+
+    fun openHistory(cursor: String) {
         if (operating || direct == null || session == null) return
         operating = true
         scope.launch {
@@ -347,12 +371,12 @@ internal fun RemoteScreen(
             try {
                 val page = direct.conversation(session.id, cursor)
                 if (direct !== peer || session != selected) return@launch
-                if (cursor != null && page.readingHistory) {
+                if (page.readingHistory) {
                     history = page
                 } else {
                     history = null
                     conversation = page
-                    if (cursor != null) status = "旧页已不在远端保留范围，已返回最新消息。"
+                    status = "旧页已不在远端保留范围，已返回最新消息。"
                 }
                 timeline.requestScrollToItem(0)
             } catch (reason: Exception) {
@@ -395,7 +419,6 @@ internal fun RemoteScreen(
                             if (remaining.isEmpty()) attachments.remove(receiptScope) else attachments[receiptScope] = remaining
                         }
                         if (text != null && drafts[receiptScope]?.trim() == text) drafts.remove(receiptScope)
-                        status = "远端已确认操作。"
                         if (direct === peer) {
                             val next = direct.conversation(session.id)
                             taskNotifications.observe(session.id, conversation, next)
@@ -484,21 +507,45 @@ internal fun RemoteScreen(
                     }
                 }
             } else {
-            Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (session != null) {
-                    OutlinedButton(onClick = goBack, enabled = !operating) { Text("返回") }
-                }
-                Text(session?.name ?: when (tab) {
-                    WorkbenchTab.Sessions -> "会话"
-                    WorkbenchTab.Devices -> "设备"
-                    WorkbenchTab.Settings -> "设置"
-                },
-                    Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-                if (tab != WorkbenchTab.Settings && credential != null && !connecting && (direct == null || error != null)) {
-                    OutlinedButton(onClick = { generation++ }, enabled = !operating) { Text("重新连接") }
+            Column(
+                Modifier.weight(1f).padding(
+                    horizontal = if (session == null) 16.dp else 10.dp,
+                    vertical = if (session == null) 10.dp else 4.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (session == null) 8.dp else 4.dp),
+            ) {
+            if (session != null) {
+                SessionHeader(
+                    name = session.name,
+                    detail = listOfNotNull(workspace?.device, when {
+                        connecting -> "正在连接…"
+                        direct == null -> "未连接"
+                        syncProblem -> "消息同步中断，正在重试"
+                        else -> "已连接"
+                    }).joinToString(" · "),
+                    canGoBack = !operating,
+                    canOpenTools = workspaceToolsAvailable && direct != null && !operating,
+                    hasTools = workspaceToolsAvailable,
+                    hasSessionActions = session.mode == "acp",
+                    canOpenSessionActions = conversation != null,
+                    canReconnect = !connecting && (direct == null || syncProblem || error != null) && !operating,
+                    goBack = goBack,
+                    reconnect = { generation++ },
+                    openTool = { workspaceTool = it },
+                    openActions = { showActions = true },
+                )
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(when (tab) {
+                        WorkbenchTab.Sessions -> "会话"
+                        WorkbenchTab.Devices -> "设备"
+                        WorkbenchTab.Settings -> "设置"
+                    }, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (tab != WorkbenchTab.Settings && credential != null && !connecting && (direct == null || error != null)) {
+                        OutlinedButton(onClick = { generation++ }, enabled = !operating) { Text("重新连接") }
+                    }
                 }
             }
             if (tab == WorkbenchTab.Settings) {
@@ -534,16 +581,12 @@ internal fun RemoteScreen(
                     Button(onClick = { pairAttempt++ }) { Text("发起设备配对") }
                 }
             } else if (session != null) {
-                Text("${workspace?.device.orEmpty()} · ${if (direct == null) "P2P 未连接" else "P2P 已连接"}",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (workspaceToolsAvailable) WorkspaceToolButtons(direct != null && !operating) { workspaceTool = it }
                 if (session.mode == "pty") {
                     if (direct != null) key(session.id, direct) { RemoteTerminal(direct, session.id, Modifier.weight(1f)) }
                     else Text("连接远端后读取终端。")
                 } else {
-                if (conversation?.excerpt == true) Text("远端仅提供近期节选", style = MaterialTheme.typography.labelMedium)
                 ChatContent(conversation, history, direct != null, operating, timeline, Modifier.weight(1f),
-                    onOlder = ::openHistory, onLatest = { openHistory(null) }, onAttention = { showActions = true },
+                    onOlder = ::openHistory, onLatest = { history = null; timeline.requestScrollToItem(0) }, onAttention = { showActions = true },
                     onPreviewAttachment = { file ->
                         if (!operating && direct != null && currentWorkspace != null) {
                             operating = true
@@ -563,11 +606,6 @@ internal fun RemoteScreen(
                     AlertDialog(onDismissRequest = { imagePreview = null }, title = { Text(name) },
                         text = { Image(bitmap.asImageBitmap(), contentDescription = name, modifier = Modifier.fillMaxWidth()) },
                         confirmButton = { TextButton(onClick = { imagePreview = null }) { Text("关闭") } })
-                }
-                if (conversation?.needsAttention != true) {
-                    TextButton(onClick = { showActions = true }, enabled = conversation != null) {
-                        Text("会话操作")
-                    }
                 }
                 ChatComposer(draft, { text ->
                     if (receiptScope != null) {
@@ -643,6 +681,57 @@ internal fun RemoteScreen(
             }
             }
             if (session == null) WorkbenchNavigation(tab, !operating, onTab)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionHeader(
+    name: String,
+    detail: String,
+    canGoBack: Boolean,
+    canOpenTools: Boolean,
+    hasTools: Boolean,
+    hasSessionActions: Boolean,
+    canOpenSessionActions: Boolean,
+    canReconnect: Boolean,
+    goBack: () -> Unit,
+    reconnect: () -> Unit,
+    openTool: (WorkspaceTool) -> Unit,
+    openActions: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = goBack, enabled = canGoBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+        }
+        Column(Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (hasTools || hasSessionActions || canReconnect) {
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (hasTools) {
+                        DropdownMenuItem(text = { Text("Git") }, enabled = canOpenTools,
+                            onClick = { menuOpen = false; openTool(WorkspaceTool.Git) })
+                        DropdownMenuItem(text = { Text("快捷任务") }, enabled = canOpenTools,
+                            onClick = { menuOpen = false; openTool(WorkspaceTool.Shortcuts) })
+                    }
+                    if (hasSessionActions) {
+                        DropdownMenuItem(text = { Text("会话操作") }, enabled = canOpenSessionActions,
+                            onClick = { menuOpen = false; openActions() })
+                    }
+                    if (canReconnect) {
+                        DropdownMenuItem(text = { Text("重新连接") },
+                            onClick = { menuOpen = false; reconnect() })
+                    }
+                }
             }
         }
     }

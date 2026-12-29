@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -43,7 +44,7 @@ class WorkbenchConversationTest {
     }
 
     @Test
-    fun historyActionKeepsLatestReachableWithOneTap() {
+    fun historyActionKeepsCachedLatestReachableWhenDisconnected() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val settings = ConnectionSettingsStore(context)
         val original = runBlocking { settings.load(android.os.Build.MODEL) }
@@ -58,7 +59,7 @@ class WorkbenchConversationTest {
                     activity.setContent {
                         MaterialTheme {
                             var history by remember { mutableStateOf(false) }
-                            ChatContent(latest, older.takeIf { history }, connected = true, pageBusy = false,
+                            ChatContent(latest, older.takeIf { history }, connected = !history, pageBusy = false,
                                 timeline = rememberLazyListState(), modifier = Modifier.fillMaxSize(),
                                 onOlder = { cursor ->
                                     assertEquals("message:21", cursor)
@@ -70,7 +71,7 @@ class WorkbenchConversationTest {
                 compose.onNodeWithText("消息 21").assertExists()
                 compose.onNodeWithText("查看更早消息").performClick()
                 compose.onNodeWithText("消息 20").assertExists()
-                compose.onNodeWithText("返回最新消息").performClick()
+                compose.onNodeWithContentDescription("返回最新消息").performClick()
                 compose.onNodeWithText("消息 21").assertExists()
             }
         } finally {
@@ -106,10 +107,10 @@ class WorkbenchConversationTest {
                         }
                     }
                 }
-                compose.onNodeWithText("发送任务").performClick()
+                compose.onNodeWithContentDescription("发送任务").performClick()
                 compose.onNodeWithText("中断任务").performClick()
-                compose.onNodeWithText("回复当前任务").performClick()
-                compose.onNodeWithText("回复当前任务").assertIsNotEnabled()
+                compose.onNodeWithContentDescription("回复当前任务").performClick()
+                compose.onNodeWithContentDescription("回复当前任务").assertIsNotEnabled()
                 compose.onNodeWithText("核对上次操作").performClick()
                 compose.onNodeWithText("中断任务").assertExists()
                 assertEquals(2, sends)

@@ -6,21 +6,32 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -201,36 +212,54 @@ internal fun ChatContent(
             if (onAttention == null) WorkbenchNotice("远端需要处理", "有审批或问题等待处理。")
             else FilledTonalButton(onClick = onAttention) { Text("处理审批或问答") }
         }
-        if (history != null || !nearLatest) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                FilledTonalButton(enabled = connected && !pageBusy, onClick = {
-                    if (history != null) onLatest() else scope.launch {
-                        timeline.animateScrollToItem(0)
-                        followsLatest = true
-                        hasNew = false
-                    }
-                }) { Text(if (history != null) "返回最新消息" else if (hasNew) "有新消息 · 跳到末尾" else "跳到末尾") }
-            }
-        }
         if (page == null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(if (connected) "正在读取对话…" else "连接远端后读取历史", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = timeline, reverseLayout = true,
-                contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(rows, key = { it.id }) { ChatRow(it, onPreviewAttachment.takeIf { connected && !pageBusy }) }
-                item(key = "history-heading") {
-                    val cursor = page.olderCursor
-                    if (cursor != null) {
-                        TextButton(onClick = { onOlder(cursor) }, enabled = connected && !pageBusy,
-                            modifier = Modifier.fillMaxWidth()) { Text(if (pageBusy) "正在读取…" else "查看更早消息") }
-                    } else {
-                        Text(when {
-                            page.excerpt -> "远端仅提供近期消息节选"
-                            rows.isEmpty() -> "暂无可显示的消息"
-                            else -> "已到可读取记录的开头"
-                        }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(Modifier.matchParentSize(), state = timeline, reverseLayout = true,
+                    contentPadding = PaddingValues(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(rows, key = { _, message -> message.id }) { index, message ->
+                        ChatRow(
+                            message,
+                            showAuthor = message.role == "assistant" && rows.getOrNull(index + 1)?.role != message.role,
+                            previewEnabled = connected && !pageBusy,
+                            onPreviewAttachment = onPreviewAttachment,
+                        )
+                    }
+                    item(key = "history-heading") {
+                        val cursor = page.olderCursor
+                        if (cursor != null) {
+                            TextButton(onClick = { onOlder(cursor) }, enabled = connected && !pageBusy,
+                                modifier = Modifier.fillMaxWidth()) { Text(if (pageBusy) "正在读取…" else "查看更早消息") }
+                        } else {
+                            Text(when {
+                                page.excerpt -> "远端仅提供近期消息节选"
+                                rows.isEmpty() -> "暂无可显示的消息"
+                                else -> "已到可读取记录的开头"
+                            }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+                if (history != null || !nearLatest) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            if (history != null) onLatest() else scope.launch {
+                                timeline.animateScrollToItem(0)
+                                followsLatest = true
+                                hasNew = false
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(48.dp),
+                    ) {
+                        BadgedBox(badge = { if (hasNew) Badge() }) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = when {
+                                hasNew -> "有新消息，返回最新消息"
+                                history != null -> "返回最新消息"
+                                else -> "跳到末尾"
+                            })
+                        }
                     }
                 }
             }
@@ -239,15 +268,17 @@ internal fun ChatContent(
 }
 
 @Composable
-private fun ChatRow(message: ChatMessage, onPreviewAttachment: ((PeerAttachment) -> Unit)?) {
+private fun ChatRow(
+    message: ChatMessage, showAuthor: Boolean, previewEnabled: Boolean,
+    onPreviewAttachment: ((PeerAttachment) -> Unit)?,
+) {
     val user = message.role == "user"
     val detail = message.role == "detail"
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
         Column(if (user) Modifier.fillMaxWidth(.84f) else Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!detail) Text(if (user) "你" else "远端助手",
-                modifier = Modifier.align(if (user) Alignment.End else Alignment.Start),
-                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (showAuthor) Text("远端助手", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             Surface(shape = MaterialTheme.shapes.large,
                 color = if (user) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
                 if (detail) {
@@ -256,11 +287,13 @@ private fun ChatRow(message: ChatMessage, onPreviewAttachment: ((PeerAttachment)
                             modifier = Modifier.fillMaxWidth()) { Text((if (expanded) "收起 · " else "展开 · ") + message.title) }
                         if (expanded) ChatText(message.text, Modifier.padding(12.dp))
                     }
-                } else Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                } else Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     if (message.text.isNotBlank()) ChatText(message.text)
                     for (attachment in message.attachments) {
                         if (onPreviewAttachment != null && attachment.mimeType.startsWith("image/")) {
-                            TextButton(onClick = { onPreviewAttachment(attachment) }) { Text("预览 · ${attachment.name}") }
+                            TextButton(onClick = { onPreviewAttachment(attachment) }, enabled = previewEnabled) {
+                                Text("预览 · ${attachment.name}")
+                            }
                         } else Text("附件 · ${attachment.name}", style = MaterialTheme.typography.labelLarge)
                     }
                 }
@@ -300,22 +333,27 @@ internal fun ChatComposer(
 ) {
     val running = latest?.turn != null
     val canSend = latest?.let { if (running) it.steering else it.ready } == true
-    HorizontalDivider()
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(when {
-                !connected -> "已断开 · 草稿保留"
-                hasReceipt -> "上次操作待确认"
-                latest == null -> "正在同步状态"
-                running -> "正在执行"
-                canSend -> "可发送新任务"
-                else -> "远端暂不可发送"
-            }, style = MaterialTheme.typography.labelLarge)
-            if (connected && !hasReceipt && running) TextButton(onClick = onInterrupt, enabled = !busy) { Text("中断任务") }
-            if (hasReceipt) TextButton(onClick = onReceipt, enabled = connected && !busy) { Text("核对上次操作") }
+    var actionsOpen by remember { mutableStateOf(false) }
+    val canAct = connected && !busy && !hasReceipt
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        HorizontalDivider()
+        if (!connected || hasReceipt || running || (latest != null && !canSend)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(when {
+                    !connected -> "已断开 · 草稿保留"
+                    hasReceipt -> "上次操作待确认"
+                    running -> "正在执行"
+                    else -> "远端暂不可发送"
+                }, style = MaterialTheme.typography.labelMedium)
+                if (connected && !hasReceipt && running) {
+                    TextButton(onClick = onInterrupt, enabled = !busy) { Text("中断任务") }
+                }
+                if (hasReceipt) {
+                    TextButton(onClick = onReceipt, enabled = connected && !busy) { Text("核对上次操作") }
+                }
+            }
         }
-        OutlinedTextField(draft, onDraft, Modifier.fillMaxWidth(),
-            label = { Text(if (running) "补充要求" else "远程消息") }, maxLines = 4)
         if (uploadProgress != null) Text("正在上传附件：$uploadProgress%")
         if (attachments.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -328,14 +366,31 @@ internal fun ChatComposer(
             Text(if (onTodo == null) "当前工具不支持运行中回复。草稿会保留。" else "当前工具不支持运行中回复，可以加入待办。",
                 style = MaterialTheme.typography.bodySmall)
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            if (onPickAttachment != null) TextButton(onClick = onPickAttachment,
-                enabled = connected && !busy && !hasReceipt && !running && latest != null && attachments.size < 8) { Text("＋ 附件") }
-            if (onTodo != null) TextButton(onClick = onTodo,
-                enabled = connected && !busy && !hasReceipt && draft.isNotBlank()) { Text("加入待办") }
-            Button(onClick = onSend, enabled = connected && !busy && !hasReceipt && canSend &&
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (onPickAttachment != null || onTodo != null) {
+                Box {
+                    IconButton(onClick = { actionsOpen = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "附件和待办")
+                    }
+                    DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                        if (onPickAttachment != null) {
+                            DropdownMenuItem(text = { Text("添加附件") },
+                                enabled = canAct && !running && latest != null && attachments.size < 8,
+                                onClick = { actionsOpen = false; onPickAttachment() })
+                        }
+                        if (onTodo != null) {
+                            DropdownMenuItem(text = { Text("加入待办") }, enabled = canAct && draft.isNotBlank(),
+                                onClick = { actionsOpen = false; onTodo() })
+                        }
+                    }
+                }
+            }
+            OutlinedTextField(draft, onDraft, Modifier.weight(1f),
+                placeholder = { Text(if (running) "补充要求" else "输入消息") }, maxLines = 4)
+            FilledIconButton(onClick = onSend, enabled = canAct && canSend &&
                 (!running || attachments.isEmpty()) && (draft.isNotBlank() || attachments.isNotEmpty())) {
-                Text(if (running) "回复当前任务" else "发送任务")
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = if (running) "回复当前任务" else "发送任务")
             }
         }
     }

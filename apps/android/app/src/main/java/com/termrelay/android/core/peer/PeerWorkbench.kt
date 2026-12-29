@@ -17,6 +17,8 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -92,6 +94,8 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
     private val mappedCandidate = CompletableDeferred<Unit>()
     private val opened = CompletableDeferred<Unit>()
     private val inbox = Channel<String>(8)
+    // All request types consume the same inbox, so only one can await a reply at a time.
+    private val requests = Mutex()
     private val peer = factory.createPeerConnection(
         PeerConnection.RTCConfiguration(listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())),
         object : PeerConnection.Observer {
@@ -267,15 +271,17 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
     suspend fun workspaceCall(type: String, sessionId: String? = null, requestId: String = uuid(),
         payload: JSONObject.() -> Unit): JSONObject =
         withContext(Dispatchers.Default) {
-            withTimeout(90_000) {
-                val id = requestId
-                val body = json("type" to type, "requestId" to id)
-                if (sessionId != null) body.put("sessionId", sessionId)
-                body.payload()
-                send(body.toString())
-                checkReadError(readWorkspaceReply(id, receive = { JSONObject(inbox.receive()) }, next = { offset ->
-                    send(json("type" to "workspace.reply.next", "requestId" to id, "replyOffset" to offset).toString())
-                }))
+            requests.withLock {
+                withTimeout(90_000) {
+                    val id = requestId
+                    val body = json("type" to type, "requestId" to id)
+                    if (sessionId != null) body.put("sessionId", sessionId)
+                    body.payload()
+                    send(body.toString())
+                    checkReadError(readWorkspaceReply(id, receive = { JSONObject(inbox.receive()) }, next = { offset ->
+                        send(json("type" to "workspace.reply.next", "requestId" to id, "replyOffset" to offset).toString())
+                    }))
+                }
             }
         }
 
@@ -289,34 +295,38 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
     ): PeerReceipt = sendCommandFrame(sessionId, id,
         encodePeerCommand(type, sessionId, id, text, turn, launch, value, approval, decision, questions, answers), timeout)
 
-    suspend fun sendCommandFrame(sessionId: String, id: String, encoded: String, timeout: Long = 15_000L): PeerReceipt = withTimeout(timeout) {
-        send(encoded)
-        while (true) {
-            val reply = JSONObject(inbox.receive())
-            if (reply.optString("type") == "turn.ack" && reply.optString("sessionId").equals(sessionId, ignoreCase = true)
-                && reply.optString("commandId").equals(id, ignoreCase = true)) return@withTimeout PeerReceipt(
-                reply.getString("status"), reply.optString("message").takeIf { it.isNotBlank() && !reply.isNull("message") },
-            )
+    suspend fun sendCommandFrame(sessionId: String, id: String, encoded: String, timeout: Long = 15_000L): PeerReceipt = requests.withLock {
+        withTimeout(timeout) {
+            send(encoded)
+            while (true) {
+                val reply = JSONObject(inbox.receive())
+                if (reply.optString("type") == "turn.ack" && reply.optString("sessionId").equals(sessionId, ignoreCase = true)
+                    && reply.optString("commandId").equals(id, ignoreCase = true)) return@withTimeout PeerReceipt(
+                    reply.getString("status"), reply.optString("message").takeIf { it.isNotBlank() && !reply.isNull("message") },
+                )
+            }
+            @Suppress("UNREACHABLE_CODE")
+            error("Unreachable")
         }
-        @Suppress("UNREACHABLE_CODE")
-        error("Unreachable")
     }
 
     private suspend fun read(
         type: String, sessionId: String? = null, payload: JSONObject.() -> Unit = {},
-    ): JSONObject = withTimeout(12_000) {
-        val id = uuid()
-        val body = json("type" to type, "requestId" to id)
-        if (sessionId != null) body.put("sessionId", sessionId)
-        body.payload()
-        send(body.toString())
-        while (true) {
-            val response = JSONObject(inbox.receive())
-            if (response.optString("type") != "peer.read.result" || !response.optString("requestId").equals(id, ignoreCase = true)) continue
-            return@withTimeout checkReadError(response)
+    ): JSONObject = requests.withLock {
+        withTimeout(12_000) {
+            val id = uuid()
+            val body = json("type" to type, "requestId" to id)
+            if (sessionId != null) body.put("sessionId", sessionId)
+            body.payload()
+            send(body.toString())
+            while (true) {
+                val response = JSONObject(inbox.receive())
+                if (response.optString("type") != "peer.read.result" || !response.optString("requestId").equals(id, ignoreCase = true)) continue
+                return@withTimeout checkReadError(response)
+            }
+            @Suppress("UNREACHABLE_CODE")
+            error("Unreachable")
         }
-        @Suppress("UNREACHABLE_CODE")
-        error("Unreachable")
     }
 
     private fun checkReadError(response: JSONObject): JSONObject {
