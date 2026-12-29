@@ -661,7 +661,7 @@ struct LocalAgentTranscript: View {
         let laterQuestions = history[end...].filter(\.isPendingQuestion)
         AgentTranscript(
             sessionID: session.id, directory: session.directory, isRunning: isRunning && end == history.count,
-            latestItemID: history.last?.id, hasNewerPage: end < history.count,
+            latestItem: history.last, hasNewerPage: end < history.count,
             onJumpToEnd: { readingStart = history.suffix(pageSize).first?.id }
         ) {
             if start > 0 {

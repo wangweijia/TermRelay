@@ -27,6 +27,74 @@ private struct PagedTranscript: View {
 
 final class AgentChatScrollingTests: XCTestCase {
     @MainActor
+    func testAppendedAndStreamingMessagesOnlyFollowWhileAlreadyAtBottom() async throws {
+        let sessionID = UUID()
+        var jumps = 0
+        func transcript(count: Int, lines: Int) -> some View {
+            let latest = AgentTimelineItem.message(.init(id: "last-\(count)", role: .assistant,
+                text: String(repeating: "新消息\n", count: lines), isStreaming: true, sourceID: "last", turnID: nil))
+            return AgentTranscript(sessionID: sessionID, isRunning: false, latestItem: latest,
+                                   onJumpToEnd: { jumps += 1 }) {
+                ForEach(0..<count, id: \.self) { index in
+                    Text("消息 \(index)").frame(height: 32)
+                }
+                Text(String(repeating: "新消息\n", count: lines))
+            }
+        }
+        let host = NSHostingView(rootView: transcript(count: 30, lines: 1))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 420, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func settle() async throws {
+            for _ in 0..<5 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func findScroll(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap { findScroll(in: $0) }.first
+        }
+        try await settle()
+        let scroll = try XCTUnwrap(findScroll(in: host))
+        let document = try XCTUnwrap(scroll.documentView)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+
+        host.rootView = transcript(count: 31, lines: 4)
+        try await settle()
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+        XCTAssertEqual(jumps, 1)
+
+        host.rootView = transcript(count: 31, lines: 12)
+        try await settle()
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+        XCTAssertEqual(jumps, 2)
+
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle()
+        let readingY = scroll.documentVisibleRect.minY
+        XCTAssertLessThan(scroll.documentVisibleRect.maxY, document.bounds.maxY)
+        host.rootView = transcript(count: 32, lines: 16)
+        try await settle()
+        XCTAssertEqual(scroll.documentVisibleRect.minY, readingY, accuracy: 1)
+        XCTAssertEqual(jumps, 2)
+
+        for _ in 0..<3 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: document.bounds.maxY - scroll.documentVisibleRect.height))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await settle()
+            if abs(scroll.documentVisibleRect.maxY - document.bounds.maxY) <= 1 { break }
+        }
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+        host.rootView = transcript(count: 33, lines: 18)
+        try await settle()
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+        XCTAssertEqual(jumps, 3)
+    }
+
+    @MainActor
     func testJumpLoadsLatestPageOnceAndNewOutputDoesNotMoveViewport() async throws {
         let id = UUID()
         var jump: (() -> Void)?

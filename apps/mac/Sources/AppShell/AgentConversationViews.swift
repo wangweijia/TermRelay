@@ -4,7 +4,7 @@ struct AgentTranscript<Rows: View>: View {
     let sessionID: UUID
     var directory: URL? = nil
     let isRunning: Bool
-    var latestItemID: String?
+    var latestItem: AgentTimelineItem?
     var hasNewerPage = false
     var onJumpToEnd: (() -> Void)? = nil
     @ViewBuilder let rows: Rows
@@ -12,7 +12,14 @@ struct AgentTranscript<Rows: View>: View {
     @State private var atEnd = true
     @State private var hasNewOutput = false
 
+    private struct LatestContent: Equatable {
+        let item: AgentTimelineItem?
+        let hasNewerPage: Bool
+    }
+
     var body: some View {
+        // The layout for incoming content can move the bottom before onChange runs.
+        let wasAtEnd = atEnd
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 ScrollView {
@@ -34,10 +41,15 @@ struct AgentTranscript<Rows: View>: View {
                 }
                 .environment(\.agentLinkDirectory, directory)
                 .onAppear {
-                    if latestItemID != nil { proxy.scrollTo(sessionID, anchor: .bottom) }
+                    if latestItem != nil || hasNewerPage { proxy.scrollTo(sessionID, anchor: .bottom) }
                 }
-                .onChange(of: latestItemID) {
-                    if !atEnd || hasNewerPage { hasNewOutput = true }
+                .onChange(of: LatestContent(item: latestItem, hasNewerPage: hasNewerPage)) { previous, current in
+                    guard current.item != nil, current.item != previous.item else { return }
+                    if wasAtEnd && !previous.hasNewerPage {
+                        requestJumpToEnd()
+                    } else {
+                        hasNewOutput = true
+                    }
                 }
                 .onChange(of: jumpRequest) {
                     // The latest page must be in the view hierarchy before targeting its bottom.
@@ -47,11 +59,7 @@ struct AgentTranscript<Rows: View>: View {
                     if !hasNewerPage { proxy.scrollTo(sessionID, anchor: .bottom) }
                 }
                 Divider()
-                Button {
-                    onJumpToEnd?()
-                    hasNewOutput = false
-                    jumpRequest += 1
-                } label: {
+                Button(action: requestJumpToEnd) {
                     Label(hasNewOutput ? "有新消息" : "跳到末尾", systemImage: "arrow.down.to.line")
                 }
                 .font(.caption)
@@ -65,6 +73,12 @@ struct AgentTranscript<Rows: View>: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private func requestJumpToEnd() {
+        onJumpToEnd?()
+        hasNewOutput = false
+        jumpRequest += 1
     }
 }
 

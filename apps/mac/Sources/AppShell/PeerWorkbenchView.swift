@@ -200,12 +200,14 @@ struct PeerWorkbenchView: View {
     }
 
     private func conversationView(_ conversation: PeerConversation) -> some View {
-        VStack(spacing: 0) {
+        let readingHistory = conversation.readingHistory == true
+        let latestItem = conversation.timeline?.last ?? conversation.messages.last.map { .message(messageState($0)) }
+        return VStack(spacing: 0) {
             AgentTranscript(sessionID: conversation.sessionId, isRunning: conversation.running,
-                            latestItemID: conversation.timeline?.last?.id ?? conversation.messages.last?.id,
-                            hasNewerPage: conversation.readingHistory == true,
+                            latestItem: readingHistory ? nil : latestItem,
+                            hasNewerPage: readingHistory,
                             onJumpToEnd: {
-                                if conversation.readingHistory == true {
+                                if readingHistory {
                                     Task { await workbench.showHistory(.latest, using: app) }
                                 }
                             }) {
@@ -233,16 +235,12 @@ struct PeerWorkbenchView: View {
                             }
                         }
                     }
-                    if conversation.readingHistory == true {
+                    if readingHistory {
                         Button("显示较新消息") { Task { await workbench.showHistory(.newer, using: app) } }
                     }
                 } else {
                     ForEach(conversation.messages) { item in
-                        AgentMessageBubble(
-                            message: AgentMessageViewState(id: item.id, role: item.role == "user" ? .user : .assistant,
-                                                           text: item.text, isStreaming: false, sourceID: item.id, turnID: nil),
-                            sessionID: conversation.sessionId, allowsFileLinks: false
-                        )
+                        AgentMessageBubble(message: messageState(item), sessionID: conversation.sessionId, allowsFileLinks: false)
                     }
                 }
             }
@@ -254,6 +252,11 @@ struct PeerWorkbenchView: View {
 
             PeerComposer(workbench: workbench, conversation: conversation, selectedGrant: selectedGrant, submit: submit)
         }
+    }
+
+    private func messageState(_ item: PeerConversation.Message) -> AgentMessageViewState {
+        AgentMessageViewState(id: item.id, role: item.role == "user" ? .user : .assistant,
+                              text: item.text, isStreaming: false, sourceID: item.id, turnID: nil)
     }
 
     private struct PeerComposer: View {
