@@ -45,7 +45,7 @@ internal fun LaunchSessionDialog(
     val launch = PeerLaunch(tool, name.trim(), directory.trim(), folder.trim())
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("新建 ACP 会话") },
+        title = { Text("新建会话") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {

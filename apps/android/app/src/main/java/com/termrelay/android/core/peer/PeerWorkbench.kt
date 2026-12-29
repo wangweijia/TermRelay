@@ -1,6 +1,7 @@
 package com.termrelay.android.core.peer
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import com.termrelay.android.BuildConfig
 import com.google.crypto.tink.subtle.Ed25519Verify
@@ -32,17 +33,18 @@ import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 
-internal data class Workspace(val route: String, val name: String, val device: String, val key: String)
+internal data class Workspace(val route: String, val name: String, val device: String, val key: String, val workspaceId: String = "")
 internal data class RemoteSession(val id: String, val name: String, val mode: String, val tool: String = "", val state: String = "")
-internal data class SessionCatalog(val sessions: List<RemoteSession>, val launchTools: List<String>)
-internal data class ChatMessage(val id: String, val role: String, val text: String, val title: String = "")
+internal data class SessionCatalog(val sessions: List<RemoteSession>, val launchTools: List<String>, val toolsAvailable: Boolean)
+internal data class ChatMessage(val id: String, val role: String, val text: String, val title: String = "",
+    val attachments: List<PeerAttachment> = emptyList())
 internal data class PeerApproval(val id: String, val turn: String, val title: String, val detail: String?, val allowOnce: Boolean, val deny: Boolean)
 internal data class PeerChoice(val label: String, val description: String)
 internal data class PeerQuestion(val id: String, val title: String, val prompt: String, val options: List<PeerChoice>, val allowsOther: Boolean, val secret: Boolean)
 internal data class PeerQuestions(val id: String, val turn: String, val questions: List<PeerQuestion>)
 internal data class PeerTodo(val id: String, val text: String)
 internal data class PeerLaunch(val toolKey: String, val name: String, val subdirectory: String, val newFolder: String) {
-    val valid: Boolean get() = toolKey.isNotBlank() && !toolKey.equals("shell", true) && name.length <= 128 &&
+    val valid: Boolean get() = toolKey.isNotBlank() && name.length <= 128 &&
         (subdirectory.isEmpty() || validRelativeDirectory(subdirectory)) &&
         (newFolder.isEmpty() || newFolder.length <= 255 && '/' !in newFolder && validRelativeDirectory(newFolder))
 }
@@ -79,7 +81,8 @@ internal fun workspaces(snapshot: JSONObject, identity: PeerIdentity): List<Work
         val controller = item.getJSONObject("controller")
         val host = item.getJSONObject("host")
         if (controller.optString("id") != identity.id || controller.optString("publicKey") != identity.publicKey) null
-        else Workspace(item.getString("id"), item.getString("workspaceName"), host.getString("name"), host.getString("publicKey"))
+        else Workspace(item.getString("id"), item.getString("workspaceName"), host.getString("name"),
+            host.getString("publicKey"), item.getString("workspaceId"))
     }
 
 internal class PeerWorkbench(context: Context) : AutoCloseable {
@@ -243,13 +246,14 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
     suspend fun sessions(): List<RemoteSession> = sessionCatalog().sessions
 
     suspend fun sessionCatalog(): SessionCatalog {
-        val result = read("sessions.list")
+        val result = read("sessions.list") { put("supportsTerminal", true) }
         val sessions = result.list("sessions").map {
             RemoteSession(it.getString("id"), it.getString("name"), it.optString("runtimeMode"), it.optString("toolKey"), it.optString("state"))
         }
         val tools = result.optJSONObject("workspaceFeatures")?.optJSONArray("launchTools")
         val toolKeys = if (tools == null) emptyList() else List(tools.length(), tools::getString)
-        return SessionCatalog(sessions, toolKeys.filterNot { it.equals("shell", true) }.distinct())
+        return SessionCatalog(sessions, toolKeys.distinct(),
+            result.optJSONObject("workspaceFeatures") != null)
     }
 
     suspend fun conversation(id: String, before: String? = null): Conversation = withContext(Dispatchers.Default) {
@@ -259,6 +263,21 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
         }.getJSONObject("conversation")
         decodeConversation(id, snapshot)
     }
+
+    suspend fun workspaceCall(type: String, sessionId: String? = null, requestId: String = uuid(),
+        payload: JSONObject.() -> Unit): JSONObject =
+        withContext(Dispatchers.Default) {
+            withTimeout(90_000) {
+                val id = requestId
+                val body = json("type" to type, "requestId" to id)
+                if (sessionId != null) body.put("sessionId", sessionId)
+                body.payload()
+                send(body.toString())
+                checkReadError(readWorkspaceReply(id, receive = { JSONObject(inbox.receive()) }, next = { offset ->
+                    send(json("type" to "workspace.reply.next", "requestId" to id, "replyOffset" to offset).toString())
+                }))
+            }
+        }
 
     suspend fun command(type: String, sessionId: String, id: String, text: String? = null, turn: String? = null): String =
         sendCommand(type, sessionId, id, text, turn).status
@@ -294,11 +313,27 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
         while (true) {
             val response = JSONObject(inbox.receive())
             if (response.optString("type") != "peer.read.result" || !response.optString("requestId").equals(id, ignoreCase = true)) continue
-            if (!response.isNull("error")) throw RemoteFailure(response.getString("error"))
-            return@withTimeout response
+            return@withTimeout checkReadError(response)
         }
         @Suppress("UNREACHABLE_CODE")
         error("Unreachable")
+    }
+
+    private fun checkReadError(response: JSONObject): JSONObject {
+        if (!response.isNull("error")) throw RemoteFailure(response.getString("error"))
+        return response
+    }
+
+    suspend fun terminal(sessionId: String, offset: Long?): JSONObject = read("terminal.read", sessionId) {
+        put("supportsTerminal", true)
+        if (offset != null) put("terminalOffset", offset)
+    }.getJSONObject("terminal")
+
+    fun terminalInput(sessionId: String, bytes: ByteArray? = null, columns: Int? = null, rows: Int? = null) {
+        send(json("type" to "terminal.input", "sessionId" to sessionId).apply {
+            if (bytes != null) put("bytes", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            if (columns != null && rows != null) put("columns", columns).put("rows", rows)
+        }.toString())
     }
 
     private suspend fun setDescription(description: SessionDescription, local: Boolean) =

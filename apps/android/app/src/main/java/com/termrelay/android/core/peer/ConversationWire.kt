@@ -53,7 +53,8 @@ internal fun decodeConversation(id: String, snapshot: JSONObject): Conversation 
             if (size == CONVERSATION_PAGE_SIZE) continue
             val key = value.optString("id").takeIf { it.isNotBlank() } ?: continue
             val row = when (kind) {
-                "message" -> ChatMessage("message:$key", value.getString("role"), value.getString("text"))
+                "message" -> ChatMessage("message:$key", value.getString("role"), value.getString("text"),
+                    attachments = if (value.isNull("attachments")) emptyList() else value.list("attachments").map(::decodeAttachment))
                 "reasoning" -> ChatMessage("reasoning:$key", "detail", value.getString("text"), "思考摘要")
                 "plan" -> ChatMessage("plan:$key", "detail", value.getString("text"), "计划")
                 "command" -> ChatMessage("command:$key", "detail", value.getString("output"), value.getString("command").take(160))

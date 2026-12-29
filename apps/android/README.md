@@ -1,6 +1,6 @@
 # TermRelay Android
 
-原生 Kotlin + Jetpack Compose 远程工作台。本机不执行智能体或终端。当前提供 **公网 P2P ACP 预览版**：浏览器设备配对、发现开启 P2P 的 Mac、浏览工作区和已有会话、查看近期 ACP 对话、发送新任务、在工具支持时回复当前任务、中断任务、核对原操作回执。
+原生 Kotlin + Jetpack Compose 远程工作台。本机不执行智能体或终端。当前提供 **公网 P2P 预览版**：浏览器设备配对、发现开启 P2P 的 Mac、浏览工作区和已有会话、查看近期 ACP 对话、发送新任务、在工具支持时回复当前任务、中断任务、核对原操作回执。
 
 未保存地址时自动填入 `wss://termrelay.wqyhomes.com/ws/client-public`。地址仍可编辑，已有配置不会被覆盖。
 
@@ -8,7 +8,9 @@
 
 支持时间线的 Mac 提供最近一页和按游标读取更早记录；旧 Mac 仍显示近期节选。聊天保留最新页与当前历史页，各最多 20 条普通记录，不累积所有历史。草稿在当前工作台内按会话保留。连接工作区后，可以用 Mac 上已启用的工具创建 ACP 会话，支持填写相对子目录或新建文件夹。聊天输入可加入待办；在「会话操作」可移除待办、提交当前轮次的问答、对远端允许的审批选择仅允许一次或拒绝。创建和会话操作结果未知时只能核对原回执，不自动重发。
 
-完整范围和验收标准见 [Android 开发与验收规格](../../docs/ANDROID_APP_DESIGN.md)。局域网匿名接入、远端工具配置、附件、Shell、Git、快捷任务、通知及跨网自动恢复尚未交付；此版本不代表 A01–A15 全部通过。浏览器未授权前不会发现设备；不需要再勾选 Android 可见工作区。通过 ADB 安装后可在系统「全部应用」找到 TermRelay；主屏幕快捷方式由系统启动器管理。
+工作区和会话可打开 Git（状态、Fetch、逐文件 Diff、暂存、提交、Pull、Push）与快捷任务（运行、查看输出、回答和停止）。Shell 在 Mac 运行，Android 使用离线打包的 xterm.js 交互并按字节增量读取输出。聊天可通过系统文件选择器上传 PNG、JPEG、WebP、PDF、TXT 和 Markdown，单文件最多 20 MiB、每条消息最多 8 个；附件只能随新任务发送，历史图片可查看缩略图。设置可开启免费的 Android 本地任务通知，仅在 App 与当前会话保持连接时生效，不依赖云推送。
+
+完整范围和验收标准见 [Android 开发与验收规格](../../docs/ANDROID_APP_DESIGN.md)。局域网匿名接入、远端工具配置、远端文件预览和跨网自动恢复尚未交付；此版本不代表 A01–A15 全部通过。浏览器未授权前不会发现设备；不需要再勾选 Android 可见工作区。通过 ADB 安装后可在系统「全部应用」找到 TermRelay；主屏幕快捷方式由系统启动器管理。
 
 ## 部署前置
 
@@ -22,7 +24,7 @@
 - JDK 17（设置 `JAVA_HOME`）、Android SDK Platform 35、Build Tools 35.0.0 和 Android Platform Tools。
 - 设置 `ANDROID_HOME` 指向 SDK，或在本目录的 `local.properties` 设置 `sdk.dir`。macOS 上使用 Android Studio 默认 SDK 时，可设 `export ANDROID_HOME="$HOME/Library/Android/sdk"`。
 - Gradle 8.11.1 由本目录的 Wrapper 固定，不需要全局 Gradle。应用最低支持 Android 10（API 29）。
-- 根命令使用项目要求的 Node.js 和 pnpm；Android Studio 也可直接打开本目录。
+- 根命令使用项目要求的 Node.js 和 pnpm。先在仓库根执行 `pnpm install`，Gradle 从 Web 已锁定的 xterm.js 依赖提取离线终端资源。Android Studio 也可直接打开本目录。
 
 通过 Homebrew 安装 `openjdk@17` 时，可用 `export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"` 指定 JDK，无需替换系统 Java。
 
@@ -64,6 +66,6 @@ ANDROID_SERIAL="$SERIAL" apps/android/gradlew -p apps/android :app:connectedDebu
 adb -s "$SERIAL" reverse --remove tcp:37881
 ```
 
-这个用例用回环端口交换签名信令；ADB 转发不承载 WebRTC 数据。运行前让手机和 Mac 接入可互通、未开启客户端隔离的网络。业务请求经真实 Android WebRTC ↔ Mac helper DataChannel，Mac 回应为确定性测试数据，不启动 Agent。它不替代正式 Server 公网配对或真实 Mac 工作台验收。
+这个用例用回环端口交换签名信令；ADB 转发不承载 WebRTC 数据。运行前让手机和 Mac 接入可互通、未开启客户端隔离的网络。业务请求经真实 Android WebRTC ↔ Mac helper DataChannel，覆盖 ACP 回执、Git 大分片、快捷任务、终端偏移和附件引用；Mac 回应为确定性测试数据，不启动 Agent 或执行真实 Git、Shell 和快捷任务。它不替代正式 Server 公网配对或真实 Mac 工作台验收。
 
 调试版连接失败时，可用 `adb -s "$SERIAL" logcat -d -s TermRelayPeer:D` 区分信令握手、远端应答及 ICE 检查。日志只记录阶段、候选类型和连接计数，不打印 SDP、网络地址或凭据。

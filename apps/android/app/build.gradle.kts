@@ -26,6 +26,21 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/terminalAssets"))
+}
+
+val xterm = rootProject.layout.projectDirectory.dir("../web/node_modules/@xterm/xterm")
+val syncTerminalAssets by tasks.registering(Sync::class) {
+    from(xterm) { include("lib/xterm.js", "css/xterm.css", "LICENSE") }
+    into(layout.buildDirectory.dir("generated/terminalAssets/terminal"))
+}
+tasks.named("preBuild") {
+    dependsOn(syncTerminalAssets)
+    doFirst {
+        check(xterm.file("lib/xterm.js").asFile.isFile && xterm.file("css/xterm.css").asFile.isFile) {
+            "Missing bundled terminal assets; run pnpm install from the repository root."
+        }
+    }
 }
 
 kotlin {

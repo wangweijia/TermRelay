@@ -8,7 +8,7 @@ import org.json.JSONObject
 internal fun encodePeerCommand(
     type: String, sessionId: String, id: String, text: String? = null, turn: String? = null,
     launch: PeerLaunch? = null, value: String? = null, approval: PeerApproval? = null, decision: String? = null,
-    questions: PeerQuestions? = null, answers: Map<String, String> = emptyMap(),
+    questions: PeerQuestions? = null, answers: Map<String, String> = emptyMap(), attachmentIds: List<String> = emptyList(),
 ): String {
     val body = json("type" to type, "sessionId" to sessionId, "commandId" to id)
     if (turn != null) body.put("turnId", turn)
@@ -39,6 +39,10 @@ internal fun encodePeerCommand(
     if (text != null) {
         if (text.toByteArray().size > 48 * 1024) throw RemoteFailure("消息超过远端大小限制。")
         body.put("text", text)
+    }
+    if (attachmentIds.isNotEmpty()) {
+        if (type != "turn.start" || attachmentIds.size > 8) throw RemoteFailure("附件只能随新任务发送，每条最多 8 个。")
+        body.put("attachmentIDs", JSONArray(attachmentIds))
     }
     val encoded = body.toString()
     if (encoded.toByteArray().size > 52 * 1024) throw RemoteFailure("操作数据超过直连大小限制。")

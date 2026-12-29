@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.termrelay.android.core.peer.ChatMessage
+import com.termrelay.android.core.peer.PeerAttachment
 import com.termrelay.android.core.peer.Conversation
 import com.termrelay.android.core.peer.RemoteSession
 import com.termrelay.android.core.peer.Workspace
@@ -129,7 +130,7 @@ internal fun SessionDirectory(
             }
             if (visible.isEmpty()) item {
                 WorkbenchNotice(
-                    if (sessions.isEmpty()) "没有打开的 ACP 会话" else "未找到匹配会话",
+                    if (sessions.isEmpty()) "没有打开的会话" else "未找到匹配会话",
                     if (sessions.isEmpty()) "先在远端 Mac 打开一个会话。" else "试试其他关键词或清除筛选。",
                 )
             }
@@ -137,13 +138,13 @@ internal fun SessionDirectory(
             item { WorkbenchNotice("会话尚未同步", "连接远端后才会显示会话。") }
         }
         items(visible, key = { it.id }) { session ->
-            Card(onClick = { onSession(session) }, enabled = connected && session.mode == "acp",
+            Card(onClick = { onSession(session) }, enabled = connected && session.mode in setOf("acp", "pty"),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(session.name, style = MaterialTheme.typography.titleMedium)
                     Text(listOfNotNull(session.tool.takeIf(String::isNotBlank),
-                        if (session.mode != "acp") "此版本暂不支持终端" else if (session.state == "running") "运行中" else "ACP")
+                        if (session.mode == "pty") "终端" else if (session.state == "running") "运行中" else "ACP")
                         .joinToString(" · "), style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -166,6 +167,7 @@ internal fun WorkbenchNotice(title: String, description: String) {
 internal fun ChatContent(
     latest: Conversation?, history: Conversation?, connected: Boolean, pageBusy: Boolean, timeline: LazyListState,
     modifier: Modifier = Modifier, onOlder: (String) -> Unit, onLatest: () -> Unit, onAttention: (() -> Unit)? = null,
+    onPreviewAttachment: ((PeerAttachment) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val page = history ?: latest
@@ -217,7 +219,7 @@ internal fun ChatContent(
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = timeline, reverseLayout = true,
                 contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(rows, key = { it.id }) { ChatRow(it) }
+                items(rows, key = { it.id }) { ChatRow(it, onPreviewAttachment.takeIf { connected && !pageBusy }) }
                 item(key = "history-heading") {
                     val cursor = page.olderCursor
                     if (cursor != null) {
@@ -237,7 +239,7 @@ internal fun ChatContent(
 }
 
 @Composable
-private fun ChatRow(message: ChatMessage) {
+private fun ChatRow(message: ChatMessage, onPreviewAttachment: ((PeerAttachment) -> Unit)?) {
     val user = message.role == "user"
     val detail = message.role == "detail"
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
@@ -254,7 +256,14 @@ private fun ChatRow(message: ChatMessage) {
                             modifier = Modifier.fillMaxWidth()) { Text((if (expanded) "收起 · " else "展开 · ") + message.title) }
                         if (expanded) ChatText(message.text, Modifier.padding(12.dp))
                     }
-                } else ChatText(message.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                } else Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    if (message.text.isNotBlank()) ChatText(message.text)
+                    for (attachment in message.attachments) {
+                        if (onPreviewAttachment != null && attachment.mimeType.startsWith("image/")) {
+                            TextButton(onClick = { onPreviewAttachment(attachment) }) { Text("预览 · ${attachment.name}") }
+                        } else Text("附件 · ${attachment.name}", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }
@@ -286,6 +295,8 @@ private fun ChatText(text: String, modifier: Modifier = Modifier) {
 internal fun ChatComposer(
     draft: String, onDraft: (String) -> Unit, latest: Conversation?, connected: Boolean, busy: Boolean, hasReceipt: Boolean,
     onSend: () -> Unit, onInterrupt: () -> Unit, onReceipt: () -> Unit, onTodo: (() -> Unit)? = null,
+    attachments: List<PeerAttachment> = emptyList(), uploadProgress: Int? = null,
+    onPickAttachment: (() -> Unit)? = null, onRemoveAttachment: (PeerAttachment) -> Unit = {},
 ) {
     val running = latest?.turn != null
     val canSend = latest?.let { if (running) it.steering else it.ready } == true
@@ -305,14 +316,25 @@ internal fun ChatComposer(
         }
         OutlinedTextField(draft, onDraft, Modifier.fillMaxWidth(),
             label = { Text(if (running) "补充要求" else "远程消息") }, maxLines = 4)
+        if (uploadProgress != null) Text("正在上传附件：$uploadProgress%")
+        if (attachments.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                for (file in attachments) TextButton(onClick = { onRemoveAttachment(file) },
+                    enabled = connected && !busy && !hasReceipt) { Text("${file.name} ×") }
+            }
+            if (running) Text("附件仅可随新任务发送。", style = MaterialTheme.typography.bodySmall)
+        }
         if (connected && running && !canSend && !hasReceipt) {
             Text(if (onTodo == null) "当前工具不支持运行中回复。草稿会保留。" else "当前工具不支持运行中回复，可以加入待办。",
                 style = MaterialTheme.typography.bodySmall)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (onPickAttachment != null) TextButton(onClick = onPickAttachment,
+                enabled = connected && !busy && !hasReceipt && !running && latest != null && attachments.size < 8) { Text("＋ 附件") }
             if (onTodo != null) TextButton(onClick = onTodo,
                 enabled = connected && !busy && !hasReceipt && draft.isNotBlank()) { Text("加入待办") }
-            Button(onClick = onSend, enabled = connected && !busy && !hasReceipt && canSend && draft.isNotBlank()) {
+            Button(onClick = onSend, enabled = connected && !busy && !hasReceipt && canSend &&
+                (!running || attachments.isEmpty()) && (draft.isNotBlank() || attachments.isNotEmpty())) {
                 Text(if (running) "回复当前任务" else "发送任务")
             }
         }

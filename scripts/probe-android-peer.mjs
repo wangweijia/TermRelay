@@ -8,6 +8,8 @@ if (!helper || !/^\d+$/.test(port ?? '') || Number(port) < 1024 || Number(port) 
   throw new Error('Usage: node scripts/probe-android-peer.mjs <termrelay-peer> <port>');
 }
 const sessionId = '631fe1c4-5c45-4de6-a608-3c862cd381e2';
+const terminalId = '4a4889d6-7d79-4308-812c-cba1b3622531';
+const prompt = Buffer.from('\u001b[32m中文');
 const bytes = signal => Buffer.from(['termrelay-peer-signal-v1', signal.grantId, signal.connectionId,
   signal.kind, signal.issuedAt, signal.sdp].join('\n'));
 
@@ -20,6 +22,9 @@ const server = createServer(socket => {
   let buffer = Buffer.alloc(0);
   let ran = false;
   let lastCommand;
+  let terminalInput = false;
+  let attachmentId;
+  let pendingReply;
   const activeTurn = 'fixture-turn';
   let interrupted = false;
   const timeout = setTimeout(() => fail(new Error('Fixture timed out')), 60_000);
@@ -79,7 +84,51 @@ const server = createServer(socket => {
         const request = JSON.parse(text);
         const reply = (data) => send('M', JSON.stringify({ type: 'peer.read.result', requestId: request.requestId, ...data }));
         const ack = () => send('M', JSON.stringify({ type: 'turn.ack', commandId: request.commandId, sessionId, status: 'completed' }));
-        if (request.type === 'sessions.list') reply({ sessions: [{ id: sessionId, name: 'Mac fixture', runtimeMode: 'acp' }] });
+        const chunk = (id, offset) => {
+          const end = Math.min(offset + 32 * 1024, pendingReply.length);
+          send('M', JSON.stringify({ type: 'workspace.reply.part', requestId: id, offset,
+            isLast: end === pendingReply.length, bytes: pendingReply.subarray(offset, end).toString('base64') }));
+          if (end === pendingReply.length) pendingReply = undefined;
+        };
+        const fragmented = (data) => {
+          pendingReply = Buffer.from(JSON.stringify({ type: 'peer.read.result', requestId: request.requestId, ...data }));
+          chunk(request.requestId, 0);
+        };
+        if (request.type === 'sessions.list' && request.supportsTerminal === true) reply({
+          sessions: [{ id: sessionId, name: 'Mac fixture', runtimeMode: 'acp' },
+            { id: terminalId, name: 'Fixture tty', runtimeMode: 'pty' }],
+          workspaceFeatures: { launchTools: ['shell', 'codex'] },
+        });
+        else if (request.type === 'workspace.git' && request.sessionId === sessionId) {
+          const { action, expectedRoot } = request.git;
+          if (action.overview?.fetch === true) fragmented({ gitOutput: { root: 'file:///fixture', snapshot: { branch: 'main', files: [] } } });
+          else if (action.diff?._0 === 'test.txt' && action.diff.staged === false && expectedRoot === 'file:///fixture') {
+            fragmented({ gitOutput: { diff: 'x'.repeat(33_000) } });
+          } else throw new Error('Invalid Git request');
+        } else if (request.type === 'workspace.reply.next' && pendingReply && request.replyOffset === 32 * 1024) {
+          chunk(request.requestId, request.replyOffset);
+        } else if (request.type === 'workspace.shortcuts' && request.shortcut.action === 'list') {
+          fragmented({ shortcuts: [{ name: 'Fixture task' }] });
+        } else if (request.type === 'terminal.read' && request.sessionId === terminalId) {
+          if (request.terminalOffset === undefined) reply({
+            terminal: { start: 0, next: prompt.length, reset: true, data: prompt.toString('base64'), state: 'running' },
+          });
+          else if (request.terminalOffset === prompt.length && terminalInput) reply({
+            terminal: { start: prompt.length, next: prompt.length, reset: false, data: '', state: 'running' },
+          });
+          else throw new Error('Invalid terminal offset or missing input');
+        } else if (request.type === 'terminal.input' && request.sessionId === terminalId &&
+            request.bytes === 'Aw==' && request.columns === 80 && request.rows === 24) {
+          terminalInput = true;
+        } else if (request.type === 'session.attachment' && request.sessionId === sessionId &&
+            request.attachment.requestId === request.requestId && request.attachment.workspaceId === 'fixture') {
+          const { operation, attachment, data, final } = request.attachment;
+          if (operation === 'upload' && data === 'aGVsbG8=' && final === true && attachment.size === 5 &&
+              attachment.id === request.attachment.attachmentId) attachmentId = attachment.id;
+          else if (operation === 'delete' && request.attachment.attachmentId === attachmentId) attachmentId = undefined;
+          else throw new Error('Invalid attachment request');
+          fragmented({ attachmentResult: { requestId: request.requestId, status: 'ok' } });
+        }
         else if (request.type === 'session.read' && request.sessionId === sessionId && request.supportsTimeline === true
             && (request.beforeItemID === undefined || request.beforeItemID === 'message:m1')) {
           reply({ conversation: { sessionId, ready: !ran || interrupted, ...(ran && !interrupted ? {
@@ -90,7 +139,8 @@ const server = createServer(socket => {
             role: 'assistant',
             text: request.beforeItemID ? 'Older fixture message' : ran ? 'Task received' : 'Ready on Mac helper',
           } } }] } });
-        } else if (request.type === 'turn.start' && request.sessionId === sessionId && request.text === 'synthetic task' && !ran) {
+        } else if (request.type === 'turn.start' && request.sessionId === sessionId && request.text === 'synthetic task' && !ran
+            && attachmentId && request.attachmentIDs?.length === 1 && request.attachmentIDs[0] === attachmentId) {
           ran = true;
           lastCommand = request.commandId;
           ack();

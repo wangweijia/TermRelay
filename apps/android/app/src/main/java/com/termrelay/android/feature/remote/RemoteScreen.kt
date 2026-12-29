@@ -1,10 +1,16 @@
 package com.termrelay.android.feature.remote
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -25,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,12 +58,16 @@ import com.termrelay.android.core.network.json
 import com.termrelay.android.core.network.uuid
 import com.termrelay.android.core.peer.Conversation
 import com.termrelay.android.core.peer.PeerApproval
+import com.termrelay.android.core.peer.PeerAttachment
 import com.termrelay.android.core.peer.PeerLaunch
 import com.termrelay.android.core.peer.PeerQuestions
 import com.termrelay.android.core.peer.PeerWorkbench
 import com.termrelay.android.core.peer.RemoteSession
 import com.termrelay.android.core.peer.Workspace
 import com.termrelay.android.core.peer.encodePeerCommand
+import com.termrelay.android.core.peer.attachmentThumbnail
+import com.termrelay.android.core.peer.deleteAttachment
+import com.termrelay.android.core.peer.uploadAttachment
 import com.termrelay.android.core.peer.workspaces
 import com.termrelay.android.core.storage.PeerCredentials
 import com.termrelay.android.core.storage.PendingLaunch
@@ -76,6 +89,12 @@ internal fun RemoteScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val storage = remember { PeerCredentials(context) }
+    val taskNotifications = remember(context) { TaskNotifications(context) }
+    var notificationsEnabled by remember { mutableStateOf(taskNotifications.enabled) }
+    val requestNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        taskNotifications.enabled = allowed
+        notificationsEnabled = allowed
+    }
     val address = settings.serverAddress
     var started by remember { mutableStateOf(false) }
     var credential by remember { mutableStateOf<String?>(null) }
@@ -90,6 +109,8 @@ internal fun RemoteScreen(
     var peer by remember { mutableStateOf<PeerWorkbench?>(null) }
     var sessions by remember { mutableStateOf(emptyList<RemoteSession>()) }
     var launchTools by remember { mutableStateOf(emptyList<String>()) }
+    var workspaceToolsAvailable by remember { mutableStateOf(false) }
+    var workspaceTool by remember { mutableStateOf<WorkspaceTool?>(null) }
     var pendingLaunch by remember { mutableStateOf<PendingLaunch?>(null) }
     var showLaunch by remember { mutableStateOf(false) }
     var showActions by remember { mutableStateOf(false) }
@@ -97,6 +118,11 @@ internal fun RemoteScreen(
     var conversation by remember { mutableStateOf<Conversation?>(null) }
     var history by remember { mutableStateOf<Conversation?>(null) }
     val drafts = remember(address) { mutableStateMapOf<String, String>() }
+    val attachments = remember(address) { mutableStateMapOf<String, List<PeerAttachment>>() }
+    val submittedAttachments = remember(address) { mutableMapOf<String, List<String>>() }
+    var pickerTarget by remember { mutableStateOf<String?>(null) }
+    var uploadProgress by remember { mutableStateOf<Int?>(null) }
+    var imagePreview by remember { mutableStateOf<Pair<String, Bitmap>?>(null) }
     val workspaceList = rememberLazyListState()
     val sessionList = rememberLazyListState()
     val timeline = rememberLazyListState()
@@ -194,6 +220,8 @@ internal fun RemoteScreen(
         if (destination == null) catalog = emptyList()
         sessions = emptyList()
         launchTools = emptyList()
+        workspaceToolsAvailable = false
+        workspaceTool = null
         pendingLaunch = null
         connecting = true
         error = null
@@ -214,6 +242,7 @@ internal fun RemoteScreen(
                         val available = direct.sessionCatalog()
                         sessions = available.sessions
                         launchTools = available.launchTools
+                        workspaceToolsAvailable = available.toolsAvailable
                         peer = direct
                         try {
                             connecting = false
@@ -253,22 +282,53 @@ internal fun RemoteScreen(
     val currentWorkspace = workspace
     val receiptScope = if (currentWorkspace != null && session != null) "$address:${currentWorkspace.route}:${session.id}" else null
     val draft = receiptScope?.let { drafts[it] }.orEmpty()
+    val attachmentDraft = receiptScope?.let { attachments[it] }.orEmpty()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = pickerTarget
+        pickerTarget = null
+        if (uri != null && target != null && target == receiptScope && direct != null &&
+            currentWorkspace != null && session != null && receipt == null && attachmentDraft.size < 8) {
+            uploadProgress = 0
+            scope.launch {
+                try {
+                    if (operating) {
+                        error = "远端正在读取状态，请重新选择附件。"
+                        return@launch
+                    }
+                    operating = true
+                    try {
+                        error = null
+                        val file = direct.uploadAttachment(context, uri, currentWorkspace.workspaceId, session.id) { uploadProgress = it }
+                        attachments[target] = attachmentDraft + file
+                    } finally { operating = false }
+                } catch (reason: Exception) {
+                    if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
+                    report(reason)
+                } finally { uploadProgress = null }
+            }
+        } else if (uri != null) {
+            error = "会话已切换或附件已达上限，请重新选择。"
+        }
+    }
     LaunchedEffect(session) {
         history = null
         showActions = false
+        imagePreview = null
         timeline.scrollToItem(0)
     }
     LaunchedEffect(session, direct) {
         conversation = null
         receipt = null
-        if (session == null || direct == null || receiptScope == null) return@LaunchedEffect
+        if (session?.mode != "acp" || direct == null || receiptScope == null) return@LaunchedEffect
         try {
             receipt = withContext(Dispatchers.IO) { storage.pending(receiptScope) }
             while (true) {
-                if (!operating) {
+                if (!operating && workspaceTool == null && pickerTarget == null) {
                     operating = true
                     try {
-                        conversation = direct.conversation(session.id)
+                        val next = direct.conversation(session.id)
+                        taskNotifications.observe(session.id, conversation, next)
+                        conversation = next
                     } finally { operating = false }
                 }
                 delay(1_500)
@@ -317,9 +377,11 @@ internal fun RemoteScreen(
             status = null
             try {
                 val frame = encodePeerCommand(type, session.id, id, text, turn, value = value,
-                    approval = approval, decision = decision, questions = questions, answers = answers)
+                    approval = approval, decision = decision, questions = questions, answers = answers,
+                    attachmentIds = if (type == "turn.start") attachmentDraft.map { it.id } else emptyList())
                 if (!checking) {
                     withContext(Dispatchers.IO) { storage.savePending(receiptScope, id) }
+                    if (type == "turn.start" && attachmentDraft.isNotEmpty()) submittedAttachments[id] = attachmentDraft.map { it.id }
                     receipt = id
                 }
                 if (direct !== peer || selected != session) throw RemoteFailure("会话已切换，请核对原操作。")
@@ -328,16 +390,22 @@ internal fun RemoteScreen(
                     "completed" -> {
                         withContext(Dispatchers.IO) { storage.clearPending(receiptScope) }
                         receipt = null
+                        submittedAttachments.remove(id)?.let { sent ->
+                            val remaining = attachments[receiptScope].orEmpty().filterNot { it.id in sent }
+                            if (remaining.isEmpty()) attachments.remove(receiptScope) else attachments[receiptScope] = remaining
+                        }
                         if (text != null && drafts[receiptScope]?.trim() == text) drafts.remove(receiptScope)
                         status = "远端已确认操作。"
                         if (direct === peer) {
-                            conversation = null
-                            conversation = direct.conversation(session.id)
+                            val next = direct.conversation(session.id)
+                            taskNotifications.observe(session.id, conversation, next)
+                            conversation = next
                         }
                     }
                     "rejected" -> {
                         withContext(Dispatchers.IO) { storage.clearPending(receiptScope) }
                         receipt = null
+                        submittedAttachments.remove(id)
                         error = result.message ?: "远端拒绝操作。"
                     }
 
@@ -381,7 +449,7 @@ internal fun RemoteScreen(
                             val available = direct.sessionCatalog()
                             sessions = available.sessions
                             launchTools = available.launchTools
-                            selected = sessions.firstOrNull { it.id.equals(operation.sessionId, ignoreCase = true) && it.mode == "acp" }
+                            selected = sessions.firstOrNull { it.id.equals(operation.sessionId, ignoreCase = true) }
                             if (selected == null) status = "远端已确认创建；新会话尚未出现在列表中。"
                         } else error = result.message ?: "远端拒绝创建会话。"
                     }
@@ -403,10 +471,19 @@ internal fun RemoteScreen(
             }
         }
     }
-    BackHandler(enabled = session != null || tab != WorkbenchTab.Sessions, onBack = goBack)
+    BackHandler(enabled = workspaceTool == null && (session != null || tab != WorkbenchTab.Sessions), onBack = goBack)
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding()) {
+            val tool = workspaceTool
+            if (tool != null && direct != null) {
+                Column(Modifier.fillMaxSize().padding(16.dp)) {
+                    when (tool) {
+                        WorkspaceTool.Git -> GitPanel(direct, session?.id) { workspaceTool = null }
+                        WorkspaceTool.Shortcuts -> ShortcutPanel(direct) { workspaceTool = null }
+                    }
+                }
+            } else {
             Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -425,6 +502,15 @@ internal fun RemoteScreen(
                 }
             }
             if (tab == WorkbenchTab.Settings) {
+                TextButton(onClick = {
+                    if (!notificationsEnabled && Build.VERSION.SDK_INT >= 33) {
+                        requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        notificationsEnabled = !notificationsEnabled
+                        taskNotifications.enabled = notificationsEnabled
+                    }
+                }) { Text(if (notificationsEnabled) "关闭远端任务通知" else "开启远端任务通知") }
+                Text("免费本地通知，只在 App 与当前会话保持连接时生效。", style = MaterialTheme.typography.bodySmall)
                 settingsContent()
             } else {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -450,9 +536,34 @@ internal fun RemoteScreen(
             } else if (session != null) {
                 Text("${workspace?.device.orEmpty()} · ${if (direct == null) "P2P 未连接" else "P2P 已连接"}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (workspaceToolsAvailable) WorkspaceToolButtons(direct != null && !operating) { workspaceTool = it }
+                if (session.mode == "pty") {
+                    if (direct != null) key(session.id, direct) { RemoteTerminal(direct, session.id, Modifier.weight(1f)) }
+                    else Text("连接远端后读取终端。")
+                } else {
                 if (conversation?.excerpt == true) Text("远端仅提供近期节选", style = MaterialTheme.typography.labelMedium)
                 ChatContent(conversation, history, direct != null, operating, timeline, Modifier.weight(1f),
-                    onOlder = ::openHistory, onLatest = { openHistory(null) }, onAttention = { showActions = true })
+                    onOlder = ::openHistory, onLatest = { openHistory(null) }, onAttention = { showActions = true },
+                    onPreviewAttachment = { file ->
+                        if (!operating && direct != null && currentWorkspace != null) {
+                            operating = true
+                            scope.launch {
+                                try {
+                                    error = null
+                                    val bitmap = direct.attachmentThumbnail(currentWorkspace.workspaceId, session.id, file.id)
+                                    if (direct === peer && session == selected) imagePreview = file.name to bitmap
+                                } catch (reason: Exception) {
+                                    if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
+                                    report(reason)
+                                } finally { operating = false }
+                            }
+                        }
+                    })
+                imagePreview?.let { (name, bitmap) ->
+                    AlertDialog(onDismissRequest = { imagePreview = null }, title = { Text(name) },
+                        text = { Image(bitmap.asImageBitmap(), contentDescription = name, modifier = Modifier.fillMaxWidth()) },
+                        confirmButton = { TextButton(onClick = { imagePreview = null }) { Text("关闭") } })
+                }
                 if (conversation?.needsAttention != true) {
                     TextButton(onClick = { showActions = true }, enabled = conversation != null) {
                         Text("会话操作")
@@ -472,7 +583,28 @@ internal fun RemoteScreen(
                     },
                     onInterrupt = { conversation?.turn?.let { execute("turn.interrupt", turn = it) } },
                     onReceipt = { execute("turn.status") },
-                    onTodo = if (conversation?.supportsTodo == true) ({ execute("todo.add", draft.trim()) }) else null)
+                    onTodo = if (conversation?.supportsTodo == true && attachmentDraft.isEmpty()) ({ execute("todo.add", draft.trim()) }) else null,
+                    attachments = attachmentDraft, uploadProgress = uploadProgress,
+                    onPickAttachment = if (workspaceToolsAvailable && direct != null && session.mode == "acp") ({
+                        pickerTarget = receiptScope
+                        picker.launch(arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf", "text/plain", "text/markdown"))
+                    }) else null,
+                    onRemoveAttachment = { file ->
+                        if (!operating && direct != null && currentWorkspace != null && receiptScope != null) {
+                            operating = true
+                            scope.launch {
+                                try {
+                                    error = null
+                                    direct.deleteAttachment(currentWorkspace.workspaceId, session.id, file.id)
+                                    val remaining = attachmentDraft.filterNot { it.id == file.id }
+                                    if (remaining.isEmpty()) attachments.remove(receiptScope) else attachments[receiptScope] = remaining
+                                } catch (reason: Exception) {
+                                    if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
+                                    report(reason)
+                                } finally { operating = false }
+                            }
+                        }
+                    })
                 if (showActions) {
                     SessionActionsDialog(conversation, direct != null && !operating && receipt == null,
                         onDismiss = { showActions = false },
@@ -482,13 +614,15 @@ internal fun RemoteScreen(
                         error = error, status = status, canCheckReceipt = direct != null && !operating && receipt != null,
                         onReceipt = { execute("turn.status") })
                 }
+                }
             } else if (tab == WorkbenchTab.Sessions && currentWorkspace != null) {
+                if (workspaceToolsAvailable) WorkspaceToolButtons(direct != null && !operating) { workspaceTool = it }
                 if (pendingLaunch != null) {
                     OutlinedButton(onClick = { createSession(null) }, enabled = direct != null && !operating) {
                         Text("核对上次创建")
                     }
                 } else if (launchTools.isNotEmpty()) {
-                    Button(onClick = { showLaunch = true }, enabled = direct != null && !operating) { Text("＋ 新建 ACP 会话") }
+                    Button(onClick = { showLaunch = true }, enabled = direct != null && !operating) { Text("＋ 新建会话") }
                 }
                 SessionDirectory(currentWorkspace, sessions, direct != null, connecting, error != null,
                     Modifier.weight(1f), sessionList, onSession = { selected = it }, onDevices = { onTab(WorkbenchTab.Devices) })
@@ -509,6 +643,15 @@ internal fun RemoteScreen(
             }
             }
             if (session == null) WorkbenchNavigation(tab, !operating, onTab)
+            }
         }
+    }
+}
+
+@Composable
+private fun WorkspaceToolButtons(enabled: Boolean, open: (WorkspaceTool) -> Unit) {
+    Row {
+        TextButton(onClick = { open(WorkspaceTool.Git) }, enabled = enabled) { Text("Git") }
+        TextButton(onClick = { open(WorkspaceTool.Shortcuts) }, enabled = enabled) { Text("快捷任务") }
     }
 }
