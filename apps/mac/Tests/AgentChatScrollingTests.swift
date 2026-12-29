@@ -92,6 +92,11 @@ final class AgentChatScrollingTests: XCTestCase {
         try await settle()
         XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
         XCTAssertEqual(jumps, 3)
+
+        host.rootView = transcript(count: 45, lines: 90)
+        try await settle()
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+        XCTAssertEqual(jumps, 4)
     }
 
     @MainActor

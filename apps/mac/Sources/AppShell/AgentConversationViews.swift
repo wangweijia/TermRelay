@@ -8,7 +8,7 @@ struct AgentTranscript<Rows: View>: View {
     var hasNewerPage = false
     var onJumpToEnd: (() -> Void)? = nil
     @ViewBuilder let rows: Rows
-    @State private var jumpRequest = 0
+    @State private var pendingJump = false
     @State private var atEnd = true
     @State private var hasNewOutput = false
 
@@ -17,9 +17,15 @@ struct AgentTranscript<Rows: View>: View {
         let hasNewerPage: Bool
     }
 
+    private struct TranscriptLayout: Equatable {
+        let atEnd: Bool
+        let jump: Bool
+    }
+
     var body: some View {
         // The layout for incoming content can move the bottom before onChange runs.
         let wasAtEnd = atEnd
+        let jumpAfterLayout = pendingJump && !hasNewerPage
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 ScrollView {
@@ -31,32 +37,33 @@ struct AgentTranscript<Rows: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding([.horizontal, .top], 18)
                     .id(sessionID)
-                    .onGeometryChange(for: Bool.self) { content in
-                        guard let visible = content.bounds(of: .scrollView) else { return false }
-                        return content.size.height <= visible.maxY + 1
-                    } action: { visible in
-                        atEnd = visible
-                        if visible && !hasNewerPage { hasNewOutput = false }
+                    .onGeometryChange(for: TranscriptLayout.self) { content in
+                        let bottom = content.bounds(of: .scrollView)?.maxY ?? 0
+                        return TranscriptLayout(atEnd: content.size.height <= bottom + 1, jump: jumpAfterLayout)
+                    } action: { layout in
+                        atEnd = layout.atEnd
+                        if layout.atEnd && !hasNewerPage { hasNewOutput = false }
+                        if layout.jump && pendingJump {
+                            pendingJump = false
+                            proxy.scrollTo(sessionID, anchor: .bottom)
+                        }
                     }
                 }
                 .environment(\.agentLinkDirectory, directory)
                 .onAppear {
-                    if latestItem != nil || hasNewerPage { proxy.scrollTo(sessionID, anchor: .bottom) }
+                    if latestItem != nil && !hasNewerPage { pendingJump = true }
                 }
                 .onChange(of: LatestContent(item: latestItem, hasNewerPage: hasNewerPage)) { previous, current in
+                    if previous.hasNewerPage && !current.hasNewerPage {
+                        pendingJump = true
+                        return
+                    }
                     guard current.item != nil, current.item != previous.item else { return }
                     if wasAtEnd && !previous.hasNewerPage {
                         requestJumpToEnd()
                     } else {
                         hasNewOutput = true
                     }
-                }
-                .onChange(of: jumpRequest) {
-                    // The latest page must be in the view hierarchy before targeting its bottom.
-                    proxy.scrollTo(sessionID, anchor: .bottom)
-                }
-                .onChange(of: hasNewerPage) {
-                    if !hasNewerPage { proxy.scrollTo(sessionID, anchor: .bottom) }
                 }
                 Divider()
                 Button(action: requestJumpToEnd) {
@@ -78,7 +85,7 @@ struct AgentTranscript<Rows: View>: View {
     private func requestJumpToEnd() {
         onJumpToEnd?()
         hasNewOutput = false
-        jumpRequest += 1
+        pendingJump = true
     }
 }
 
