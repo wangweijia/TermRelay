@@ -17,12 +17,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Badge
@@ -37,8 +35,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,99 +61,89 @@ import com.termrelay.android.core.peer.RemoteSession
 import com.termrelay.android.core.peer.Workspace
 import kotlinx.coroutines.launch
 
-internal enum class WorkbenchTab { Sessions, Devices, Settings }
+internal enum class WorkbenchTab { Sessions, Settings }
 
 @Composable
-internal fun WorkbenchNavigation(tab: WorkbenchTab, enabled: Boolean, onTab: (WorkbenchTab) -> Unit) {
-    NavigationBar {
-        NavigationBarItem(selected = tab == WorkbenchTab.Sessions, enabled = enabled, modifier = Modifier.testTag("workbench-sessions"),
-            onClick = { onTab(WorkbenchTab.Sessions) },
-            icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) }, label = { Text("会话") })
-        NavigationBarItem(selected = tab == WorkbenchTab.Devices, enabled = enabled, modifier = Modifier.testTag("workbench-devices"),
-            onClick = { onTab(WorkbenchTab.Devices) },
-            icon = { Icon(Icons.Default.Phone, contentDescription = null) }, label = { Text("设备") })
-        NavigationBarItem(selected = tab == WorkbenchTab.Settings, enabled = enabled, modifier = Modifier.testTag("workbench-settings"),
-            onClick = { onTab(WorkbenchTab.Settings) },
-            icon = { Icon(Icons.Default.Settings, contentDescription = null) }, label = { Text("设置") })
-    }
-}
-
-@Composable
-internal fun WorkspaceDirectory(
-    catalog: List<Workspace>, active: Workspace?, loading: Boolean, failed: Boolean,
-    modifier: Modifier = Modifier, listState: LazyListState, onWorkspace: (Workspace) -> Unit,
+internal fun DeviceSessions(
+    catalog: List<Workspace>, expanded: Map<String, Boolean>, inventory: Map<Workspace, List<RemoteSession>>,
+    failures: Map<Workspace, String>, loading: Boolean, failed: Boolean,
+    modifier: Modifier = Modifier, listState: LazyListState,
+    onToggle: (String) -> Unit, onSession: (Workspace, RemoteSession) -> Unit,
+    onCreate: (List<Workspace>) -> Unit, onTool: (Workspace, WorkspaceTool) -> Unit,
 ) {
+    val devices = remember(catalog) { catalog.groupBy { it.deviceId } }
+    var query by rememberSaveable { mutableStateOf("") }
+    var runningOnly by rememberSaveable { mutableStateOf(false) }
     LazyColumn(modifier, state = listState, contentPadding = PaddingValues(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Text("可用工作区", style = MaterialTheme.typography.titleMedium)
-            Text("设备已授权。选择 Mac 工作区后建立直连。",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (devices.isNotEmpty()) item {
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                label = { Text("搜索已展开设备的会话或工具") }, singleLine = true)
+            FilterChip(runningOnly, { runningOnly = !runningOnly }, label = { Text("仅运行中") })
         }
-        if (catalog.isEmpty() && !loading && !failed) item {
-            WorkbenchNotice("未发现工作区", "确认远端 Mac 已联网并开启「跨网连接」。")
+        if (devices.isEmpty() && !loading && !failed) item {
+            WorkbenchNotice("未发现设备", "确认远端 Mac 已联网并开启「跨网连接」。")
         }
-        items(catalog, key = { it.route }) { workspace ->
-            Card(onClick = { onWorkspace(workspace) }, enabled = !loading,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(workspace.name, style = MaterialTheme.typography.titleMedium)
-                    Text(workspace.device, style = MaterialTheme.typography.bodyMedium)
-                    Text(if (workspace == active) "当前工作区" else "已发现 · 尚未建立直连",
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        for ((id, workspaces) in devices) {
+            val isExpanded = expanded[id] == true
+            item(key = "device:$id") {
+                val device = workspaces.first().device
+                var menu by remember { mutableStateOf(false) }
+                Card(onClick = { onToggle(id) }, enabled = !loading,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(device, style = MaterialTheme.typography.titleMedium)
+                            Text(if (isExpanded) "已发现 · 收起会话" else "已发现 · 展开会话",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                        IconButton(onClick = { onCreate(workspaces) }, enabled = !loading,
+                            modifier = Modifier.testTag("device-create:$id")) {
+                            Icon(Icons.Default.Add, contentDescription = "在 $device 新建远程窗口")
+                        }
+                        Box {
+                            IconButton(onClick = { menu = true }, enabled = !loading) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "$device 的目录工具")
+                            }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                workspaces.forEach { route ->
+                                    DropdownMenuItem(text = { Text("Git · ${route.name}") },
+                                        onClick = { menu = false; onTool(route, WorkspaceTool.Git) })
+                                    DropdownMenuItem(text = { Text("快捷任务 · ${route.name}") },
+                                        onClick = { menu = false; onTool(route, WorkspaceTool.Shortcuts) })
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun SessionDirectory(
-    workspace: Workspace, sessions: List<RemoteSession>, connected: Boolean, loading: Boolean, failed: Boolean,
-    modifier: Modifier = Modifier, listState: LazyListState, onSession: (RemoteSession) -> Unit, onDevices: () -> Unit,
-) {
-    var query by rememberSaveable(workspace.route) { mutableStateOf("") }
-    var runningOnly by rememberSaveable(workspace.route) { mutableStateOf(false) }
-    val visible = remember(sessions, query, runningOnly) {
-        sessions.filter {
-            (!runningOnly || it.state == "running") &&
-                (it.name.contains(query.trim(), ignoreCase = true) || it.tool.contains(query.trim(), ignoreCase = true))
-        }.sortedByDescending { it.state == "running" }
-    }
-    LazyColumn(modifier, state = listState, contentPadding = PaddingValues(bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Text(workspace.name, style = MaterialTheme.typography.titleLarge)
-            Text("${workspace.device} · ${if (connected) "P2P 已连接" else "P2P 未连接"}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = onDevices) { Text("切换工作区") }
-        }
-        if (connected) {
-            item {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-                    label = { Text("搜索会话或工具") }, singleLine = true)
-                FilterChip(runningOnly, { runningOnly = !runningOnly }, label = { Text("仅运行中") })
+            if (!isExpanded) continue
+            val syncing = workspaces.any { it !in inventory && it !in failures }
+            if (syncing) item { Text("正在读取会话…") }
+            for (route in workspaces) {
+                val failure = failures[route] ?: continue
+                item { Text("${route.name}：$failure", color = MaterialTheme.colorScheme.error) }
             }
-            if (visible.isEmpty()) item {
-                WorkbenchNotice(
-                    if (sessions.isEmpty()) "没有打开的会话" else "未找到匹配会话",
-                    if (sessions.isEmpty()) "先在远端 Mac 打开一个会话。" else "试试其他关键词或清除筛选。",
-                )
+            val sessions = workspaces.flatMap { route -> inventory[route].orEmpty().map { route to it } }
+            val visible = sessions.filter { (_, session) ->
+                (!runningOnly || session.state == "running") &&
+                    (session.name.contains(query.trim(), true) || session.tool.contains(query.trim(), true))
+            }.sortedByDescending { it.second.state == "running" }
+            if (visible.isEmpty() && !syncing && workspaces.none { it in failures }) item {
+                Text(if (sessions.isEmpty()) "暂无会话，点设备旁的 ＋ 新建窗口。" else "未找到匹配的会话。")
             }
-        } else if (!loading && !failed) {
-            item { WorkbenchNotice("会话尚未同步", "连接远端后才会显示会话。") }
-        }
-        items(visible, key = { it.id }) { session ->
-            Card(onClick = { onSession(session) }, enabled = connected && session.mode in setOf("acp", "pty"),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(session.name, style = MaterialTheme.typography.titleMedium)
-                    Text(listOfNotNull(session.tool.takeIf(String::isNotBlank),
-                        if (session.mode == "pty") "终端" else if (session.state == "running") "运行中" else "ACP")
-                        .joinToString(" · "), style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+            items(visible, key = { (route, session) -> "${route.route}:${session.id}" }) { (route, session) ->
+                Card(onClick = { onSession(route, session) }, enabled = !loading && session.mode in setOf("acp", "pty"),
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(session.name, style = MaterialTheme.typography.titleMedium)
+                        Text(listOfNotNull(route.name, session.tool.takeIf(String::isNotBlank),
+                            if (session.mode == "pty") "终端" else if (session.state == "running") "运行中" else "ACP")
+                            .joinToString(" · "), style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }

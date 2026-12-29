@@ -109,7 +109,12 @@ internal class RemoteProtocol(private val address: String) {
 
 internal class SignalConnection(private val id: String) : WebSocketListener(), AutoCloseable {
     lateinit var socket: WebSocket
-    val inbox = Channel<JSONObject>(16)
+    private val inbox = Channel<JSONObject>(16)
+    private class Offer(val connectionId: String) {
+        val messageId = uuid()
+        val answer = CompletableDeferred<JSONObject>()
+    }
+    private var waiting: Offer? = null
     private val opened = CompletableDeferred<Unit>()
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -153,22 +158,45 @@ internal class SignalConnection(private val id: String) : WebSocketListener(), A
         webSocket.close(code, null)
     }
 
-    fun send(type: String, payload: JSONObject) {
-        val message = json("type" to type, "protocolVersion" to "2", "messageId" to uuid(), "deviceId" to id,
+    fun send(type: String, payload: JSONObject, messageId: String = uuid()) {
+        val message = json("type" to type, "protocolVersion" to "2", "messageId" to messageId, "deviceId" to id,
             "sentAt" to Instant.now().toString(), "payload" to payload)
         if (!socket.send(json("event" to "message", "data" to message).toString())) throw RemoteFailure("Server connection closed.")
         if (BuildConfig.DEBUG) Log.d("TermRelayPeer", "signaling queued=$type")
     }
 
-    suspend fun expect(type: String, deadline: Boolean = true): JSONObject =
-        if (deadline) withTimeout(12_000) { receive(type) } else receive(type)
+    suspend fun exchange(offer: JSONObject): JSONObject {
+        val pending = Offer(offer.getString("connectionId"))
+        waiting = pending
+        try {
+            send("peer.signal", offer, pending.messageId)
+            return pending.answer.await()
+        } finally {
+            if (waiting === pending) waiting = null
+        }
+    }
 
-    private suspend fun receive(type: String): JSONObject {
+    suspend fun authorizations(deadline: Boolean = true): JSONObject =
+        if (deadline) withTimeout(12_000) { receiveCatalog() } else receiveCatalog()
+
+    private suspend fun receiveCatalog(): JSONObject {
         while (true) {
             val frame = inbox.receive()
             val actual = frame.getString("type")
-            if (actual == "protocol.error") throw RemoteFailure(frame.getJSONObject("payload").getString("message"))
-            if (actual == type && frame.optString("deviceId") == id) return frame.getJSONObject("payload")
+            if (actual == "protocol.error") {
+                val payload = frame.getJSONObject("payload")
+                val failure = RemoteFailure(payload.getString("message"))
+                val pending = waiting
+                if (pending == null || pending.messageId != payload.optString("relatedMessageId")) throw failure
+                pending.answer.completeExceptionally(failure)
+                continue
+            }
+            if (frame.optString("deviceId") != id) continue
+            if (actual == "peer.authorizations") return frame.getJSONObject("payload")
+            if (actual == "peer.signal") {
+                val payload = frame.getJSONObject("payload")
+                waiting?.takeIf { it.connectionId == payload.optString("connectionId") }?.answer?.complete(payload)
+            }
         }
     }
 

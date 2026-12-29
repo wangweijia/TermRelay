@@ -299,6 +299,7 @@ struct PeerReadResponse: Codable, Sendable {
     var attachmentResult: AttachmentTransferResult?
     var shortcuts: [PeerShortcutSummary]?
     var subdirectories: [String]?
+    var directoryPath: String?
     var filePreview: FilePreviewResult?
 
     mutating func encodeDirectRead(using encoder: JSONEncoder) throws -> Data {

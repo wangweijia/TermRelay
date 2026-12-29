@@ -1,7 +1,11 @@
 package com.termrelay.android
 
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -12,10 +16,14 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.termrelay.android.core.model.ConnectionSettings
 import com.termrelay.android.core.network.Pairing
+import com.termrelay.android.core.peer.Workspace
 import com.termrelay.android.core.storage.ConnectionSettingsStore
 import com.termrelay.android.core.storage.PeerCredentials
+import com.termrelay.android.core.peer.RemoteSession
+import com.termrelay.android.feature.remote.DeviceSessions
 import kotlinx.coroutines.runBlocking
 import java.net.URI
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -78,7 +86,7 @@ class SetupScreenTest {
     }
 
     @Test
-    fun settingsIsABottomTabAndKeepsItsDraftAcrossTabSwitches() {
+    fun settingsKeepsItsDraftWhenReturningToWorkbench() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val store = ConnectionSettingsStore(context)
         val original = runBlocking { store.load(android.os.Build.MODEL) }
@@ -90,18 +98,53 @@ class SetupScreenTest {
                 val open = context.getString(R.string.open_workbench)
                 waitForText(open)
                 compose.onNodeWithText(open).performClick()
-                waitForText("设置")
-                compose.onNodeWithTag("workbench-settings").performClick().assertIsSelected()
+                waitForText("远程工作台")
+                compose.onNodeWithTag("workbench-settings").performClick()
                 waitForText(context.getString(R.string.save_settings))
                 compose.onNodeWithTag("server-address").performTextReplacement(draft)
-                compose.onNodeWithTag("workbench-devices").performClick().assertIsSelected()
+                compose.onNodeWithTag("workbench-devices").assertDoesNotExist()
+                compose.onNodeWithTag("workbench-back").performClick()
                 compose.onNodeWithTag("server-address").assertDoesNotExist()
-                compose.onNodeWithTag("workbench-settings").performClick().assertIsSelected()
+                compose.onNodeWithTag("workbench-settings").performClick()
                 compose.onNodeWithTag("server-address").assertTextContains(draft)
                 compose.onNodeWithText(open).assertDoesNotExist()
             }
         } finally {
             runBlocking { store.save(original) }
+        }
+    }
+
+    @Test
+    fun deviceCreationDoesNotRequireSelectingASessionAndSessionsKeepTheirRoutes() {
+        val first = Workspace("route-a", "Project A", "Mac", "key-a", deviceId = "mac-a")
+        val second = first.copy(route = "route-b", name = "Project B")
+        val other = Workspace("route-c", "Project C", "Mac", "key-b", deviceId = "mac-b")
+        var sessionsTarget: Workspace? = null
+        var createTarget: List<Workspace>? = null
+        val inventory = mapOf(first to listOf(RemoteSession("1", "Chat A", "acp")),
+            second to listOf(RemoteSession("2", "Terminal B", "pty")), other to emptyList())
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    MaterialTheme {
+                        DeviceSessions(listOf(first, second, other), mapOf("mac-a" to true), inventory, emptyMap(), loading = false,
+                            failed = false, modifier = Modifier.fillMaxSize(), listState = rememberLazyListState(),
+                            onToggle = {}, onSession = { route, _ -> sessionsTarget = route },
+                            onCreate = { createTarget = it }, onTool = { _, _ -> })
+                    }
+                }
+            }
+            waitForText("Chat A")
+            compose.onNodeWithText("查看会话").assertDoesNotExist()
+            compose.onNodeWithTag("device-create:mac-a").performClick()
+            compose.runOnIdle {
+                assertEquals(listOf(first, second), createTarget)
+                assertEquals(null, sessionsTarget)
+            }
+            compose.onNodeWithTag("device-create:mac-b").performClick()
+            compose.runOnIdle { assertEquals(listOf(other), createTarget) }
+            compose.onNodeWithText("Terminal B").performClick()
+            compose.runOnIdle { assertEquals(second, sessionsTarget) }
         }
     }
 

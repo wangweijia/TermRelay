@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -47,10 +48,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -83,6 +86,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,14 +119,17 @@ internal fun RemoteScreen(
     var pollingPairing by remember { mutableStateOf(false) }
     var generation by remember { mutableIntStateOf(0) }
     var workspace by remember { mutableStateOf<Workspace?>(null) }
+    val expanded = remember { mutableStateMapOf<String, Boolean>() }
+    val inventory = remember { mutableStateMapOf<Workspace, List<RemoteSession>>() }
+    val scanErrors = remember { mutableStateMapOf<Workspace, String>() }
     var catalog by remember { mutableStateOf(emptyList<Workspace>()) }
     var peer by remember { mutableStateOf<PeerWorkbench?>(null) }
-    var sessions by remember { mutableStateOf(emptyList<RemoteSession>()) }
+    var peerWorkspace by remember { mutableStateOf<Workspace?>(null) }
     var launchTools by remember { mutableStateOf(emptyList<String>()) }
     var workspaceToolsAvailable by remember { mutableStateOf(false) }
     var workspaceTool by remember { mutableStateOf<WorkspaceTool?>(null) }
     var pendingLaunch by remember { mutableStateOf<PendingLaunch?>(null) }
-    var showLaunch by remember { mutableStateOf(false) }
+    var launchDevice by remember { mutableStateOf<String?>(null) }
     var showActions by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<RemoteSession?>(null) }
     var conversation by remember { mutableStateOf<Conversation?>(null) }
@@ -133,7 +142,6 @@ internal fun RemoteScreen(
     var uploadProgress by remember { mutableStateOf<Int?>(null) }
     var imagePreview by remember { mutableStateOf<Pair<String, Bitmap>?>(null) }
     val workspaceList = rememberLazyListState()
-    val sessionList = rememberLazyListState()
     val timeline = rememberLazyListState()
     var receipt by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -141,14 +149,15 @@ internal fun RemoteScreen(
     var connecting by remember { mutableStateOf(false) }
     var operating by remember { mutableStateOf(false) }
 
-    fun report(reason: Exception) {
-        error = when (reason) {
+    fun failureMessage(reason: Exception): String =
+        when (reason) {
             is TimeoutCancellationException -> "连接或操作超时，请核对网络和远端状态。"
-            is RemoteFailure -> reason.message
+            is RemoteFailure -> reason.message ?: "远端操作失败。"
             is IOException -> "网络或本地存储暂不可用，请重试。"
             else -> "无法处理远端响应或读取本机凭据。"
         }
-    }
+
+    fun report(reason: Exception) { error = failureMessage(reason) }
 
     LaunchedEffect(address) {
         try {
@@ -223,15 +232,10 @@ internal fun RemoteScreen(
         }
     }
 
-    LaunchedEffect(credential, workspace, generation) {
+    LaunchedEffect(credential, generation) {
         val token = credential ?: return@LaunchedEffect
-        val destination = workspace
-        if (destination == null) catalog = emptyList()
-        sessions = emptyList()
-        launchTools = emptyList()
-        workspaceToolsAvailable = false
-        workspaceTool = null
-        pendingLaunch = null
+        inventory.clear()
+        scanErrors.clear()
         connecting = true
         error = null
         try {
@@ -239,29 +243,66 @@ internal fun RemoteScreen(
             RemoteProtocol(address).signal(identity.id, token).use { signal ->
                 signal.awaitOpen()
                 signal.send("peer.enroll", json("publicKey" to identity.publicKey, "hostingEnabled" to false, "workspaces" to JSONArray()))
-                catalog = workspaces(signal.expect("peer.authorizations"), identity)
-                if (destination == null) {
-                    connecting = false
-                    while (true) catalog = workspaces(signal.expect("peer.authorizations", deadline = false), identity)
-                } else {
-                    if (destination !in catalog) throw RemoteFailure("远端工作区已不可用。")
-                    pendingLaunch = withContext(Dispatchers.IO) { storage.pendingLaunch("$address:${destination.route}") }
-                    PeerWorkbench(context).use { direct ->
-                        direct.connect(signal, identity, destination)
-                        val available = direct.sessionCatalog()
-                        sessions = available.sessions
-                        launchTools = available.launchTools
-                        workspaceToolsAvailable = available.toolsAvailable
-                        peer = direct
-                        try {
-                            connecting = false
-                            while (true) {
-                                val next = workspaces(signal.expect("peer.authorizations", deadline = false), identity)
-                                catalog = next
-                                if (destination !in next) throw RemoteFailure("远端已关闭直连或工作区已不可用。")
+                suspend fun receiveDevices(initial: Boolean) {
+                    val next = workspaces(signal.authorizations(initial), identity)
+                    val ids = next.map { it.deviceId }.distinct()
+                    if (ids.size == 1 && ids.single() !in expanded) expanded[ids.single()] = true
+                    val validRoutes = next.toSet()
+                    inventory.keys.retainAll(validRoutes)
+                    scanErrors.keys.retainAll(validRoutes)
+                    catalog = next
+                }
+                receiveDevices(true)
+                connecting = false
+                coroutineScope {
+                    // Keep processing discovery updates while a direct connection waits for its answer.
+                    launch { while (true) receiveDevices(false) }
+                    snapshotFlow {
+                        val target = workspace
+                        target to if (target == null) catalog.filter { expanded[it.deviceId] == true }
+                        else listOfNotNull(target.takeIf { it in catalog })
+                    }.collectLatest { (target, routes) ->
+                        if (target == null) {
+                            for (route in routes) {
+                                if (route in inventory || route in scanErrors) continue
+                                try {
+                                    PeerWorkbench(context).use { probe ->
+                                        probe.connect(signal, identity, route)
+                                        inventory[route] = probe.sessions()
+                                    }
+                                } catch (reason: Exception) {
+                                    if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
+                                    scanErrors[route] = failureMessage(reason)
+                                }
                             }
+                            return@collectLatest
+                        }
+                        connecting = true
+                        error = null
+                        try {
+                            if (routes.isEmpty()) throw RemoteFailure("远端已关闭直连或目录已不可用。")
+                            pendingLaunch = withContext(Dispatchers.IO) { storage.pendingLaunch("$address:${target.route}") }
+                            PeerWorkbench(context).use { direct ->
+                                direct.connect(signal, identity, target)
+                                val available = direct.sessionCatalog()
+                                inventory[target] = available.sessions
+                                scanErrors.remove(target)
+                                launchTools = available.launchTools
+                                workspaceToolsAvailable = available.toolsAvailable
+                                peerWorkspace = target
+                                peer = direct
+                                connecting = false
+                                awaitCancellation()
+                            }
+                        } catch (reason: Exception) {
+                            if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
+                            report(reason)
                         } finally {
                             peer = null
+                            peerWorkspace = null
+                            workspaceToolsAvailable = false
+                            launchTools = emptyList()
+                            connecting = false
                         }
                     }
                 }
@@ -271,6 +312,9 @@ internal fun RemoteScreen(
                 withContext(Dispatchers.IO) { storage.forgetCredential(address) }
                 credential = null
                 workspace = null
+                catalog = emptyList()
+                launchDevice = null
+                workspaceTool = null
                 selected = null
                 status = null
                 error = "设备授权无效，请重新配对。"
@@ -279,6 +323,7 @@ internal fun RemoteScreen(
             }
         } catch (reason: Exception) {
             if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
+            catalog = emptyList()
             report(reason)
         } finally {
             connecting = false
@@ -286,8 +331,8 @@ internal fun RemoteScreen(
     }
 
     val session = selected
-    val direct = peer
     val currentWorkspace = workspace
+    val direct = peer.takeIf { peerWorkspace == currentWorkspace }
     val receiptScope = if (currentWorkspace != null && session != null) "$address:${currentWorkspace.route}:${session.id}" else null
     val draft = receiptScope?.let { drafts[it] }.orEmpty()
     val attachmentDraft = receiptScope?.let { attachments[it] }.orEmpty()
@@ -459,7 +504,6 @@ internal fun RemoteScreen(
                 if (launch != null) {
                     withContext(Dispatchers.IO) { storage.savePendingLaunch(scopeKey, operation) }
                     pendingLaunch = operation
-                    showLaunch = false
                 }
                 if (direct !== peer || currentWorkspace != workspace) throw RemoteFailure("连接已切换，请核对创建结果。")
                 val result = direct.sendCommandFrame(operation.sessionId, operation.commandId, frame, timeout = 60_000L)
@@ -468,11 +512,13 @@ internal fun RemoteScreen(
                         withContext(Dispatchers.IO) { storage.clearPendingLaunch(scopeKey) }
                         pendingLaunch = null
                         if (result.status == "completed") {
+                            launchDevice = null
+                            expanded[currentWorkspace.deviceId] = true
                             status = "远端已确认创建会话。"
                             val available = direct.sessionCatalog()
-                            sessions = available.sessions
+                            inventory[currentWorkspace] = available.sessions
                             launchTools = available.launchTools
-                            selected = sessions.firstOrNull { it.id.equals(operation.sessionId, ignoreCase = true) }
+                            selected = available.sessions.firstOrNull { it.id.equals(operation.sessionId, ignoreCase = true) }
                             if (selected == null) status = "远端已确认创建；新会话尚未出现在列表中。"
                         } else error = result.message ?: "远端拒绝创建会话。"
                     }
@@ -481,29 +527,45 @@ internal fun RemoteScreen(
             } catch (reason: Exception) {
                 if (reason is CancellationException && reason !is TimeoutCancellationException) throw reason
                 report(reason)
-            } finally { operating = false }
+            } finally {
+                operating = false
+                if (launchDevice == null && selected == null) workspace = null
+            }
         }
+    }
+
+    fun switchTarget(target: Workspace?) {
+        pendingLaunch = null
+        workspace = target
+        error = null
+        status = null
     }
 
     val goBack = {
         if (!operating) {
-            when {
-                selected != null -> { selected = null; status = null; error = null }
-                tab != WorkbenchTab.Sessions -> onTab(WorkbenchTab.Sessions)
-                else -> onTab(WorkbenchTab.Settings)
-            }
+            selected = null
+            workspaceTool = null
+            launchDevice = null
+            switchTarget(null)
+            onTab(WorkbenchTab.Sessions)
         }
     }
-    BackHandler(enabled = workspaceTool == null && (session != null || tab != WorkbenchTab.Sessions), onBack = goBack)
+    BackHandler(enabled = (workspaceTool == null || direct == null || !workspaceToolsAvailable) &&
+        (session != null || workspaceTool != null || tab == WorkbenchTab.Settings),
+        onBack = goBack)
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding()) {
             val tool = workspaceTool
-            if (tool != null && direct != null) {
+            if (tool != null && direct != null && workspaceToolsAvailable) {
+                val closeTool = {
+                    workspaceTool = null
+                    if (session == null) switchTarget(null)
+                }
                 Column(Modifier.fillMaxSize().padding(16.dp)) {
                     when (tool) {
-                        WorkspaceTool.Git -> GitPanel(direct, session?.id) { workspaceTool = null }
-                        WorkspaceTool.Shortcuts -> ShortcutPanel(direct) { workspaceTool = null }
+                        WorkspaceTool.Git -> GitPanel(direct, session?.id, closeTool)
+                        WorkspaceTool.Shortcuts -> ShortcutPanel(direct, closeTool)
                     }
                 }
             } else {
@@ -537,14 +599,25 @@ internal fun RemoteScreen(
             } else {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(when (tab) {
-                        WorkbenchTab.Sessions -> "会话"
-                        WorkbenchTab.Devices -> "设备"
-                        WorkbenchTab.Settings -> "设置"
+                    if (tab == WorkbenchTab.Settings || tool != null) {
+                        IconButton(onClick = goBack, modifier = Modifier.testTag("workbench-back")) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回工作台")
+                        }
+                    }
+                    Text(when {
+                        tab == WorkbenchTab.Settings -> "设置"
+                        tool != null -> currentWorkspace?.name.orEmpty()
+                        else -> "远程工作台"
                     }, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (tab != WorkbenchTab.Settings && credential != null && !connecting && (direct == null || error != null)) {
-                        OutlinedButton(onClick = { generation++ }, enabled = !operating) { Text("重新连接") }
+                    if (tab != WorkbenchTab.Settings && credential != null) {
+                        TextButton(onClick = { generation++ }, enabled = !operating && !connecting) { Text("刷新") }
+                    }
+                    if (tab != WorkbenchTab.Settings && tool == null) {
+                        IconButton(onClick = { onTab(WorkbenchTab.Settings) }, enabled = !operating,
+                            modifier = Modifier.testTag("workbench-settings")) {
+                            Icon(Icons.Default.Settings, contentDescription = "设置")
+                        }
                     }
                 }
             }
@@ -653,34 +726,35 @@ internal fun RemoteScreen(
                         onReceipt = { execute("turn.status") })
                 }
                 }
-            } else if (tab == WorkbenchTab.Sessions && currentWorkspace != null) {
-                if (workspaceToolsAvailable) WorkspaceToolButtons(direct != null && !operating) { workspaceTool = it }
-                if (pendingLaunch != null) {
-                    OutlinedButton(onClick = { createSession(null) }, enabled = direct != null && !operating) {
-                        Text("核对上次创建")
-                    }
-                } else if (launchTools.isNotEmpty()) {
-                    Button(onClick = { showLaunch = true }, enabled = direct != null && !operating) { Text("＋ 新建会话") }
-                }
-                SessionDirectory(currentWorkspace, sessions, direct != null, connecting, error != null,
-                    Modifier.weight(1f), sessionList, onSession = { selected = it }, onDevices = { onTab(WorkbenchTab.Devices) })
-                if (showLaunch && launchTools.isNotEmpty()) {
-                    LaunchSessionDialog(currentWorkspace.name, launchTools, direct, !operating, onDismiss = { showLaunch = false },
-                        onCreate = { createSession(it) })
-                }
+            } else if (tool != null) {
+                if (direct != null && !workspaceToolsAvailable) Text("远端不支持此工具。")
             } else {
-                if (tab == WorkbenchTab.Sessions) WorkbenchNotice("从工作区接着做", "选择远端工作区，继续 Mac 上已经打开的会话。")
-                WorkspaceDirectory(catalog, workspace, connecting, error != null, Modifier.weight(1f), workspaceList) {
-                    if (it != workspace) {
-                        sessionList.requestScrollToItem(0)
-                        workspace = it
-                    }
-                    onTab(WorkbenchTab.Sessions)
-                }
+                DeviceSessions(catalog, expanded, inventory, scanErrors, connecting || operating, error != null,
+                    Modifier.weight(1f), workspaceList,
+                    onToggle = { id ->
+                        if (expanded[id] != true) {
+                            for (route in catalog.filter { it.deviceId == id }) {
+                                inventory.remove(route)
+                                scanErrors.remove(route)
+                            }
+                        }
+                        expanded[id] = expanded[id] != true
+                    },
+                    onSession = { route, entry -> switchTarget(route); selected = entry },
+                    onCreate = { routes ->
+                        launchDevice = routes.first().deviceId
+                        switchTarget(routes.singleOrNull())
+                    },
+                    onTool = { route, action -> switchTarget(route); workspaceTool = action })
+            }
+            if (launchDevice != null && session == null) {
+                LaunchSessionDialog(catalog.filter { it.deviceId == launchDevice }, currentWorkspace, launchTools, direct,
+                    operating, pendingLaunch != null, error, status, onRoot = ::switchTarget,
+                    onDismiss = goBack, onReconnect = { generation++ },
+                    onReceipt = { createSession(null) }, onCreate = { createSession(it) })
             }
             }
             }
-            if (session == null) WorkbenchNavigation(tab, !operating, onTab)
             }
         }
     }
@@ -734,13 +808,5 @@ private fun SessionHeader(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun WorkspaceToolButtons(enabled: Boolean, open: (WorkspaceTool) -> Unit) {
-    Row {
-        TextButton(onClick = { open(WorkspaceTool.Git) }, enabled = enabled) { Text("Git") }
-        TextButton(onClick = { open(WorkspaceTool.Shortcuts) }, enabled = enabled) { Text("快捷任务") }
     }
 }

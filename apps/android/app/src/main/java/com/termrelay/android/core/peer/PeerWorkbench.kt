@@ -35,7 +35,9 @@ import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 
-internal data class Workspace(val route: String, val name: String, val device: String, val key: String, val workspaceId: String = "")
+internal data class Workspace(val route: String, val name: String, val device: String, val key: String,
+    val workspaceId: String = "", val deviceId: String = "")
+internal data class WorkspaceDirectoryPage(val children: List<String>, val absolutePath: String?)
 internal data class RemoteSession(val id: String, val name: String, val mode: String, val tool: String = "", val state: String = "")
 internal data class SessionCatalog(val sessions: List<RemoteSession>, val launchTools: List<String>, val toolsAvailable: Boolean)
 internal data class ChatMessage(val id: String, val role: String, val text: String, val title: String = "",
@@ -84,7 +86,12 @@ internal fun workspaces(snapshot: JSONObject, identity: PeerIdentity): List<Work
         val host = item.getJSONObject("host")
         if (controller.optString("id") != identity.id || controller.optString("publicKey") != identity.publicKey) null
         else Workspace(item.getString("id"), item.getString("workspaceName"), host.getString("name"),
-            host.getString("publicKey"), item.getString("workspaceId"))
+            host.getString("publicKey"), item.getString("workspaceId"), host.getString("id"))
+    }.also { routes ->
+        if (BuildConfig.DEBUG) {
+            val received = snapshot.list("grants").distinctBy { it.getJSONObject("host").getString("id") }.size
+            Log.d("TermRelayPeer", "discovery hosts=$received matched=${routes.distinctBy { it.deviceId }.size} routes=${routes.size}")
+        }
     }
 
 internal class PeerWorkbench(context: Context) : AutoCloseable {
@@ -153,10 +160,7 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
     }
 
     suspend fun connect(signal: SignalConnection, identity: PeerIdentity, workspace: Workspace) =
-        connect(identity, workspace) { offer ->
-            signal.send("peer.signal", offer)
-            signal.expect("peer.signal")
-        }
+        connect(identity, workspace, signal::exchange)
 
     suspend fun connect(identity: PeerIdentity, workspace: Workspace, exchange: suspend (JSONObject) -> JSONObject) {
         val id = uuid()
@@ -268,11 +272,13 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
         decodeConversation(id, snapshot)
     }
 
-    suspend fun subdirectories(path: String): List<String> {
-        val directories = workspaceCall("workspace.directories") {
+    suspend fun subdirectories(path: String): WorkspaceDirectoryPage {
+        val result = workspaceCall("workspace.directories") {
             if (path.isNotEmpty()) put("subdirectory", path)
-        }.getJSONArray("subdirectories")
-        return List(directories.length(), directories::getString)
+        }
+        val children = result.getJSONArray("subdirectories")
+        val absolutePath = result.optString("directoryPath").takeIf { it.startsWith('/') }
+        return WorkspaceDirectoryPage(List(children.length(), children::getString), absolutePath)
     }
 
     suspend fun workspaceCall(type: String, sessionId: String? = null, requestId: String = uuid(),

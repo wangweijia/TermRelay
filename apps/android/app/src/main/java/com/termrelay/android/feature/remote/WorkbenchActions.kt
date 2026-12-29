@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,26 +44,30 @@ import com.termrelay.android.core.peer.PeerApproval
 import com.termrelay.android.core.peer.PeerLaunch
 import com.termrelay.android.core.peer.PeerQuestions
 import com.termrelay.android.core.peer.PeerWorkbench
+import com.termrelay.android.core.peer.Workspace
+import com.termrelay.android.core.peer.WorkspaceDirectoryPage
 import com.termrelay.android.core.network.RemoteFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 
 @Composable
 internal fun LaunchSessionDialog(
-    workspaceName: String, tools: List<String>, peer: PeerWorkbench?, enabled: Boolean,
-    onDismiss: () -> Unit, onCreate: (PeerLaunch) -> Unit,
+    roots: List<Workspace>, workspace: Workspace?, tools: List<String>, peer: PeerWorkbench?, busy: Boolean, pending: Boolean,
+    error: String?, status: String?, onRoot: (Workspace?) -> Unit, onDismiss: () -> Unit, onReconnect: () -> Unit,
+    onReceipt: () -> Unit, onCreate: (PeerLaunch) -> Unit,
 ) {
-    var tool by rememberSaveable { mutableStateOf(tools.singleOrNull().orEmpty()) }
+    var chosenTool by rememberSaveable { mutableStateOf("") }
+    val tool = chosenTool.takeIf { it in tools } ?: tools.singleOrNull().orEmpty()
     var name by rememberSaveable { mutableStateOf("") }
-    var directory by rememberSaveable { mutableStateOf("") }
-    var folder by rememberSaveable { mutableStateOf("") }
+    var directory by rememberSaveable(workspace?.route) { mutableStateOf("") }
+    var folder by rememberSaveable(workspace?.route) { mutableStateOf("") }
     var retry by remember { mutableStateOf(0) }
-    var subdirectories by remember(peer, directory, retry) { mutableStateOf<List<String>?>(null) }
+    var page by remember(peer, directory, retry) { mutableStateOf<WorkspaceDirectoryPage?>(null) }
     var directoryError by remember(peer, directory, retry) { mutableStateOf<String?>(null) }
     LaunchedEffect(peer, directory, retry) {
         if (peer == null) return@LaunchedEffect
         try {
-            subdirectories = peer.subdirectories(directory)
+            page = peer.subdirectories(directory)
         } catch (failure: Exception) {
             if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
             directoryError = if (failure is RemoteFailure) failure.message else "无法读取目录，请重试。"
@@ -70,23 +75,28 @@ internal fun LaunchSessionDialog(
     }
 
     val launch = PeerLaunch(tool, name.trim(), directory, folder.trim())
-    val destination = listOf(workspaceName, directory, launch.newFolder).filter { it.isNotEmpty() }.joinToString(" / ")
+    val absolutePath = page?.absolutePath
+    val relativeDestination = listOf(directory, launch.newFolder).filter { it.isNotEmpty() }.joinToString("/")
+    val destination = when {
+        absolutePath != null -> if (launch.newFolder.isEmpty()) absolutePath else "${absolutePath.trimEnd('/')}/${launch.newFolder}"
+        page != null -> relativeDestination.ifEmpty { "工作区根目录" }
+        else -> "尚未确认目录"
+    }
     val directoryPicker: @Composable () -> Unit = {
         SessionDirectoryPicker(
-            workspaceName, directory, subdirectories,
+            directory, page?.children,
             if (peer == null) "远端设备未连接。" else directoryError,
             select = { directory = it }, retry = { retry++ },
         )
     }
     val form: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("启动目录", style = MaterialTheme.typography.titleSmall)
-            Text(destination, style = MaterialTheme.typography.bodyMedium)
             Text("选择工具", style = MaterialTheme.typography.titleSmall)
             tools.forEach { option ->
-                FilterChip(selected = tool == option, onClick = { tool = option }, label = { Text(option) })
+                FilterChip(selected = tool == option, onClick = { chosenTool = option }, label = { Text(option) })
             }
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("显示名称（可选）") }, singleLine = true)
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(),
+                label = { Text("显示名称（可选）") }, singleLine = true)
             OutlinedTextField(folder, { folder = it }, Modifier.fillMaxWidth(),
                 label = { Text("新建文件夹（可选）") }, singleLine = true)
             if (tool.isNotEmpty() && !launch.valid) {
@@ -95,42 +105,88 @@ internal fun LaunchSessionDialog(
         }
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(0.94f),
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text("新建会话") },
+        title = {
+            Column {
+                Text("新建远程窗口")
+                Text(workspace?.device ?: roots.firstOrNull()?.device.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+            }
+        },
         text = {
-            BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                if (maxWidth >= 520.dp) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        Column(Modifier.weight(1f)) { directoryPicker() }
-                        Column(Modifier.weight(1f)) { form() }
+            Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                status?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                if (workspace != null && !busy) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("起始目录：${workspace.name}", Modifier.weight(1f))
+                        if (roots.any { it != workspace }) TextButton(onClick = { onRoot(null) }) { Text("更换") }
                     }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        directoryPicker()
-                        HorizontalDivider()
-                        form()
+                }
+                when {
+                    busy -> Text(if (pending) "正在等待远端确认…" else "正在提交…")
+                    roots.isEmpty() -> Text("设备暂时不可用，请刷新后重试。")
+                    workspace == null -> {
+                        Text("选择起始目录", style = MaterialTheme.typography.titleSmall)
+                        roots.forEach { root ->
+                            TextButton(onClick = { onRoot(root) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(root.name, Modifier.weight(1f))
+                                Text("›")
+                            }
+                        }
+                    }
+                    pending -> if (status == null) Text("上次创建还未确认。请核对结果，不要重复创建。") else Unit
+                    peer == null && error == null -> Text("正在连接远端 Mac…")
+                    peer == null -> Unit
+                    tools.isEmpty() -> Text("这台 Mac 没有提供可用于新建窗口的工具。请检查远端的工具设置。")
+                    else -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val wide = maxWidth >= 520.dp
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column {
+                                Text("启动目录", style = MaterialTheme.typography.titleSmall)
+                                SelectionContainer { Text(destination, style = MaterialTheme.typography.bodyMedium) }
+                                if (page != null && absolutePath == null) {
+                                    Text("相对于工作区；远端未提供绝对路径。", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            if (wide) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                                    Column(Modifier.weight(1f)) { directoryPicker() }
+                                    Column(Modifier.weight(1f)) { form() }
+                                }
+                            } else {
+                                directoryPicker()
+                                HorizontalDivider()
+                                form()
+                            }
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { onCreate(launch) }, enabled = enabled && peer != null && launch.valid && tool in tools
-                && (directory.isEmpty() || subdirectories != null)) { Text("在此创建会话") }
+            when {
+                busy -> Unit
+                peer == null && error != null -> Button(onClick = onReconnect) { Text("重新连接") }
+                pending -> Button(onClick = onReceipt, enabled = peer != null) { Text("核对结果") }
+                peer != null && tools.isNotEmpty() -> Button(onClick = { onCreate(launch) },
+                    enabled = launch.valid && tool in tools && page != null) { Text("在此创建窗口") }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(if (pending) "稍后核对" else "取消") } },
     )
 }
 
 @Composable
 private fun SessionDirectoryPicker(
-    workspaceName: String, path: String, directories: List<String>?, error: String?,
+    path: String, directories: List<String>?, error: String?,
     select: (String) -> Unit, retry: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("工作目录", style = MaterialTheme.typography.titleSmall)
-        Text(if (path.isEmpty()) workspaceName else "$workspaceName / $path", style = MaterialTheme.typography.bodyMedium)
+        Text(path.ifEmpty { "工作区根目录" }, style = MaterialTheme.typography.bodyMedium)
         if (path.isNotEmpty()) {
             Row {
                 TextButton(onClick = { select(path.substringBeforeLast('/', "")) }) { Text("↑ 上一级") }

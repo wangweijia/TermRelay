@@ -127,10 +127,13 @@
         },
         "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}},
         "conversation": {"$ref": "#/$defs/conversation"},
+        "subdirectories": {"type": "array", "items": {"type": "string"}},
+        "directoryPath": {"type": "string", "pattern": "^/"},
         "error": {"type": "string"}
       },
       "additionalProperties": false,
-      "oneOf": [{"required": ["sessions"]}, {"required": ["conversation"]}, {"required": ["error"]}]
+      "dependentRequired": {"directoryPath": ["subdirectories"]},
+      "oneOf": [{"required": ["sessions"]}, {"required": ["conversation"]}, {"required": ["subdirectories"]}, {"required": ["error"]}]
     }
   ],
   "$defs": {

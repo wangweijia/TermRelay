@@ -607,6 +607,9 @@ final class AppModel: ObservableObject {
                     return response
                 }
                 response.subdirectories = names
+                response.directoryPath = (request.subdirectory.map {
+                    directory.appendingPathComponent($0, isDirectory: true)
+                } ?? directory).path
             } catch { response.error = error.localizedDescription }
         } else if request.type == "workspace.shortcuts", let shortcut = request.shortcut,
            let directory = peerWorkspaceDirectories[workspace] {
