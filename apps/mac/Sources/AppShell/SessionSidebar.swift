@@ -15,7 +15,6 @@ struct SessionSidebar: View {
     let openPeerWindow: (PeerGrant, PeerSessionSummary) -> Void
     @State private var localExpanded = true
     @State private var expandedDevices: Set<String> = []
-    @State private var expandedWorkspaces: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,16 +55,9 @@ struct SessionSidebar: View {
                             }
                         }
                         if expandedDevices.contains(device.id) {
-                            ForEach(device.grants) { grant in
-                                let selected = peer.grantID == grant.id
-                                branch(grant.workspaceName, icon: "folder",
-                                       expanded: expandedWorkspaces.contains(grant.id), selected: showsRemote && selected,
-                                       toggle: { toggleWorkspace(grant) }, select: { select(grant) })
+                            RemoteDeviceSessions(device: device, showsRemote: showsRemote, select: select,
+                                                 openPeerWindow: openPeerWindow, closePeerSession: closePeerSession)
                                 .padding(.leading, 18)
-                                if expandedWorkspaces.contains(grant.id) {
-                                    remoteSessions(in: grant).padding(.leading, 36)
-                                }
-                            }
                         }
                     }
                 }
@@ -82,7 +74,6 @@ struct SessionSidebar: View {
         .onChange(of: peer.grantID, initial: true) {
             if let grant = app.outgoingPeerGrants.first(where: { $0.id == peer.grantID }) {
                 expandedDevices.insert(grant.host.id)
-                expandedWorkspaces.insert(grant.id)
             }
         }
     }
@@ -113,37 +104,64 @@ struct SessionSidebar: View {
         }
     }
 
-    @ViewBuilder private func remoteSessions(in grant: PeerGrant) -> some View {
-        let children = peer.sessions(in: grant.id)
-        let isConnected = peer.grantID == grant.id && peer.connection == .direct
-        ForEach(children) { session in
-            let isSelected = showsRemote && isConnected && peer.selectedSession == session.id
-            row(selected: isSelected) {
-                select(grant, sessionID: session.id)
-            } label: {
-                SessionSidebarRowContent(title: session.name, toolKey: session.toolKey ?? "ACP",
-                                         status: status(for: session, isSelected: isSelected))
-            }
-            .contextMenu {
-                Button("在新窗口打开") { openPeerWindow(grant, session) }
-                if isConnected, peer.workspaceFeatures != nil {
-                    Button("关闭会话", role: .destructive) { closePeerSession(session) }
+    private struct RemoteDeviceSessions: View {
+        @EnvironmentObject private var app: AppModel
+        @EnvironmentObject private var peer: PeerWorkbench
+        @State private var isLoading = true
+        let device: Device
+        let showsRemote: Bool
+        let select: (PeerGrant, UUID?) -> Void
+        let openPeerWindow: (PeerGrant, PeerSessionSummary) -> Void
+        let closePeerSession: (PeerSessionSummary) -> Void
+
+        private struct Entry: Identifiable {
+            let grant: PeerGrant
+            let session: PeerSessionSummary
+            var id: UUID { session.id }
+        }
+
+        private var entries: [Entry] {
+            device.grants.flatMap { grant in
+                peer.sessions(in: grant.id).map { Entry(grant: grant, session: $0) }
+            }.sorted { ($0.session.name, $0.id.uuidString) < ($1.session.name, $1.id.uuidString) }
+        }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 2) {
+                let sessions = entries
+                ForEach(sessions) { entry in
+                    let isConnected = peer.grantID == entry.grant.id && peer.connection == .direct
+                    let isSelected = showsRemote && isConnected && peer.selectedSession == entry.session.id
+                    SessionSidebar.row(selected: isSelected) {
+                        select(entry.grant, entry.session.id)
+                    } label: {
+                        SessionSidebarRowContent(title: entry.session.name, toolKey: entry.session.toolKey ?? "ACP",
+                                                 status: SessionSidebar.status(for: entry.session, isSelected: isSelected, peer: peer))
+                    }
+                    .contextMenu {
+                        Button("在新窗口打开") { openPeerWindow(entry.grant, entry.session) }
+                        if isConnected, peer.workspaceFeatures != nil {
+                            Button("关闭会话", role: .destructive) { closePeerSession(entry.session) }
+                        }
+                    }
+                }
+                if isLoading {
+                    ProgressView().controlSize(.small).accessibilityLabel("正在读取远端会话")
+                        .padding(.vertical, 4).padding(.leading, 5)
+                } else if sessions.isEmpty {
+                    Text("暂无可用会话").font(.caption).foregroundStyle(.secondary)
+                        .padding(.vertical, 4).padding(.leading, 5)
                 }
             }
-        }
-        if children.isEmpty {
-            if isConnected {
-                Text("暂无会话").font(.caption).foregroundStyle(.secondary).padding(.vertical, 4)
-            } else {
-                Button("连接查看会话") { select(grant) }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .padding(.vertical, 4)
+            .task(id: device.grants.map(\.id)) {
+                isLoading = true
+                await peer.discoverSessions(in: device.grants.map(\.id), using: app)
+                if !Task.isCancelled { isLoading = false }
             }
         }
     }
 
-    private func status(for session: PeerSessionSummary, isSelected: Bool) -> SessionDisplayStatus {
+    private static func status(for session: PeerSessionSummary, isSelected: Bool, peer: PeerWorkbench) -> SessionDisplayStatus {
         if session.runtimeMode == .pty {
             if isSelected, let terminal = peer.terminal { return .terminal(terminal.state) }
             if let state = session.state.flatMap(SessionState.init(rawValue:)) { return .terminal(state) }
@@ -166,7 +184,7 @@ struct SessionSidebar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(expanded ? "收起\(name)" : "展开\(name)")
-            row(selected: selected, select: select) {
+            Self.row(selected: selected, select: select) {
                 Label(name, systemImage: icon)
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
@@ -174,7 +192,7 @@ struct SessionSidebar: View {
         }
     }
 
-    private func row<Label: View>(selected: Bool, select: @escaping () -> Void,
+    private static func row<Label: View>(selected: Bool, select: @escaping () -> Void,
                                   @ViewBuilder label: () -> Label) -> some View {
         Button(action: select) {
             label()
@@ -211,19 +229,12 @@ struct SessionSidebar: View {
 
     private func select(_ grant: PeerGrant, sessionID: UUID? = nil) {
         expandedDevices.insert(grant.host.id)
-        expandedWorkspaces.insert(grant.id)
         showsRemote = true
         Task { await peer.connect(grant.id, select: sessionID, using: app) }
     }
 
     private func toggleDevice(_ device: Device) {
         if !expandedDevices.insert(device.id).inserted { expandedDevices.remove(device.id) }
-    }
-
-    private func toggleWorkspace(_ grant: PeerGrant) {
-        if !expandedWorkspaces.insert(grant.id).inserted {
-            expandedWorkspaces.remove(grant.id)
-        }
     }
 
     private struct HistorySidebarRow: View {

@@ -170,6 +170,54 @@ final class PeerWorkbench: ObservableObject {
         cachedSessions[grantID] ?? []
     }
 
+    func discoverSessions(in grantIDs: [String], using app: AppModel) async {
+        let controller = MacPeerConnection()
+        let discoveryID = UUID()
+        for id in grantIDs {
+            guard !Task.isCancelled else { break }
+            // The active connection refreshes its own list.
+            guard id != grantID || connection == .disconnected else { continue }
+            let items = await readSessionList(in: id, using: app, controller: controller, controllerID: discoveryID)
+            await app.disconnectPeerWorkspace(controllerID: discoveryID)
+            if let items, !Task.isCancelled, app.outgoingPeerGrants.contains(where: { $0.id == id }),
+               id != grantID || !hasLoadedWorkspace {
+                cachedSessions[id] = items
+            }
+        }
+    }
+
+    private func readSessionList(in grantID: String, using app: AppModel,
+                                 controller: MacPeerConnection, controllerID: UUID) async -> [PeerSessionSummary]? {
+        let (events, continuation) = AsyncStream<PeerControllerEvent>.makeStream()
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(10))
+            continuation.finish()
+        }
+        defer {
+            timeout.cancel()
+            continuation.finish()
+        }
+
+        let request = PeerReadRequest(type: "sessions.list", requestId: UUID(), supportsTerminal: true)
+        guard await app.connectPeerWorkspace(grantID, controllerID: controllerID, controller: controller, event: {
+            continuation.yield($0)
+        }) else { return nil }
+
+        for await event in events {
+            switch event {
+            case .connected:
+                guard await controller.request(request) else { return nil }
+            case .read(let response) where response.requestId == request.requestId:
+                return response.sessions
+            case .closed:
+                return nil
+            default:
+                break
+            }
+        }
+        return nil
+    }
+
     func retainWorkspaceRows(_ allowed: Set<String>) {
         let retained = cachedSessions.filter { allowed.contains($0.key) }
         if retained.count != cachedSessions.count { cachedSessions = retained }
