@@ -665,7 +665,7 @@ internal fun RemoteScreen(
                 SessionDirectory(currentWorkspace, sessions, direct != null, connecting, error != null,
                     Modifier.weight(1f), sessionList, onSession = { selected = it }, onDevices = { onTab(WorkbenchTab.Devices) })
                 if (showLaunch && launchTools.isNotEmpty()) {
-                    LaunchSessionDialog(launchTools, direct != null && !operating, onDismiss = { showLaunch = false },
+                    LaunchSessionDialog(currentWorkspace.name, launchTools, direct, !operating, onDismiss = { showLaunch = false },
                         onCreate = { createSession(it) })
                 }
             } else {

@@ -242,6 +242,9 @@ final class AppModel: ObservableObject {
             workspaceGitHandler: { [weak self] request in
                 await self?.handleWorkspaceGit(request) ?? .failure(.forbidden)
             },
+            workspaceDirectoriesHandler: { [weak self] workspaceID, subdirectory in
+                await self?.remoteSubdirectories(workspaceID: workspaceID, subdirectory: subdirectory)
+            },
             toolUsageHandler: { [weak self] id, provider in
                 await self?.handleRemoteToolUsage(id, provider: provider)
                     ?? .init(requestId: id, provider: provider, outcome: .unavailable)
@@ -595,9 +598,15 @@ final class AppModel: ObservableObject {
             }
         } else if request.type == "workspace.directories", let directory = peerWorkspaceDirectories[workspace] {
             do {
-                response.subdirectories = try await Task.detached(priority: .userInitiated) {
-                    try Self.peerSubdirectories(in: directory, at: request.subdirectory)
+                let names = try await Task.detached(priority: .userInitiated) {
+                    try SessionDirectory.subdirectories(in: directory, at: request.subdirectory)
                 }.value
+                guard activePeerWorkspace(grantID: grantID) == workspace,
+                      peerWorkspaceDirectories[workspace] == directory else {
+                    response.error = "工作区直连当前不可用"
+                    return response
+                }
+                response.subdirectories = names
             } catch { response.error = error.localizedDescription }
         } else if request.type == "workspace.shortcuts", let shortcut = request.shortcut,
            let directory = peerWorkspaceDirectories[workspace] {
@@ -646,29 +655,6 @@ final class AppModel: ObservableObject {
             response.error = "该会话已关闭或不在当前工作区内"
         }
         return response
-    }
-
-    nonisolated private static func peerSubdirectories(in workspace: URL, at relative: String?) throws -> [String] {
-        let root = workspace.resolvingSymlinksInPath().standardizedFileURL
-        let prefix = root.path == "/" ? root.path : root.path + "/"
-        let directory: URL
-        if let relative {
-            guard RemoteSessionStart.isValidSubdirectory(relative) else { throw WorkspaceGitError.forbidden }
-            directory = root.appendingPathComponent(relative, isDirectory: true).resolvingSymlinksInPath()
-            guard directory.path.hasPrefix(prefix) else { throw WorkspaceGitError.forbidden }
-        } else {
-            directory = root
-        }
-        let entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-                                                                  options: [.skipsHiddenFiles])
-        let names = entries.lazy.filter { entry in
-            guard let info = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
-            return info.isDirectory == true && info.isSymbolicLink != true
-                && RemoteSessionStart.isValidFolderName(entry.lastPathComponent)
-        }
-        .map(\.lastPathComponent)
-        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        return Array(names.prefix(250))
     }
 
     private func handlePeerShortcut(_ request: PeerShortcutRequest, in directory: URL,
@@ -1744,6 +1730,16 @@ final class AppModel: ObservableObject {
     private func publishWorkspace(_ directory: URL) async {
         await remoteClient?.publishWorkspace(id: workspaceID(for: directory), directory: directory,
             launchOptions: remoteLaunchOptions(for: directory))
+    }
+
+    private func remoteSubdirectories(workspaceID: String, subdirectory: String?) async -> [String]? {
+        guard remoteWorkspaceIDs.contains(workspaceID),
+              let path = registeredWorkspaceIDs.first(where: { $0.value == workspaceID })?.key else { return nil }
+        let names = await Task.detached(priority: .userInitiated) {
+            try? SessionDirectory.subdirectories(in: URL(fileURLWithPath: path), at: subdirectory)
+        }.value
+        guard remoteWorkspaceIDs.contains(workspaceID), registeredWorkspaceIDs[path] == workspaceID else { return nil }
+        return names
     }
 
     func startRemoteSession(_ request: RemoteSessionStart) async -> RemoteCommandResult {

@@ -24,6 +24,11 @@ const targetId = ref('');
 const optionKey = ref('');
 const name = ref('');
 const subdirectory = ref('');
+const subdirectories = ref<string[]>([]);
+const directoryLoading = ref(false);
+const directoryError = ref('');
+const directoryRefresh = ref(0);
+const pathParts = computed(() => subdirectory.value ? subdirectory.value.split('/') : []);
 const newFolder = ref('');
 const busy = ref(false);
 const error = ref<string>();
@@ -42,17 +47,46 @@ watch(target, value => { optionKey.value = value?.launchOptions[0] ? `${value.la
 watch(targetId, () => {
   subdirectory.value = '';
   newFolder.value = '';
-});
+}, { flush: 'sync' });
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options);
   if (!response.ok) {
-    const body: unknown = await response.json();
+    const body: unknown = await response.json().catch(() => undefined);
     const message = body && typeof body === 'object' && 'message' in body ? String(body.message) : `HTTP ${response.status}`;
     throw new Error(message);
   }
   return response.json() as Promise<T>;
 }
+
+watch([targetId, subdirectory, () => !!pending.value, directoryRefresh], async ([, path, hasPending], _, onCleanup) => {
+  subdirectories.value = [];
+  directoryError.value = '';
+  directoryLoading.value = false;
+  const item = target.value;
+  if (!item || hasPending) return;
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  directoryLoading.value = true;
+  const base = `/api/session-starts/targets/${encodeURIComponent(item.deviceId)}/${encodeURIComponent(item.workspaceId)}/directories`;
+  try {
+    const data = await request<{ subdirectories: string[] }>(base, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+      body: JSON.stringify(path ? { subdirectory: path } : {}),
+    });
+    if (!controller.signal.aborted) subdirectories.value = data.subdirectories;
+  } catch (failure) {
+    if (!controller.signal.aborted) directoryError.value = failure instanceof Error ? failure.message : String(failure);
+  } finally {
+    if (!controller.signal.aborted) directoryLoading.value = false;
+  }
+});
+
+function canUseDirectory(): boolean {
+  return !subdirectory.value || (!directoryLoading.value && !directoryError.value);
+}
+
+const canCreate = computed(() => !!selectedOption.value && !busy.value && canUseDirectory());
 
 async function refreshTargets(): Promise<void> {
   try {
@@ -61,6 +95,7 @@ async function refreshTargets(): Promise<void> {
       const first = targets.value[0];
       targetId.value = first ? `${first.deviceId}/${first.workspaceId}` : '';
     }
+    directoryRefresh.value++;
   } catch (failure) { error.value = String(failure); }
 }
 
@@ -100,11 +135,8 @@ async function submit(): Promise<void> {
     if (!pending.value) {
       const selected = selectedOption.value;
       if (!target.value || !selected) throw new Error('请选择已授权的在线设备、工作区和工具');
-      const relative = subdirectory.value.trim();
-      if (relative && (relative.length > 1024 || relative.includes('\\') || relative.includes('\0')
-        || relative.split('/').some(part => !part || part === '.' || part === '..'))) {
-        throw new Error('请输入相对子目录，例如 projects/my-app；不能使用绝对路径、空路径段、. 或 ..');
-      }
+      if (!canUseDirectory()) throw new Error('请先确认所选目录可打开。');
+      const relative = subdirectory.value;
       const folder = newFolder.value.trim();
       if (folder && (/[\/\\\0]/u.test(folder) || folder === '.' || folder === '..')) {
         throw new Error('请输入单个有效的文件夹名称，不能包含 /、\\ 或使用 .、..。');
@@ -163,36 +195,67 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearTi
 <template>
   <section class="session-start-panel">
     <h2>远程创建会话</h2>
-    <p>执行机器主动连接 Server，仅能选择本机明确授权的目录；默认手动审批，不自动发送提示词。</p>
     <p v-if="error" role="alert">{{ error }}</p>
-    <template v-if="!pending">
-      <label>设备 / 工作区
-        <select v-model="targetId" :disabled="busy">
-          <option v-for="item in targets" :key="`${item.deviceId}/${item.workspaceId}`" :value="`${item.deviceId}/${item.workspaceId}`">
-            {{ relay.devices.find(d => d.id === item.deviceId)?.name ?? item.deviceId }} · {{ item.displayName }}
-          </option>
-        </select>
-      </label>
-      <label>子目录（可选）
-        <input v-model="subdirectory" maxlength="1024" placeholder="例如 projects/my-app" :disabled="busy">
-      </label>
-      <p>子目录必须已存在。留空使用所选授权目录本身。</p>
-      <label>新建文件夹（可选）
-        <input v-model="newFolder" maxlength="255" placeholder="例如 my-app" :disabled="busy">
-      </label>
-      <p>填写后，设备会在以上目录内新建一个文件夹，并在其中启动会话。只接受文件夹名，不能使用符号链接作为上级目录。</p>
-      <label>工具 / 模式
-        <select v-model="optionKey" :disabled="busy">
-          <option v-for="option in target?.launchOptions ?? []" :key="`${option.toolKey}/${option.runtimeMode}`" :value="`${option.toolKey}/${option.runtimeMode}`">
-            {{ option.toolKey }} · {{ option.runtimeMode.toUpperCase() }}
-          </option>
-        </select>
-      </label>
-      <label>会话名称（可选）<input v-model="name" maxlength="128" :disabled="busy"></label>
-      <p v-if="!targets.length">没有已授权的在线工作区。Mac 请在“设置 → 工作区”添加授权目录；Linux 使用 workspace remote-start 授权并重启 Agent。</p>
-      <button type="button" :disabled="busy || !selectedOption" @click="submit">{{ busy ? '提交中…' : '创建会话' }}</button>
-      <button type="button" :disabled="busy" @click="refreshTargets">刷新可用工作区</button>
-    </template>
+    <div v-if="!pending" class="creation-layout">
+      <section class="directory-pane" aria-label="工作目录">
+        <label>设备 / 工作区
+          <select v-model="targetId" :disabled="busy">
+            <option v-for="item in targets" :key="`${item.deviceId}/${item.workspaceId}`" :value="`${item.deviceId}/${item.workspaceId}`">
+              {{ relay.devices.find(d => d.id === item.deviceId)?.name ?? item.deviceId }} · {{ item.displayName }}
+            </option>
+          </select>
+        </label>
+        <template v-if="target">
+          <nav class="directory-path" aria-label="当前目录">
+            <button type="button" :disabled="busy || !subdirectory" @click="subdirectory = ''" :aria-current="subdirectory ? undefined : 'location'">
+              {{ target.displayName }}
+            </button>
+            <template v-for="(part, index) in pathParts" :key="index">
+              <span aria-hidden="true">/</span>
+              <button type="button" :disabled="busy || index === pathParts.length - 1"
+                :aria-current="index === pathParts.length - 1 ? 'location' : undefined"
+                @click="subdirectory = pathParts.slice(0, index + 1).join('/')">{{ part }}</button>
+            </template>
+          </nav>
+          <div :key="subdirectory" class="directory-list" :aria-busy="directoryLoading">
+            <button v-if="subdirectory" type="button" class="directory-row" :disabled="busy"
+              @click="subdirectory = pathParts.slice(0, -1).join('/')">↑ 上一级</button>
+            <p v-if="directoryLoading" role="status">正在读取目录…</p>
+            <template v-else-if="directoryError">
+              <p role="alert">{{ directoryError }}</p>
+              <button type="button" :disabled="busy" @click="directoryRefresh++">重试</button>
+            </template>
+            <p v-else-if="!subdirectories.length">当前目录没有可选子目录。</p>
+            <ul v-else>
+              <li v-for="directory in subdirectories" :key="directory">
+                <button type="button" class="directory-row" :disabled="busy"
+                  @click="subdirectory = [...pathParts, directory].join('/')">
+                  <span>{{ directory }}</span><span aria-hidden="true">›</span>
+                </button>
+              </li>
+            </ul>
+          </div>
+        </template>
+        <p v-else>没有已授权的在线工作区。</p>
+        <button type="button" :disabled="busy" @click="refreshTargets">刷新可用工作区</button>
+      </section>
+      <div class="creation-form">
+        <p v-if="target" class="selected-directory"><strong>启动目录</strong> {{ [target.displayName, ...pathParts, newFolder.trim()].filter(Boolean).join(' / ') }}</p>
+        <label>新建文件夹（可选）
+          <input v-model="newFolder" maxlength="255" placeholder="例如 my-app" :disabled="busy">
+        </label>
+        <p>留空直接使用所选目录。填写后会在所选目录下新建文件夹。</p>
+        <label>工具 / 模式
+          <select v-model="optionKey" :disabled="busy">
+            <option v-for="option in target?.launchOptions ?? []" :key="`${option.toolKey}/${option.runtimeMode}`" :value="`${option.toolKey}/${option.runtimeMode}`">
+              {{ option.toolKey }} · {{ option.runtimeMode.toUpperCase() }}
+            </option>
+          </select>
+        </label>
+        <label>会话名称（可选）<input v-model="name" maxlength="128" :disabled="busy"></label>
+        <button type="button" :disabled="!canCreate" @click="submit">{{ busy ? '提交中…' : '在此创建会话' }}</button>
+      </div>
+    </div>
     <template v-else>
       <strong>{{ result ? labels[result.status] : '请求已保存，等待确认' }}</strong>
       <p>{{ result?.message }}</p>
@@ -208,9 +271,28 @@ onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearTi
 </template>
 
 <style scoped>
-.session-start-panel { display: grid; gap: 14px; padding: 18px; overflow-wrap: anywhere; }
+.session-start-panel { display: grid; gap: 14px; padding: 18px; overflow-wrap: anywhere; max-height: 100%; overflow-y: auto; }
 .session-start-panel h2, .session-start-panel p { margin: 0; }
 .session-start-panel label { display: grid; gap: 6px; }
 .session-start-panel select, .session-start-panel input { width: 100%; min-width: 0; padding: 10px; color: inherit; background: var(--panel-bg, #171b24); border: 1px solid #495162; border-radius: 6px; }
 .session-start-panel [role="alert"] { color: #f59e9e; }
+.creation-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr); gap: 18px; }
+.directory-pane, .creation-form { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.directory-path { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.directory-path button { min-width: 0; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.directory-path [aria-current] { opacity: 1; color: inherit; border-color: transparent; }
+.directory-list { min-height: 120px; max-height: min(40dvh, 320px); overflow-y: auto; display: grid; align-content: start;
+  background: var(--panel-bg, #171b24); border: 1px solid #495162; border-radius: 8px; }
+.directory-list p, .directory-list > button:not(.directory-row) { margin: 8px; }
+.directory-list ul { margin: 0; padding: 0; list-style: none; }
+.directory-row { display: flex; justify-content: space-between; gap: 8px; text-align: left; min-height: 40px; width: 100%;
+  min-width: 0; border: 0; border-radius: 0; background: transparent; }
+.directory-row span { overflow-wrap: anywhere; min-width: 0; }
+.directory-row:hover { background: rgb(140 166 192 / 16%); }
+.selected-directory { padding: 8px 10px; border-radius: 6px; background: var(--panel-bg, #171b24); }
+.selected-directory strong { display: block; }
+@media (max-width: 560px) {
+  .creation-layout { grid-template-columns: minmax(0, 1fr); }
+  .directory-list { min-height: 72px; max-height: 28dvh; }
+}
 </style>

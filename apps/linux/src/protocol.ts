@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Envelope, SessionStartedPayload, SessionEndedPayload, ToolEventPayload, WorkspaceRegisteredPayload, CommandAckPayload } from '@termrelay/contracts';
+import type { Envelope, SessionStartedPayload, SessionEndedPayload, ToolEventPayload, WorkspaceRegisteredPayload, CommandAckPayload, WorkspaceDirectoriesRequestPayload, WorkspaceDirectoriesResultPayload } from '@termrelay/contracts';
 import { VERSION, MAX_MESSAGE, errorMessage, integer, record, text, type JsonObject } from './util.js';
 import { validateCommand, validateEnvelope, validateToolEvent } from './validation.js';
 
@@ -37,6 +37,7 @@ export class Protocol {
     private readonly send: (packet: Packet) => void,
     private readonly command: (command: Command) => void,
     private readonly autoApprove: (sessionId: string, policy: boolean | number) => void = () => undefined,
+    private readonly directories: (request: WorkspaceDirectoriesRequestPayload) => string[] | undefined = () => undefined,
   ) {}
   publish(type: string, payload: unknown, sessionId?: string, context: Partial<Pick<Envelope, 'seq' | 'commandId'>> = {}): void {
     const packet: Packet = { event: 'message', data: {
@@ -115,6 +116,17 @@ export class Protocol {
       return interval;
     }
     if (!this.registered) throw new Error('Server sent command before registration');
+    if (kind === 'workspace.directories.request') {
+      if (message.sessionId !== undefined || message.commandId !== undefined || message.seq !== undefined) return;
+      const request = validateCommand(kind, payload) as unknown as WorkspaceDirectoriesRequestPayload;
+      const { requestId, workspaceId } = request;
+      const subdirectories = this.directories(request);
+      const result: WorkspaceDirectoriesResultPayload = subdirectories
+        ? { requestId, workspaceId, outcome: 'ok', subdirectories }
+        : { requestId, workspaceId, outcome: 'unavailable' };
+      this.publish('workspace.directories.result', result);
+      return;
+    }
     const sessionId = text(message.sessionId);
     if (kind === 'session.synced') {
       const session = this.sessions.get(sessionId);

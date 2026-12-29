@@ -2,7 +2,7 @@ import Ajv2020, { type AnySchema, type ValidateFunction } from 'ajv/dist/2020';
 import {
   envelopeSchema, toolEventSchema, toolTurnStartSchema, toolTurnInterruptSchema,
   toolApprovalResolveSchema, toolUserInputResolveSchema, toolConfigSetSchema,
-  terminalInputSchema, terminalResizeSchema, sessionStartSchema,
+  terminalInputSchema, terminalResizeSchema, sessionStartSchema, workspaceDirectoriesRequestSchema,
 } from '@termrelay/contracts';
 import { record, UUID, type JsonObject } from './util.js';
 
@@ -13,6 +13,7 @@ const envelope = ajv.compile(envelopeSchema);
 const event = ajv.compile(toolEventSchema);
 const commands = new Map<string, ValidateFunction>(Object.entries({
   'session.start': sessionStartSchema,
+  'workspace.directories.request': workspaceDirectoriesRequestSchema,
   'tool.turn.start': toolTurnStartSchema, 'tool.turn.interrupt': toolTurnInterruptSchema,
   'tool.approval.resolve': toolApprovalResolveSchema, 'tool.user-input.resolve': toolUserInputResolveSchema,
   'tool.config.set': toolConfigSetSchema, 'terminal.input': terminalInputSchema, 'terminal.resize': terminalResizeSchema,

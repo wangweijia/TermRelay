@@ -73,6 +73,8 @@ const filePreviewSchemas = [
   ['workspaceGitAccessSchema', 'events/workspace-git-access'],
   ['workspaceGitRequestSchema', 'commands/workspace-git-request'],
   ['workspaceGitResultSchema', 'events/workspace-git-result'],
+  ['workspaceDirectoriesRequestSchema', 'commands/workspace-directories-request'],
+  ['workspaceDirectoriesResultSchema', 'events/workspace-directories-result'],
   ['toolUsageRequestSchema', 'commands/tool-usage-request'],
   ['toolUsageResultSchema', 'events/tool-usage-result'],
   ['peerEnrollSchema', 'events/peer-enroll'],
@@ -91,6 +93,13 @@ export interface PeerGrant {
   id: string; workspaceId: string; workspaceName: string; controller: PeerDevice; host: PeerDevice; allowInternet?: boolean;
 }
 export interface PeerAuthorizationsPayload { relatedMessageId?: string; grants: PeerGrant[]; }
+export interface WorkspaceDirectoriesRequestPayload {
+  requestId: string; workspaceId: string; subdirectory?: string;
+}
+export type WorkspaceDirectoriesResultPayload = Pick<WorkspaceDirectoriesRequestPayload, 'requestId' | 'workspaceId'> & (
+  | { outcome: 'ok'; subdirectories: string[] }
+  | { outcome: 'unavailable' }
+);
 export type ToolUsageProvider = 'codex' | 'copilot';
 export interface ToolUsageRequestPayload { requestId: string; provider: ToolUsageProvider; }
 export interface ToolUsageWindow {

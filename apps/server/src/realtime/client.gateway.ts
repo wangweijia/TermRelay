@@ -124,6 +124,7 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.registry.disconnect(client);
     this.workspaceGit?.disconnect(client);
     this.toolUsage?.disconnect(client);
+    this.starts?.disconnectDirectories(client);
     this.authorizations?.detach(client);
   }
 
@@ -323,6 +324,10 @@ export class ClientGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     if (result.message.type === 'workspace.git.result') {
       this.workspaceGit?.accept(client, result.message.envelope);
+      return;
+    }
+    if (result.message.type === 'workspace.directories.result') {
+      this.starts?.acceptDirectories(client, result.message.envelope);
       return;
     }
     if (result.message.type === 'tool.usage.result') {

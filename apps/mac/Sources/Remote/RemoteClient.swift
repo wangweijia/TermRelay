@@ -9,6 +9,7 @@ actor RemoteClient {
     typealias QuickActionInputHandler = @Sendable (QuickActionInputRequest) async -> QuickActionInputResult
     typealias FilePreviewWorkspaceHandler = @Sendable (UUID, String) async -> URL?
     typealias WorkspaceGitHandler = @Sendable (WorkspaceGitRequest) async -> Result<WorkspaceGitOutput, WorkspaceGitError>
+    typealias WorkspaceDirectoriesHandler = @Sendable (String, String?) async -> [String]?
     typealias ToolUsageHandler = @Sendable (UUID, ToolUsageProvider) async -> RelayToolUsageResult
     typealias AIHandler = @Sendable (String, JSONValue) async -> Void
     typealias SessionStartHandler = @Sendable (RemoteSessionStart) async -> RemoteCommandResult
@@ -26,6 +27,7 @@ actor RemoteClient {
     private let filePreviewWorkspaceHandler: FilePreviewWorkspaceHandler
     private let attachmentWorkspaceHandler: FilePreviewWorkspaceHandler
     private let workspaceGitHandler: WorkspaceGitHandler
+    private let workspaceDirectoriesHandler: WorkspaceDirectoriesHandler
     private let toolUsageHandler: ToolUsageHandler
     private let aiHandler: AIHandler
     private let sessionStartHandler: SessionStartHandler
@@ -77,6 +79,7 @@ actor RemoteClient {
         filePreviewWorkspaceHandler: @escaping FilePreviewWorkspaceHandler = { _, _ in nil },
         attachmentWorkspaceHandler: @escaping FilePreviewWorkspaceHandler = { _, _ in nil },
         workspaceGitHandler: @escaping WorkspaceGitHandler = { _ in .failure(.forbidden) },
+        workspaceDirectoriesHandler: @escaping WorkspaceDirectoriesHandler = { _, _ in nil },
         toolUsageHandler: @escaping ToolUsageHandler = {
             .init(requestId: $0, provider: $1, outcome: .unavailable)
         },
@@ -99,6 +102,7 @@ actor RemoteClient {
         self.filePreviewWorkspaceHandler = filePreviewWorkspaceHandler
         self.attachmentWorkspaceHandler = attachmentWorkspaceHandler
         self.workspaceGitHandler = workspaceGitHandler
+        self.workspaceDirectoriesHandler = workspaceDirectoriesHandler
         self.toolUsageHandler = toolUsageHandler
         self.aiHandler = aiHandler
         self.sessionStartHandler = sessionStartHandler
@@ -655,6 +659,23 @@ actor RemoteClient {
             }
             return
         }
+        if registered, envelope.type == "workspace.directories.request" {
+            guard envelope.deviceId == deviceID.uuidString.lowercased(), envelope.sessionId == nil,
+                  envelope.commandId == nil,
+                  let payload = envelope.payload.object,
+                  Set(payload.keys).isSubset(of: ["requestId", "workspaceId", "subdirectory"]),
+                  let requestID = payload["requestId"]?.string, UUID(uuidString: requestID) != nil,
+                  let workspaceID = payload["workspaceId"]?.string, !workspaceID.isEmpty, workspaceID.count <= 128 else { return }
+            let subdirectory = payload["subdirectory"]?.string
+            if payload["subdirectory"] != nil,
+               subdirectory.map(RemoteSessionStart.isValidSubdirectory) != true { return }
+            let currentGeneration = generation
+            Task { [weak self] in
+                await self?.handleWorkspaceDirectories(requestID, workspaceID: workspaceID, subdirectory: subdirectory,
+                                                       generation: currentGeneration)
+            }
+            return
+        }
         if registered, envelope.type == "tool.usage.request" {
             guard envelope.sessionId == nil, envelope.commandId == nil, let connection = socket,
                   let payload = envelope.payload.object, payload.count == 2,
@@ -799,6 +820,23 @@ actor RemoteClient {
         }
 
         await send(type: "workspace.git.result", payload: payload)
+    }
+
+    private func handleWorkspaceDirectories(
+        _ requestID: String, workspaceID: String, subdirectory: String?, generation expectedGeneration: Int
+    ) async {
+        guard registered, generation == expectedGeneration else { return }
+        let names = await workspaceDirectoriesHandler(workspaceID, subdirectory)
+        guard registered, generation == expectedGeneration else { return }
+        struct Reply: Encodable, Sendable {
+            let requestId: String
+            let workspaceId: String
+            let outcome: String
+            let subdirectories: [String]?
+        }
+        await send(type: "workspace.directories.result", payload: Reply(
+            requestId: requestID, workspaceId: workspaceID, outcome: names == nil ? "unavailable" : "ok",
+            subdirectories: names))
     }
 
     private func handleToolUsage(

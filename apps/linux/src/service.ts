@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, mkdirSync, openSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import type { ToolEventPayload } from '@termrelay/contracts';
+import type { ToolEventPayload, WorkspaceDirectoriesRequestPayload } from '@termrelay/contracts';
 import { ConfigStore, readCredential, writePrivateJSON } from './config.js';
 import { CodexRuntime, type AgentRuntime } from './codex.js';
 import { Protocol, BufferLimitError, type Command, type Packet } from './protocol.js';
@@ -19,19 +19,8 @@ export interface ServiceOptions {
 class SessionFolderError extends Error {}
 
 function createSessionFolder(root: string, subdirectory: string | undefined, name: string): string {
-  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-  let parent = openSync('/', flags);
+  const parent = openSessionDirectory(root, subdirectory);
   try {
-    try {
-      // Resolve one component at a time relative to the open directory, without following symlinks.
-      for (const component of [...root.split('/').filter(Boolean), ...(subdirectory?.split('/') ?? [])]) {
-        const next = openSync(`/proc/self/fd/${parent}/${component}`, flags);
-        closeSync(parent);
-        parent = next;
-      }
-    } catch (error) {
-      throw new SessionFolderError('Parent directory is missing, inaccessible, or contains a symlink.', { cause: error });
-    }
     try {
       mkdirSync(`/proc/self/fd/${parent}/${name}`);
     } catch (error) {
@@ -44,6 +33,23 @@ function createSessionFolder(root: string, subdirectory: string | undefined, nam
     if (realpathSync(directory) !== directory) throw new SessionFolderError('The new folder path changed.');
     return directory;
   } finally { closeSync(parent); }
+}
+
+function openSessionDirectory(root: string, subdirectory: string | undefined): number {
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  let parent = openSync('/', flags);
+  try {
+    // Walk through open directories to keep symlinks from redirecting the operation.
+    for (const component of [...root.split('/').filter(Boolean), ...(subdirectory?.split('/') ?? [])]) {
+      const next = openSync(`/proc/self/fd/${parent}/${component}`, flags);
+      closeSync(parent);
+      parent = next;
+    }
+    return parent;
+  } catch (error) {
+    closeSync(parent);
+    throw new SessionFolderError('Parent directory is missing, inaccessible, or contains a symlink.', { cause: error });
+  }
 }
 
 export class AgentService {
@@ -74,8 +80,26 @@ export class AgentService {
           this.log(`Automatic approval failed: ${errorMessage(error)}`);
           await this.stopSession(id, true);
         }));
-      });
+      }, request => this.subdirectories(request));
   }
+
+  private subdirectories({ workspaceId, subdirectory }: WorkspaceDirectoriesRequestPayload): string[] | undefined {
+    try {
+      const workspace = this.store.load().workspaces.find(item => item.id === workspaceId);
+      if (!workspace?.remoteStartAllowed) return undefined;
+      const fd = openSessionDirectory(workspace.path, subdirectory);
+      try {
+        return readdirSync(`/proc/self/fd/${fd}`, { withFileTypes: true })
+          .filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
+          .map(entry => entry.name)
+          .filter(name => !name.startsWith('.') && name === name.trim() && !/[\\\u0000-\u001f\u007f-\u009f\ufffd]/u.test(name)
+            && [...(subdirectory ? `${subdirectory}/${name}` : name)].length <= 1024)
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+          .slice(0, 250);
+      } finally { closeSync(fd); }
+    } catch { return undefined; }
+  }
+
   private send(packet: Packet): void {
     if (!this.connection) throw new Error('Relay is not initialized');
     this.connection.send(packet);

@@ -1,10 +1,13 @@
 import {
-  BadRequestException, ConflictException, Injectable, Logger, NotFoundException,
+  BadRequestException, ConflictException, GatewayTimeoutException, Injectable, Logger, NotFoundException,
   type OnModuleDestroy, type OnModuleInit, ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import Ajv2020 from 'ajv/dist/2020';
-import { sessionStartSchema, type CommandAckPayload, type Envelope, type SessionStartPayload } from '@termrelay/contracts';
+import {
+  sessionStartSchema, workspaceDirectoriesRequestSchema, type CommandAckPayload, type Envelope, type SessionStartPayload,
+  type WorkspaceDirectoriesRequestPayload, type WorkspaceDirectoriesResultPayload,
+} from '@termrelay/contracts';
 import type WebSocket from 'ws';
 import { DeviceConnectionRegistry } from '../realtime/device-connection.registry';
 import { WorkspaceRepository } from './workspace.repository';
@@ -14,12 +17,24 @@ import type { SessionStartEntity } from './session-start.entity';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const UNKNOWN = '创建结果未知；请刷新会话列表核实。相同请求不会再次启动进程。';
-const validate = new Ajv2020({ strict: true }).compile<SessionStartPayload>(sessionStartSchema);
+const ajv = new Ajv2020({ strict: true }).addFormat('uuid', UUID);
+const validate = ajv.compile<SessionStartPayload>(sessionStartSchema);
+const validateDirectoryRequest = ajv.compile<WorkspaceDirectoriesRequestPayload>(workspaceDirectoriesRequestSchema);
+
+interface PendingDirectories {
+  client: WebSocket;
+  deviceId: string;
+  workspaceId: string;
+  timer: NodeJS.Timeout;
+  resolve: (value: { subdirectories: string[] }) => void;
+  reject: (error: Error) => void;
+}
 
 @Injectable()
 export class SessionStartService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SessionStartService.name);
   private readonly queues = new Map<string, Promise<void>>();
+  private readonly pendingDirectories = new Map<string, PendingDirectories>();
   private unsubscribe?: () => void;
 
   constructor(
@@ -36,7 +51,72 @@ export class SessionStartService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  onModuleDestroy(): void { this.unsubscribe?.(); }
+  onModuleDestroy(): void {
+    this.unsubscribe?.();
+    for (const id of this.pendingDirectories.keys()) {
+      this.failDirectories(id, new ServiceUnavailableException('服务端正在关闭。'));
+    }
+  }
+
+  async directories(deviceId: string, workspaceId: string, subdirectory: unknown): Promise<{ subdirectories: string[] }> {
+    const requestId = randomUUID();
+    const payload = { requestId, workspaceId, subdirectory };
+    if (!deviceId || deviceId.length > 128 || !validateDirectoryRequest(payload)) {
+      throw new BadRequestException('无效的工作区目录。');
+    }
+    const workspace = await this.workspaces.findById(workspaceId);
+    if (!workspace?.available || !workspace.remoteStartAllowed || workspace.deviceId !== deviceId) {
+      throw new NotFoundException('所选工作区已不可用。');
+    }
+    const client = this.registry.getClient(deviceId);
+    if (!client) throw new ServiceUnavailableException('远端设备不在线。');
+    if (this.pendingDirectories.size >= 64
+      || [...this.pendingDirectories.values()].filter(request => request.client === client).length >= 8) {
+      throw new ConflictException('目录查询繁忙，请稍后重试。');
+    }
+    const envelope: Envelope<WorkspaceDirectoriesRequestPayload> = {
+      type: 'workspace.directories.request', protocolVersion: '2', messageId: randomUUID(), deviceId,
+      sentAt: new Date().toISOString(), payload,
+    };
+    return new Promise((resolve, reject) => {
+      const fail = () => this.failDirectories(requestId, new ServiceUnavailableException('无法联系远端设备。'));
+      const timer = setTimeout(() => this.failDirectories(requestId,
+        new GatewayTimeoutException('远端未及时返回目录，请重试或确认远端客户端已更新。')), 8_000);
+      timer.unref();
+      this.pendingDirectories.set(requestId, { client, deviceId, workspaceId, timer, resolve, reject });
+      try {
+        client.send(JSON.stringify({ event: 'message', data: envelope }), error => { if (error) fail(); });
+      } catch { fail(); }
+    });
+  }
+
+  acceptDirectories(client: WebSocket, envelope: Envelope<WorkspaceDirectoriesResultPayload>): void {
+    const result = envelope.payload;
+    const pending = this.pendingDirectories.get(result.requestId);
+    if (!pending || pending.client !== client || pending.deviceId !== envelope.deviceId
+      || pending.workspaceId !== result.workspaceId || !this.registry.isRegisteredClient(client, envelope.deviceId)) return;
+    if (result.outcome === 'unavailable') {
+      this.failDirectories(result.requestId, new NotFoundException('目录不存在或无法访问，请返回上一级。'));
+      return;
+    }
+    this.pendingDirectories.delete(result.requestId);
+    clearTimeout(pending.timer);
+    pending.resolve({ subdirectories: result.subdirectories });
+  }
+
+  disconnectDirectories(client: WebSocket): void {
+    for (const [id, pending] of this.pendingDirectories) {
+      if (pending.client === client) this.failDirectories(id, new ServiceUnavailableException('远端设备已断开。'));
+    }
+  }
+
+  private failDirectories(id: string, error: Error): void {
+    const pending = this.pendingDirectories.get(id);
+    if (!pending) return;
+    this.pendingDirectories.delete(id);
+    clearTimeout(pending.timer);
+    pending.reject(error);
+  }
 
   async disconnected(deviceId: string): Promise<void> {
     if (this.workspaces.enabled) await this.store.markUnknown(deviceId);

@@ -300,9 +300,9 @@ struct PeerNewSessionSheet: View {
     @State private var workspaceID = ""
     @State private var toolKey = ""
     @State private var name = ""
-    @State private var subdirectory = ""
+    @State private var path: [String] = []
+    @State private var verifiedPath: [String]?
     @State private var folder = ""
-    @State private var browsing = false
     @State private var submitting = false
     @State private var error: String?
 
@@ -314,64 +314,88 @@ struct PeerNewSessionSheet: View {
 
     private var workspace: PeerGrant? { workspaces.first { $0.id == workspaceID } }
     private var tools: [String] {
-        guard workspace != nil, workbench.grantID == workspaceID, workbench.connection == .direct else { return [] }
+        guard canBrowse else { return [] }
         return workbench.workspaceFeatures?.launchTools.filter { BuiltInTool(rawValue: $0) != nil } ?? []
     }
 
-    private var directory: String? { optionalText(subdirectory) }
+    private var canBrowse: Bool {
+        workspace != nil && workbench.grantID == workspaceID && workbench.connection == .direct
+            && workbench.workspaceFeatures != nil
+    }
+
+    private var directory: String? { path.isEmpty ? nil : path.joined(separator: "/") }
     private var newFolder: String? { optionalText(folder) }
     private var valid: Bool {
         workbench.canOperate && tools.contains(toolKey) && name.count <= 128
+            && (path.isEmpty || verifiedPath == path)
             && (directory.map(RemoteSessionStart.isValidSubdirectory) ?? true)
             && (newFolder.map(RemoteSessionStart.isValidFolderName) ?? true)
+    }
+
+    private var destination: String {
+        ([workspace?.workspaceName].compactMap { $0 } + path + [newFolder].compactMap { $0 })
+            .joined(separator: " / ")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("新建远端会话").font(.title2.weight(.semibold))
 
-            Form {
-                Picker("设备 / 工作区", selection: $workspaceID) {
-                    if workspaceID.isEmpty { Text("选择设备 / 工作区").tag("") }
-                    ForEach(workspaces) { workspace in
-                        Text("\(workspace.host.name) · \(workspace.workspaceName)").tag(workspace.id)
-                    }
-                }
-
-                HStack {
-                    TextField("子目录（可选）", text: $subdirectory, prompt: Text("例如 projects/my-app"))
-                    if let workspace {
-                        Button("浏览…") { browsing = true }
-                            .disabled(workbench.grantID != workspace.id || workbench.workspaceFeatures == nil)
-                            .popover(isPresented: $browsing) {
-                                PeerDirectoryPicker(root: workspace.workspaceName, list: { path in
-                                    try await workbench.subdirectories(path, grantID: workspace.id)
-                                }) { path in
-                                    subdirectory = path
-                                    browsing = false
-                                }
-                            }
-                    }
-                }
-                TextField("新建文件夹（可选）", text: $folder, prompt: Text("例如 my-app"))
-
-                Picker("工具 / 模式", selection: $toolKey) {
-                    if tools.isEmpty { Text("没有可用选项").tag("") }
-                    ForEach(tools, id: \.self) { key in
-                        if let tool = BuiltInTool(rawValue: key) {
-                            Text("\(tool.displayName) · \(tool == .shell ? "PTY" : "ACP")").tag(key)
+            HStack(alignment: .top, spacing: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("工作目录").font(.headline)
+                    Picker("设备 / 工作区", selection: $workspaceID) {
+                        if workspaceID.isEmpty { Text("选择设备 / 工作区").tag("") }
+                        ForEach(workspaces) { workspace in
+                            Text("\(workspace.host.name) · \(workspace.workspaceName)").tag(workspace.id)
                         }
                     }
+                    .labelsHidden()
+
+                    if let workspace, canBrowse {
+                        PeerDirectoryPicker(root: workspace.workspaceName, path: $path, verifiedPath: $verifiedPath) { path in
+                            try await workbench.subdirectories(path, grantID: workspace.id)
+                        }
+                        .id(workspace.id)
+                    }
                 }
-                TextField("会话名称（可选）", text: $name, prompt: Text("留空使用默认名称"))
+                .frame(width: 268, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    if workspace != nil {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("启动目录").font(.headline)
+                            Text(destination)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .help(destination)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                    }
+
+                    Form {
+                        TextField("新建文件夹（可选）", text: $folder, prompt: Text("例如 my-app"))
+                        Picker("工具 / 模式", selection: $toolKey) {
+                            if tools.isEmpty { Text("没有可用选项").tag("") }
+                            ForEach(tools, id: \.self) { key in
+                                if let tool = BuiltInTool(rawValue: key) {
+                                    Text("\(tool.displayName) · \(tool == .shell ? "PTY" : "ACP")").tag(key)
+                                }
+                            }
+                        }
+                        TextField("会话名称（可选）", text: $name, prompt: Text("留空使用默认名称"))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(minHeight: 292, alignment: .topLeading)
             .disabled(submitting)
 
             connectionStatus
 
-            if directory.map({ !RemoteSessionStart.isValidSubdirectory($0) }) == true {
-                Text("请输入工作区内已有的相对子目录。").foregroundStyle(.red)
-            }
             if newFolder.map({ !RemoteSessionStart.isValidFolderName($0) }) == true {
                 Text("请输入单个有效的文件夹名称。").foregroundStyle(.red)
             }
@@ -383,22 +407,26 @@ struct PeerNewSessionSheet: View {
                 Button("取消", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(submitting)
-                Button(submitting ? "创建中…" : "创建会话", action: submit)
+                Button(submitting ? "创建中…" : "在此创建会话", action: submit)
                     .keyboardShortcut(.defaultAction)
                     .disabled(submitting || !valid)
             }
         }
         .padding(24)
-        .frame(width: 560)
+        .frame(width: 720)
         .interactiveDismissDisabled(submitting)
         .onChange(of: workspaces.map(\.id), initial: true) { _, ids in
             guard !submitting, !ids.contains(workspaceID) else { return }
             workspaceID = ids.first { $0 == initialWorkspaceID } ?? ids.first ?? ""
         }
         .onChange(of: workspaceID) {
-            subdirectory = ""
+            path = []
+            verifiedPath = nil
             folder = ""
             error = nil
+        }
+        .onChange(of: canBrowse) { _, available in
+            if !available { verifiedPath = nil }
         }
         .task(id: workspaceID) {
             guard let workspace else { return }
@@ -458,57 +486,108 @@ struct PeerNewSessionSheet: View {
 
 private struct PeerDirectoryPicker: View {
     let root: String
+    @Binding var path: [String]
+    @Binding var verifiedPath: [String]?
     let list: (String?) async throws -> [String]
-    let select: (String) -> Void
-    @State private var path: [String] = []
     @State private var children: [String] = []
     @State private var error: String?
     @State private var loading = true
+    @State private var retry = 0
+
+    private struct Request: Equatable {
+        let path: [String]
+        let retry: Int
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Button { if !path.isEmpty { path.removeLast() } } label: {
-                    Image(systemName: "chevron.left").accessibilityLabel("上一级")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button { navigate(Array(path.dropLast())) } label: {
+                    Label("上一级", systemImage: "chevron.left")
                 }
-                .disabled(path.isEmpty)
-                Text(([root] + path).joined(separator: " / ")).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                Button("选择当前目录") { select(path.joined(separator: "/")) }
-                    .disabled(loading || error != nil)
+                .disabled(path.isEmpty || loading)
+                if path.count > 1 {
+                    Button("回到根目录") { navigate([]) }
+                        .disabled(loading)
+                }
             }
-            Divider()
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            else if loading { ProgressView().controlSize(.small) }
-            else if children.isEmpty { Text("没有子目录").foregroundStyle(.secondary) }
-            else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(children, id: \.self) { child in
-                            Button { path.append(child) } label: {
-                                Label(child, systemImage: "folder")
-                                    .frame(maxWidth: .infinity, minHeight: 23, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+
+            let location = ([root] + path).joined(separator: " / ")
+            Text(location)
+                .font(.caption)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .help(location)
+                .foregroundStyle(.secondary)
+
+            Group {
+                if loading {
+                    ProgressView("正在读取目录…").controlSize(.small)
+                        .padding(10)
+                } else if let error {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(error).foregroundStyle(.red)
+                        Button("重试") {
+                            loading = true
+                            retry += 1
                         }
                     }
+                    .padding(10)
+                } else if children.isEmpty {
+                    Text("当前目录没有可选子目录。")
+                        .foregroundStyle(.secondary)
+                        .padding(10)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(children, id: \.self) { child in
+                                Button { navigate(path + [child]) } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "folder").foregroundStyle(Color.accentColor)
+                                        Text(child).lineLimit(1).truncationMode(.middle)
+                                        Spacer(minLength: 3)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(child)
+                            }
+                        }
+                        .padding(4)
+                    }
+                    .id(path)
                 }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(height: 184, alignment: .topLeading)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         }
-        .padding(12)
-        .frame(width: 420, height: 320)
-        .task(id: path) {
+        .task(id: Request(path: path, retry: retry)) {
+            let requestedPath = path
             loading = true
+            verifiedPath = nil
             error = nil
             do {
-                let entries = try await list(path.isEmpty ? nil : path.joined(separator: "/"))
-                if !Task.isCancelled { children = entries }
+                let entries = try await list(requestedPath.isEmpty ? nil : requestedPath.joined(separator: "/"))
+                guard !Task.isCancelled, path == requestedPath else { return }
+                children = entries
+                verifiedPath = requestedPath
             } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                guard !Task.isCancelled, path == requestedPath else { return }
+                self.error = error.localizedDescription
             }
-            if !Task.isCancelled { loading = false }
+            loading = false
         }
+    }
+
+    private func navigate(_ destination: [String]) {
+        loading = true
+        verifiedPath = nil
+        path = destination
     }
 }

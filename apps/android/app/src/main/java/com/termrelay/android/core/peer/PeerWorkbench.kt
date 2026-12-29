@@ -268,6 +268,13 @@ internal class PeerWorkbench(context: Context) : AutoCloseable {
         decodeConversation(id, snapshot)
     }
 
+    suspend fun subdirectories(path: String): List<String> {
+        val directories = workspaceCall("workspace.directories") {
+            if (path.isNotEmpty()) put("subdirectory", path)
+        }.getJSONArray("subdirectories")
+        return List(directories.length(), directories::getString)
+    }
+
     suspend fun workspaceCall(type: String, sessionId: String? = null, requestId: String = uuid(),
         payload: JSONObject.() -> Unit): JSONObject =
         withContext(Dispatchers.Default) {

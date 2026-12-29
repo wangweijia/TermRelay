@@ -1832,6 +1832,13 @@ export interface PeerGrant {
   id: string; workspaceId: string; workspaceName: string; controller: PeerDevice; host: PeerDevice; allowInternet?: boolean;
 }
 export interface PeerAuthorizationsPayload { relatedMessageId?: string; grants: PeerGrant[]; }
+export interface WorkspaceDirectoriesRequestPayload {
+  requestId: string; workspaceId: string; subdirectory?: string;
+}
+export type WorkspaceDirectoriesResultPayload = Pick<WorkspaceDirectoriesRequestPayload, 'requestId' | 'workspaceId'> & (
+  | { outcome: 'ok'; subdirectories: string[] }
+  | { outcome: 'unavailable' }
+);
 export type ToolUsageProvider = 'codex' | 'copilot';
 export interface ToolUsageRequestPayload { requestId: string; provider: ToolUsageProvider; }
 export interface ToolUsageWindow {
@@ -4056,6 +4063,98 @@ export const workspaceGitResultSchema = {
         "properties": {
           "snapshot": false,
           "diff": false
+        }
+      }
+    }
+  ]
+} as const;
+
+export const workspaceDirectoriesRequestSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/commands/workspace-directories-request.schema.json",
+  "type": "object",
+  "required": [
+    "requestId",
+    "workspaceId"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "subdirectory": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+(?:/(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+)*$"
+    }
+  },
+  "additionalProperties": false
+} as const;
+
+export const workspaceDirectoriesResultSchema = {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://termrelay.local/contracts/events/workspace-directories-result.schema.json",
+  "type": "object",
+  "required": [
+    "requestId",
+    "workspaceId",
+    "outcome"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "outcome": {
+      "enum": [
+        "ok",
+        "unavailable"
+      ]
+    },
+    "subdirectories": {
+      "type": "array",
+      "maxItems": 250,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "pattern": "^(?!\\.{1,2}$)[^\\s/\\\\\\u0000](?:[^/\\\\\\u0000]*[^\\s/\\\\\\u0000])?$"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "ok"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "subdirectories": true
+        },
+        "required": [
+          "subdirectories"
+        ]
+      },
+      "else": {
+        "properties": {
+          "subdirectories": false
         }
       }
     }

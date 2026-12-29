@@ -31,6 +31,7 @@ test('every supported client message preserves its validated type, envelope and 
     'workspace.registered': { payload: { workspaceId: 'workspace-a', displayName: 'A', available: true, remoteStartAllowed: false } },
     'workspace.git.access': { payload: { workspaceId: 'workspace-a', displayName: 'A', access: 'read' } },
     'workspace.git.result': { payload: { workspaceId: 'workspace-a', requestId: randomUUID(), outcome: 'ok', diff: '+text' } },
+    'workspace.directories.result': { payload: { workspaceId: 'workspace-a', requestId: randomUUID(), outcome: 'ok', subdirectories: ['Projects'] } },
     'tool.usage.result': { payload: { requestId: randomUUID(), provider: 'codex', outcome: 'ok',
       windows: [{ id: 'primary', title: '5 小时额度', unlimited: false, remainingPercent: 42, resetsAt: now }] } },
     'session.started': {

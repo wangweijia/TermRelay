@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import type WebSocket from 'ws';
-import type { CommandAckPayload, Envelope, SessionStartPayload } from '@termrelay/contracts';
+import type { CommandAckPayload, Envelope, SessionStartPayload, WorkspaceDirectoriesResultPayload } from '@termrelay/contracts';
 import { SessionStartService } from './session-start.service';
 import { SessionStartRepository } from './session-start.repository';
 import { SessionStartEntity, type SessionStartStatus } from './session-start.entity';
@@ -131,6 +131,32 @@ test('remote subdirectory is validated, forwarded and included in request identi
   assert.equal(x.sent.length, 1);
   await assert.rejects(x.service.create({ ...request, subdirectory: 'projects/another' }), /already bound/);
   await assert.rejects(x.service.create(x.body), /already bound/);
+});
+
+test('directory browsing validates the workspace and only accepts a reply from its registered connection', async () => {
+  const { service, workspaces, body, sent, socket } = setup();
+  for (const subdirectory of ['../outside', '/absolute', 'projects/../../outside']) {
+    await assert.rejects(service.directories(body.deviceId, body.workspaceId, subdirectory));
+  }
+  await assert.rejects(service.directories('another-device', body.workspaceId, undefined));
+  workspaces.row.remoteStartAllowed = false;
+  await assert.rejects(service.directories(body.deviceId, body.workspaceId, undefined));
+  assert.equal(sent.length, 0);
+
+  workspaces.row.remoteStartAllowed = true;
+  const response = service.directories(body.deviceId, body.workspaceId, 'projects/sample');
+  await Promise.resolve();
+  assert.equal(sent[0]?.type, 'workspace.directories.request');
+  assert.equal(sent[0]?.payload.subdirectory, 'projects/sample');
+  const requestId: string = (sent[0]!.payload as unknown as { requestId: string }).requestId;
+  const reply: Envelope<Extract<WorkspaceDirectoriesResultPayload, { outcome: 'ok' }>> = {
+    type: 'workspace.directories.result', protocolVersion: '2', messageId: randomUUID(), deviceId: body.deviceId,
+    sentAt: new Date().toISOString(),
+    payload: { requestId, workspaceId: body.workspaceId, outcome: 'ok', subdirectories: ['src'] },
+  };
+  service.acceptDirectories({} as WebSocket, { ...reply, payload: { ...reply.payload, subdirectories: ['untrusted'] } });
+  service.acceptDirectories(socket, reply);
+  assert.deepEqual(await response, { subdirectories: ['src'] });
 });
 
 test('remote folder creation validates a single name and binds it to the request ID', async () => {

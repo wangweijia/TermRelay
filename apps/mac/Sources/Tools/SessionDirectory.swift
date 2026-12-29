@@ -18,6 +18,47 @@ enum SessionDirectory {
 
     static func createFolder(_ name: String, in root: URL, subdirectory: String? = nil) throws -> URL {
         guard RemoteSessionStart.isValidFolderName(name) else { throw Failure.invalidName }
+        let parent = try openDirectory(in: root, subdirectory: subdirectory)
+        defer { close(parent) }
+        guard mkdirat(parent, name, 0o755) == 0 else {
+            let code = errno
+            throw code == EEXIST ? Failure.alreadyExists : Failure.creationFailed(code)
+        }
+        let parentURL = subdirectory.map { root.appendingPathComponent($0, isDirectory: true) } ?? root
+        let folder = parentURL.appendingPathComponent(name, isDirectory: true)
+        guard folder.resolvingSymlinksInPath().path == folder.path else { throw Failure.unavailableParent }
+        return folder
+    }
+
+    static func subdirectories(in root: URL, at subdirectory: String?) throws -> [String] {
+        let fd = try openDirectory(in: root, subdirectory: subdirectory)
+        guard let directory = fdopendir(fd) else {
+            close(fd)
+            throw Failure.unavailableParent
+        }
+        defer { closedir(directory) }
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(directory) else {
+                if errno != 0 { throw Failure.unavailableParent }
+                break
+            }
+            let length = Int(entry.pointee.d_namlen)
+            guard let name = withUnsafeBytes(of: entry.pointee.d_name, {
+                String(bytes: $0.prefix(length), encoding: .utf8)
+            }), !name.hasPrefix("."), RemoteSessionStart.isValidFolderName(name),
+               !name.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) }),
+               RemoteSessionStart.isValidSubdirectory(subdirectory.map { $0 + "/" + name } ?? name) else { continue }
+            var info = stat()
+            if fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, (info.st_mode & S_IFMT) == S_IFDIR {
+                names.append(name)
+            }
+        }
+        return Array(names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.prefix(250))
+    }
+
+    private static func openDirectory(in root: URL, subdirectory: String?) throws -> Int32 {
         if let subdirectory, !RemoteSessionStart.isValidSubdirectory(subdirectory) {
             throw Failure.unavailableParent
         }
@@ -31,23 +72,15 @@ enum SessionDirectory {
         let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         var parent = open("/", flags)
         guard parent >= 0 else { throw Failure.unavailableParent }
-        defer { close(parent) }
 
         // Walk from an open directory so a symlink swap cannot redirect mkdir outside the workspace.
         let components = canonicalPath.split(separator: "/") + (subdirectory?.split(separator: "/") ?? [])
         for component in components {
             let next = openat(parent, String(component), flags)
-            guard next >= 0 else { throw Failure.unavailableParent }
             close(parent)
+            guard next >= 0 else { throw Failure.unavailableParent }
             parent = next
         }
-        guard mkdirat(parent, name, 0o755) == 0 else {
-            let code = errno
-            throw code == EEXIST ? Failure.alreadyExists : Failure.creationFailed(code)
-        }
-        let parentURL = subdirectory.map { root.appendingPathComponent($0, isDirectory: true) } ?? root
-        let folder = parentURL.appendingPathComponent(name, isDirectory: true)
-        guard folder.resolvingSymlinksInPath().path == folder.path else { throw Failure.unavailableParent }
-        return folder
+        return parent
     }
 }

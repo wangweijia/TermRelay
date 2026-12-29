@@ -1,7 +1,7 @@
 import { attachmentResultSchema, type AttachmentResultPayload } from '@termrelay/contracts';
 import {
-  toolUsageResultSchema, workspaceGitAccessSchema, workspaceGitResultSchema,
-  type ToolUsageResultPayload, type WorkspaceGitAccessPayload, type WorkspaceGitResultPayload,
+  workspaceDirectoriesResultSchema, toolUsageResultSchema, workspaceGitAccessSchema, workspaceGitResultSchema,
+  type WorkspaceDirectoriesResultPayload, type ToolUsageResultPayload, type WorkspaceGitAccessPayload, type WorkspaceGitResultPayload,
 } from '@termrelay/contracts';
 import { Injectable } from '@nestjs/common';
 import type {
@@ -76,6 +76,7 @@ export type ValidClientMessage =
   | { type: 'file.preview.result'; envelope: Envelope<FilePreviewResultPayload> }
   | { type: 'workspace.git.access'; envelope: Envelope<WorkspaceGitAccessPayload> }
   | { type: 'workspace.git.result'; envelope: Envelope<WorkspaceGitResultPayload> }
+  | { type: 'workspace.directories.result'; envelope: Envelope<WorkspaceDirectoriesResultPayload> }
   | { type: 'tool.usage.result'; envelope: Envelope<ToolUsageResultPayload> };
 
 export type ProtocolValidationResult = SchemaValidationResult<ValidClientMessage>;
@@ -115,6 +116,7 @@ export class ProtocolValidator {
     'file.preview.result': filePreviewResultSchema,
     'workspace.git.access': workspaceGitAccessSchema,
     'workspace.git.result': workspaceGitResultSchema,
+    'workspace.directories.result': workspaceDirectoriesResultSchema,
     'tool.usage.result': toolUsageResultSchema,
   });
 
@@ -136,7 +138,7 @@ export class ProtocolValidator {
       }
     } else if (envelope.type === 'peer.enroll' || envelope.type === 'peer.grants.get' || envelope.type === 'peer.signal'
       || envelope.type === 'workspace.git.access' || envelope.type === 'workspace.git.result'
-      || envelope.type === 'tool.usage.result') {
+      || envelope.type === 'workspace.directories.result' || envelope.type === 'tool.usage.result') {
       if (envelope.sessionId !== undefined || envelope.seq !== undefined || envelope.commandId !== undefined) {
         return invalidContext(envelope, `${envelope.type} must not include sessionId, seq, or commandId.`);
       }
