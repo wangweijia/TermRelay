@@ -211,6 +211,9 @@ final class AppModel: ObservableObject {
                 await self?.handleRemoteCommand(command)
                     ?? .rejected("app_unavailable", "Mac App is shutting down.")
             },
+            diagnosticHandler: { [weak self] message in
+                Task { @MainActor [weak self] in self?.errorMessage = message }
+            },
             autoApproveStateHandler: { [weak self] sessionID, policy in
                 Task { @MainActor [weak self] in
                     guard let self, let session = self.structuredSessions[sessionID] else { return }

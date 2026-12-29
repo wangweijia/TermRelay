@@ -17,6 +17,7 @@ actor RemoteClient {
 
     private let deviceID: UUID
     private let stateHandler: StateHandler
+    private let diagnosticHandler: @Sendable (String) -> Void
     private let commandHandler: CommandHandler
     private let autoApproveStateHandler: AutoApproveStateHandler
     private let authorizationInvalidatedHandler: AuthorizationInvalidatedHandler
@@ -58,6 +59,7 @@ actor RemoteClient {
     private var sessionsAwaitingSync = Set<UUID>()
     private var sessionsFinalizingSync = Set<UUID>()
     private var sessionsWithLocalGap = Set<UUID>()
+    private var queuedAutoApprovePolicies: [UUID: Int] = [:]
     private var pendingReplies: [UUID: CheckedContinuation<IncomingRelayEnvelope, Error>] = [:]
     private var replyTimeouts: [UUID: Task<Void, Never>] = [:]
     private let syncEveryEventCount = 64
@@ -67,6 +69,7 @@ actor RemoteClient {
         deviceID: UUID,
         stateHandler: @escaping StateHandler,
         commandHandler: @escaping CommandHandler,
+        diagnosticHandler: @escaping @Sendable (String) -> Void = { _ in },
         autoApproveStateHandler: @escaping AutoApproveStateHandler = { _, _ in },
         authorizationInvalidatedHandler: @escaping AuthorizationInvalidatedHandler = {},
         quickActionHandler: @escaping QuickActionHandler = { _ in },
@@ -88,6 +91,7 @@ actor RemoteClient {
         self.deviceID = deviceID
         self.stateHandler = stateHandler
         self.commandHandler = commandHandler
+        self.diagnosticHandler = diagnosticHandler
         self.autoApproveStateHandler = autoApproveStateHandler
         self.authorizationInvalidatedHandler = authorizationInvalidatedHandler
         self.quickActionHandler = quickActionHandler
@@ -141,6 +145,7 @@ actor RemoteClient {
         drainingSessions.removeAll()
         sessionsAwaitingSync.removeAll()
         sessionsFinalizingSync.removeAll()
+        queuedAutoApprovePolicies.removeAll()
         heartbeatTask?.cancel()
         heartbeatTask = nil
         runTask?.cancel()
@@ -373,6 +378,15 @@ actor RemoteClient {
     }
 
     func publishAutoApprove(sessionID: UUID, policy: Int) async {
+        guard !endedSessions.contains(sessionID) else { return }
+        queuedAutoApprovePolicies[sessionID] = policy
+        await flushAutoApprove(sessionID)
+    }
+
+    private func flushAutoApprove(_ sessionID: UUID) async {
+        // A socket write of session.started does not mean the server has persisted it.
+        guard registered, announcedSessions.contains(sessionID), !sessionsAwaitingSync.contains(sessionID),
+              let policy = queuedAutoApprovePolicies.removeValue(forKey: sessionID) else { return }
         _ = await send(
             type: "session.sync",
             sessionId: sessionID.uuidString.lowercased(),
@@ -444,6 +458,7 @@ actor RemoteClient {
         guard endedSessions.insert(id).inserted else { return }
         todoSnapshots[id] = nil
         sentTodoRevisions[id] = nil
+        queuedAutoApprovePolicies[id] = nil
         let payload = RelaySessionEnded(
             status: status == .failed ? "failed" : "finished",
             finishedAt: finishedAt
@@ -507,6 +522,7 @@ actor RemoteClient {
             registered = false
             failPendingReplies(URLError(.networkConnectionLost))
             announcedSessions.removeAll()
+            queuedAutoApprovePolicies.removeAll()
             task.resume()
 
             do {
@@ -553,7 +569,7 @@ actor RemoteClient {
         }
     }
 
-    private func handle(_ envelope: IncomingRelayEnvelope) async {
+    func handle(_ envelope: IncomingRelayEnvelope) async {
         guard envelope.deviceId.caseInsensitiveCompare(deviceID.uuidString) == .orderedSame else { return }
         if registered, envelope.type.hasPrefix("ai."), serverURL?.path == "/ws/client" {
             Task { await aiHandler(envelope.type,envelope.payload) }
@@ -612,6 +628,7 @@ actor RemoteClient {
                 autoApproveStateHandler(sessionID, enabled ? AutoApprovalPolicy.all : 0)
             }
             await reconcileSession(sessionID, lastAcceptedSequence: UInt64(accepted))
+            await flushAutoApprove(sessionID)
             await flushTodo(sessionID)
             return
         }
@@ -684,11 +701,11 @@ actor RemoteClient {
                 let sessionID = UUID(uuidString: rawSessionID)
             {
                 sessionsAwaitingSync.insert(sessionID)
-                stateHandler(.degraded, "会话序号不同步，正在自动对账并补发。")
+                diagnosticHandler("会话序号不同步，正在自动对账并补发。")
                 await requestSessionSync(sessionID)
                 return
             }
-            stateHandler(.degraded, message)
+            diagnosticHandler(message)
             return
         }
         if registered, envelope.type == "session.start" {
@@ -1074,7 +1091,7 @@ actor RemoteClient {
         do {
             if !externalSessions.contains(event.sessionID) { try outbox.save(event) }
         } catch {
-            stateHandler(.degraded, "无法保存待同步事件：\(error.localizedDescription)")
+            diagnosticHandler("无法保存待同步事件：\(error.localizedDescription)")
             return false
         }
         sessionEvents.append(event)
@@ -1116,10 +1133,7 @@ actor RemoteClient {
             }
             guard event.sequence == sentThrough + 1 else {
                 sessionsWithLocalGap.insert(sessionId)
-                stateHandler(
-                    .degraded,
-                    "本地待发送队列缺少序号 \(sentThrough + 1)，已暂停该会话同步。"
-                )
+                diagnosticHandler("本地待发送队列缺少序号 \(sentThrough + 1)，已暂停该会话同步。")
                 return
             }
             guard await send(event) else { return }
@@ -1145,16 +1159,13 @@ actor RemoteClient {
         do {
             try outbox.remove(sessionID: sessionID, through: lastAcceptedSequence)
         } catch {
-            stateHandler(.degraded, "无法清理已同步事件：\(error.localizedDescription)")
+            diagnosticHandler("无法清理已同步事件：\(error.localizedDescription)")
         }
 
         let firstPending = pendingEvents[sessionID]?.first?.sequence
         if let firstPending, firstPending > lastAcceptedSequence + 1 {
             sessionsWithLocalGap.insert(sessionID)
-            stateHandler(
-                .degraded,
-                "服务端需要序号 \(lastAcceptedSequence + 1)，但本地最早只有 \(firstPending)，无法自动补发。"
-            )
+            diagnosticHandler("服务端需要序号 \(lastAcceptedSequence + 1)，但本地最早只有 \(firstPending)，无法自动补发。")
             return
         }
 

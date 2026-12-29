@@ -3,6 +3,33 @@ import XCTest
 @testable import TermRelay
 
 final class RemoteClientTests: XCTestCase {
+    func testSessionProtocolErrorReportsDiagnosticWithoutDegradingConnection() async {
+        let deviceID = UUID()
+        let states = AsyncStream<ConnectionState>.makeStream()
+        let diagnostics = AsyncStream<String>.makeStream()
+        let client = RemoteClient(deviceID: deviceID,
+            stateHandler: { state, _ in states.continuation.yield(state) },
+            commandHandler: { _ in .completed },
+            diagnosticHandler: { diagnostics.continuation.yield($0) })
+        let message = "Session does not exist for this device."
+        await client.handle(IncomingRelayEnvelope(type: "device.registered", protocolVersion: "2",
+            messageId: UUID(), deviceId: deviceID.uuidString, sessionId: nil, commandId: nil,
+            payload: .object([:])))
+        await client.handle(IncomingRelayEnvelope(type: "protocol.error", protocolVersion: "2",
+            messageId: UUID(), deviceId: deviceID.uuidString, sessionId: UUID().uuidString, commandId: nil,
+            payload: .object(["code": .string("unknown_session"), "message": .string(message)])))
+        await client.disconnect()
+        states.continuation.finish()
+        diagnostics.continuation.finish()
+
+        var observedStates: [ConnectionState] = []
+        for await state in states.stream { observedStates.append(state) }
+        var observedDiagnostics: [String] = []
+        for await diagnostic in diagnostics.stream { observedDiagnostics.append(diagnostic) }
+        XCTAssertEqual(observedStates, [.connected, .offline])
+        XCTAssertEqual(observedDiagnostics, [message])
+    }
+
     func testApprovalTitlesRespectContractLimitsAndPreserveDetails() throws {
         for title in [String(repeating: "x", count: 257), String(repeating: "e\u{301}", count: 129)] {
             let event = approvalEvent(title: title, detail: "Original tool input")
