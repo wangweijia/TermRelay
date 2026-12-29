@@ -210,7 +210,7 @@ struct PeerWorkbenchView: View {
                                 if readingHistory {
                                     Task { await workbench.showHistory(.latest, using: app) }
                                 }
-                            }) {
+                            }, measuresPageBeforeJump: true) {
                 if let timeline = conversation.timeline {
                     if conversation.olderCursor != nil {
                         Button("显示更早消息") { Task { await workbench.showHistory(.older, using: app) } }

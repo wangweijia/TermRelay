@@ -7,6 +7,7 @@ struct AgentTranscript<Rows: View>: View {
     var latestItem: AgentTimelineItem?
     var hasNewerPage = false
     var onJumpToEnd: (() -> Void)? = nil
+    var measuresPageBeforeJump = false
     @ViewBuilder let rows: Rows
     @State private var pendingJump = false
     @State private var atEnd = true
@@ -17,6 +18,8 @@ struct AgentTranscript<Rows: View>: View {
         let hasNewerPage: Bool
     }
 
+    private struct EndAnchor: Hashable { let sessionID: UUID }
+
     private struct TranscriptLayout: Equatable {
         let atEnd: Bool
         let jump: Bool
@@ -24,15 +27,26 @@ struct AgentTranscript<Rows: View>: View {
 
     var body: some View {
         // The layout for incoming content can move the bottom before onChange runs.
+        let endAnchor = EndAnchor(sessionID: sessionID)
         let wasAtEnd = atEnd
         let jumpAfterLayout = pendingJump && !hasNewerPage
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        rows
-                        if isRunning { AgentTurnLoadingBubble() }
-                        Color.clear.frame(height: 18)
+                    Group {
+                        if measuresPageBeforeJump {
+                            // Remote snapshots are bounded. Measure the current page so
+                            // replacing variable-height rows cannot shift the bottom estimate.
+                            VStack(alignment: .leading, spacing: 12) {
+                                transcriptRows
+                                Color.clear.frame(height: 18).id(endAnchor)
+                            }
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                transcriptRows
+                                Color.clear.frame(height: 18)
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding([.horizontal, .top], 18)
@@ -45,7 +59,11 @@ struct AgentTranscript<Rows: View>: View {
                         if layout.atEnd && !hasNewerPage { hasNewOutput = false }
                         if layout.jump && pendingJump {
                             pendingJump = false
-                            proxy.scrollTo(sessionID, anchor: .bottom)
+                            if measuresPageBeforeJump {
+                                proxy.scrollTo(endAnchor, anchor: .bottom)
+                            } else {
+                                proxy.scrollTo(sessionID, anchor: .bottom)
+                            }
                         }
                     }
                 }
@@ -80,6 +98,11 @@ struct AgentTranscript<Rows: View>: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    @ViewBuilder private var transcriptRows: some View {
+        rows
+        if isRunning { AgentTurnLoadingBubble() }
     }
 
     private func requestJumpToEnd() {
@@ -224,7 +247,8 @@ struct AgentMessageBubble: View {
                 if message.role == .user {
                     ForEach(message.attachments) { attachment in
                         if allowsFileLinks || loadAttachment != nil {
-                            ChatAttachmentCard(attachment: attachment, sessionID: sessionID, loadThumbnail: loadAttachment)
+                            ChatAttachmentCard(attachment: attachment, sessionID: sessionID, loadThumbnail: loadAttachment,
+                                               loadOnVisible: loadAttachment != nil)
                         } else {
                             Label(attachment.name, systemImage: "paperclip")
                                 .font(.caption)

@@ -5,9 +5,11 @@ struct ChatAttachmentCard: View {
     let attachment: ChatAttachment
     let sessionID: UUID
     var loadThumbnail: ((ChatAttachment) async -> (available: Bool, data: Data?))? = nil
+    var loadOnVisible = false
     var remove: (() -> Void)? = nil
     @State private var thumbnail: NSImage?
     @State private var unavailable = false
+    @State private var hasBeenVisible = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -24,8 +26,14 @@ struct ChatAttachmentCard: View {
             if let remove { Button(action: remove) { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).help("移除附件") }
         }
         .padding(8).background(.quaternary).clipShape(RoundedRectangle(cornerRadius: 6))
-        .task(id: attachment.id) {
-            guard let id = UUID(uuidString: attachment.id) else { return }
+        .onGeometryChange(for: Bool.self) { card in
+            guard let viewport = card.bounds(of: .scrollView) else { return false }
+            return viewport.intersects(CGRect(origin: .zero, size: card.size))
+        } action: { visible in
+            if visible { hasBeenVisible = true }
+        }
+        .task(id: loadOnVisible && !hasBeenVisible ? nil : attachment.id) {
+            guard !loadOnVisible || hasBeenVisible, let id = UUID(uuidString: attachment.id) else { return }
             let result: (available: Bool, data: Data?)
             if let loadThumbnail { result = await loadThumbnail(attachment) }
             else { result = await AttachmentStore.shared.thumbnail(sessionID: sessionID, id: id) }

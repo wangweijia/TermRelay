@@ -146,6 +146,61 @@ final class AgentChatScrollingTests: XCTestCase {
     }
 
     @MainActor
+    func testFollowingPagedTranscriptKeepsLastRenderedRowVisibleAsSnapshotRotates() async throws {
+        let sessionID = UUID()
+        func transcript(pageStart: Int, lines: Int, running: Bool = true) -> some View {
+            let latestText = "最新消息 " + String(repeating: "流式输出 with wrapped text\n", count: lines)
+            let latest = AgentTimelineItem.message(.init(id: "latest-\(pageStart)", role: .assistant,
+                text: latestText, isStreaming: running, sourceID: "last", turnID: nil))
+            return AgentTranscript(sessionID: sessionID, isRunning: running, latestItem: latest,
+                                   measuresPageBeforeJump: true) {
+                ForEach(pageStart..<(pageStart + AgentTimelineItem.pageSize - 1), id: \.self) { index in
+                    AgentMarkdownView(text: String(repeating: "历史消息 \(index) · 内容宽度和高度各不相同\n",
+                                                   count: index.isMultiple(of: 3) ? 90 : index % 7 + 1), markdown: false)
+                }
+                AgentMarkdownView(text: latestText, markdown: false)
+            }
+        }
+        let host = NSHostingView(rootView: transcript(pageStart: 0, lines: 1))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 480, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        func find<T: NSView>(in view: NSView, matching predicate: (T) -> Bool) -> T? {
+            if let match = view as? T, predicate(match) { return match }
+            for child in view.subviews {
+                if let match = find(in: child, matching: predicate) { return match }
+            }
+            return nil
+        }
+
+        func verifyLatestIsVisible(_ step: String) async throws {
+            for _ in 0..<8 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let scroll = try XCTUnwrap(find(in: host, matching: { (_: NSScrollView) in true }), step)
+            let document = try XCTUnwrap(scroll.documentView, step)
+            let lastRow = try XCTUnwrap(find(in: host, matching: { (view: NSTextView) in
+                view.string.hasPrefix("最新消息 ")
+            }), step)
+            let rowFrame = lastRow.convert(lastRow.bounds, to: scroll.contentView)
+            let visible = scroll.contentView.bounds
+            XCTAssertGreaterThan(rowFrame.intersection(visible).height, 0, step)
+            XCTAssertLessThanOrEqual(abs(scroll.documentVisibleRect.maxY - document.bounds.maxY), 1, step)
+        }
+
+        try await verifyLatestIsVisible("打开长会话")
+        for index in 1...6 {
+            host.rootView = transcript(pageStart: index, lines: index.isMultiple(of: 2) ? 85 : 3)
+            try await verifyLatestIsVisible("远端刷新第 \(index) 次")
+        }
+        host.rootView = transcript(pageStart: 6, lines: 3, running: false)
+        try await verifyLatestIsVisible("结束流式输出")
+    }
+
+    @MainActor
     func testCommandOutputKeepsManualPositionAndSelectionOnAppend() async {
         let scroll = AgentCommandOutputScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 220))
         let initial = String(repeating: "output line\n", count: 200)
