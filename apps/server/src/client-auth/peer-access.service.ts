@@ -18,7 +18,6 @@ interface Endpoint {
   publicKey: string;
   workspaces: PeerWorkspace[];
   kind: PeerKind;
-  owner: string | null;
   deviceIds?: readonly string[];
 }
 interface PeerRoute {
@@ -48,18 +47,18 @@ export class PeerAccessService {
   async enroll(socket: WebSocket, identity: ClientConnectionAuthorization, name: string,
     payload: PeerEnrollPayload, messageId: string): Promise<void> {
     validateEnrollment(payload);
-    const record = await this.publicEndpoint(identity.credentialId, 'mac');
+    await this.requireActiveCredential(identity.credentialId, 'device');
     if (identity.platform === 'android' && (payload.hostingEnabled || payload.workspaces.length)) {
       throw new BadRequestException('A controller cannot publish workspaces.');
     }
-    this.register({ socket, id: identity.deviceId, name, kind: identity.platform ?? 'mac', owner: record.owner,
+    this.register({ socket, id: identity.deviceId, name, kind: identity.platform ?? 'mac',
       publicKey: payload.publicKey, workspaces: payload.hostingEnabled ? payload.workspaces : [] }, messageId);
   }
 
   enrollLan(socket: WebSocket, deviceId: string, payload: PeerEnrollPayload, messageId: string): void {
     validateEnrollment(payload);
     const name = this.devices.getDevice(deviceId)?.name ?? deviceId;
-    this.register({ socket, id: deviceId, name, kind: 'mac', owner: null,
+    this.register({ socket, id: deviceId, name, kind: 'mac',
       publicKey: payload.publicKey, workspaces: payload.hostingEnabled ? payload.workspaces : [] }, messageId);
   }
 
@@ -67,9 +66,9 @@ export class PeerAccessService {
     payload: PeerEnrollPayload, messageId: string): Promise<void> {
     validateEnrollment(payload);
     if (payload.hostingEnabled || payload.workspaces.length) throw new BadRequestException('A controller cannot publish workspaces.');
-    const record = await this.publicEndpoint(identity.credentialId, 'cardputer');
+    const record = await this.requireActiveCredential(identity.credentialId, 'controller');
     this.register({ socket, id: identity.installationId, name: record.name ?? 'CardputerZero', kind: 'cardputer',
-      owner: record.owner, deviceIds: identity.deviceIds, publicKey: payload.publicKey, workspaces: [] }, messageId);
+      deviceIds: identity.deviceIds, publicKey: payload.publicKey, workspaces: [] }, messageId);
   }
 
   refreshLanGrants(socket: WebSocket, deviceId: string, messageId: string): void {
@@ -88,15 +87,16 @@ export class PeerAccessService {
     this.relay(this.requireEndpoint(socket, 'role' in identity ? identity.installationId : identity.deviceId), payload);
   }
 
-  private async publicEndpoint(credentialId: string, kind: PeerKind): Promise<{ owner: string; name?: string }> {
+  private async requireActiveCredential(
+    credentialId: string, kind: 'device' | 'controller',
+  ): Promise<{ id: string; name?: string }> {
     if (!this.dataSource) throw new ServiceUnavailableException('Public peer discovery requires a database.');
-    const query = kind === 'mac'
-      ? 'SELECT approved_by AS owner FROM device_credentials WHERE id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP(3))'
-      : 'SELECT approved_by AS owner, device_name AS name FROM controller_credentials WHERE id = ? AND revoked_at IS NULL';
-    const [record] = await this.dataSource.query<{ owner: string; name?: string }[]>(query, [credentialId]);
-    const owner = record?.owner.trim().toLowerCase();
-    if (!owner) throw new ForbiddenException('Peer connection has no active identity.');
-    return { owner, ...(record?.name ? { name: record.name } : {}) };
+    const query = kind === 'device'
+      ? 'SELECT id FROM device_credentials WHERE id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP(3))'
+      : 'SELECT id, device_name AS name FROM controller_credentials WHERE id = ? AND revoked_at IS NULL';
+    const [record] = await this.dataSource.query<{ id: string; name?: string }[]>(query, [credentialId]);
+    if (!record) throw new ForbiddenException('Peer connection has no active identity.');
+    return record;
   }
 
   private register(endpoint: Endpoint, messageId: string): void {
@@ -207,11 +207,7 @@ function canDiscover(controller: Endpoint, host: Endpoint): boolean {
   if (host.kind !== 'mac' || controller.id === host.id) return false;
   // A Cardputer can already reach its paired Macs through this server, even
   // when those Macs use its local listener. P2P is another transport for them.
-  if (controller.kind === 'cardputer') {
-    return (host.owner === null || host.owner === controller.owner) && controller.deviceIds?.includes(host.id) === true;
-  }
-  if (controller.kind === 'android') return host.owner === null || host.owner === controller.owner;
-  return true;
+  return controller.kind !== 'cardputer' || controller.deviceIds?.includes(host.id) === true;
 }
 
 function peerDescriptor({ id, name, publicKey }: Endpoint) {

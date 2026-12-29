@@ -129,10 +129,10 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
       } },
       ClientAuthRateLimiter, ClientConnectionAuthorizations, DeviceConnectionRegistry, ProtocolValidator,
       { provide: DataSource, useValue: { query: async (_sql: string, [id]: [string]) => {
-        if (id === macAuthorization?.credentialId) return [{ owner: 'mac-owner' }];
-        if (id === androidAuthorization?.credentialId) return [{ owner: androidAuthorization!.owner }];
+        if (id === macAuthorization?.credentialId) return [{ id, owner: 'mac-owner' }];
+        if (id === androidAuthorization?.credentialId) return [{ id, owner: androidAuthorization!.owner }];
         const credential = await store.findCredential(id);
-        return credential ? [{ owner: credential.approvedBy, name: credential.deviceName }] : [];
+        return credential && !credential.revokedAt ? [{ id, owner: credential.approvedBy, name: credential.deviceName }] : [];
       } } },
       { provide: SessionsService, useValue: { listControllerSessions: async (deviceId: string, cursor: string | undefined, limit: number) =>
         Array.from({ length: 25 }, (_, index) => ({ id: `session-${String(index).padStart(2, '0')}`, deviceId,
@@ -158,8 +158,8 @@ async function serverFixture(macAuthorization?: { credentialId: string; deviceId
   return { app, origin, request, service, store, registry: app.get(DeviceConnectionRegistry) };
 }
 
-test('public Android sockets may discover and signal to a host but cannot register or publish workspaces', { timeout: 10_000 }, async () => {
-  const android = { deviceId: randomUUID(), credentialId: randomUUID(), owner: 'mac-owner' };
+test('paired Android discovers and signals to a Mac approved by a different account without becoming a host', { timeout: 10_000 }, async () => {
+  const android = { deviceId: randomUUID(), credentialId: randomUUID(), owner: 'android-owner' };
   const mac = { deviceId: randomUUID(), credentialId: randomUUID() };
   const { app, origin, registry } = await serverFixture(mac, android);
   const url = origin.replace('http:', 'ws:');
@@ -196,6 +196,14 @@ test('public Android sockets may discover and signal to a host but cannot regist
     const forwarded = host.receive();
     client.send('peer.signal', { ...offer, signature: sign(null, signalBytes(offer), keys.privateKey).toString('base64') });
     assert.equal((await forwarded).payload.connectionId, offer.connectionId);
+
+    const removed = client.receive();
+    await host.exchange('peer.enroll', { publicKey: key, hostingEnabled: false, workspaces: [] });
+    assert.deepEqual((await removed).payload.grants, []);
+
+    const restored = client.receive();
+    await host.exchange('peer.enroll', { publicKey: key, hostingEnabled: true, workspaces: [workspace] });
+    assert.deepEqual((await restored).payload.grants, [grant]);
     assert.equal((await client.exchange('device.register', registration)).type, 'protocol.error');
     assert.deepEqual(registry.listDevices().map(device => device.deviceId), [mac.deviceId]);
   } finally {
