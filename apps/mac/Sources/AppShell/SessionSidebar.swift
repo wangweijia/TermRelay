@@ -11,8 +11,7 @@ struct SessionSidebar: View {
     let closeAction: (UUID) -> Void
     let deleteHistoryAction: (CopilotHistorySession) -> Void
     let closePeerSession: (PeerSessionSummary) -> Void
-    let openLocalWindow: () -> Void
-    let createPeerSession: () -> Void
+    let createSession: () -> Void
     let openPeerWindow: (PeerGrant, PeerSessionSummary) -> Void
     @State private var localExpanded = true
     @State private var expandedDevices: Set<String> = []
@@ -23,8 +22,8 @@ struct SessionSidebar: View {
             HStack {
                 Text("设备与会话").font(.headline)
                 Spacer()
-                let title = showsRemote ? "新建远端会话" : "新建本地窗口"
-                Button(action: showsRemote ? createPeerSession : openLocalWindow) {
+                let title = showsRemote ? "新建远端会话" : "新建本地会话"
+                Button(action: createSession) {
                     Label(title, systemImage: "plus")
                         .labelStyle(.iconOnly)
                 }
